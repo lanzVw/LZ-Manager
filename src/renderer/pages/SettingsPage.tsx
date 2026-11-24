@@ -211,7 +211,8 @@ const UPDATE_NOTES: UpdateNote[] = [
     items: [
       '修复服装与部件参数写入错误 namespace，导致界面已修改但游戏内数值不变的问题。',
       '修复热键即时调节与 F10 刷新链路的生效反馈，失败时会明确提示并回滚界面状态。',
-      '修复 Mod 目录启停改名后置顶状态丢失的问题。'
+      '修复 Mod 目录启停改名后置顶状态丢失的问题。',
+      '修复部分非桥接 namespace 的 Mod 在停用后丢失 Persist Bridge 状态，重新启用时恢复默认值的问题。'
     ]
   }
 ]
@@ -1436,7 +1437,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </h3>
                   </div>
                 </div>
-                <Badge variant="primary" size="sm">2026-11-16</Badge>
+                <Badge variant="primary" size="sm">2026-11-24</Badge>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
