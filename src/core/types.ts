@@ -233,6 +233,7 @@ export interface ModPersistVariable {
   canonicalName: string
   namespace: string
   bridgeHash?: string
+  stateHash?: string
   supported: boolean
   supportError?: string
   defaultValue: string

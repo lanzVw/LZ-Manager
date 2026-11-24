@@ -44,6 +44,50 @@ describe('PersistBridgeManager namespace mapping', () => {
     expect(fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')).toContain('$\\Mods\\Character\\Skin\\main.ini\\body = 1')
   })
 
+  it('snapshots and restores a non-bridge mod through its qaqm_state file', () => {
+    const f = fixture('main.ini', 'namespace = RabbitFX\n\n[Constants]\nglobal persist $censor = 0\n')
+    fs.writeFileSync(
+      path.join(f.root, 'd3dx_user.ini'),
+      '[Constants]\n$\\RabbitFX\\censor = 1\n',
+      'utf8'
+    )
+    const manager = new PersistBridgeManager()
+    const info = manager.getModPersistInfo(f.mod, f.mods, f.root)
+    expect(info.variables[0].currentValue).toBe('1')
+
+    expect(manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)).toBe(true)
+    const statePath = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${info.hash}.ini`)
+    expect(fs.existsSync(statePath)).toBe(true)
+    expect(fs.readFileSync(statePath, 'utf8')).toContain('global persist $censor = 1')
+
+    // 模拟停用期间游戏重写 d3dx_user.ini，丢掉该 Mod 的变量
+    fs.writeFileSync(path.join(f.root, 'd3dx_user.ini'), '[Constants]\n', 'utf8')
+    expect(manager.syncModPersistOnToggle(f.root, f.mods, f.mod, true)).toBe(true)
+    expect(fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')).toContain('$\\RabbitFX\\censor = 1')
+  })
+
+  it('snapshots and restores path-namespace mods as well', () => {
+    const f = fixture('main.ini', '[Constants]\nglobal persist $body = 0\n')
+    fs.writeFileSync(
+      path.join(f.root, 'd3dx_user.ini'),
+      '[Constants]\n$\\Mods\\Character\\Skin\\main.ini\\body = 2\n',
+      'utf8'
+    )
+    const manager = new PersistBridgeManager()
+    const info = manager.getModPersistInfo(f.mod, f.mods, f.root)
+    expect(info.variables[0].currentValue).toBe('2')
+
+    expect(manager.syncModPersistOnToggle(f.root, f.mods, f.mod, false)).toBe(true)
+    const statePath = path.join(f.root, 'qaqm', 'cache', `qaqm_state_${info.hash}.ini`)
+    expect(fs.readFileSync(statePath, 'utf8')).toContain('global persist $body = 2')
+
+    fs.writeFileSync(path.join(f.root, 'd3dx_user.ini'), '[Constants]\n', 'utf8')
+    expect(manager.syncModPersistOnToggle(f.root, f.mods, f.mod, true)).toBe(true)
+    expect(fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')).toContain(
+      '$\\Mods\\Character\\Skin\\main.ini\\body = 2'
+    )
+  })
+
   it('keeps variables from multiple ini namespaces independent and resets them', () => {
     const f = fixture('a.ini', 'namespace = A\n\n[Constants]\nglobal persist $x = 0\n')
     fs.writeFileSync(path.join(f.mod, 'b.ini'), 'namespace = B\n\n[Constants]\nglobal persist $x = 1\n', 'utf8')
