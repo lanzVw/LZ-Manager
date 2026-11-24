@@ -12,6 +12,7 @@ export interface ModPersistVariable {
   canonicalName: string
   namespace: string
   bridgeHash?: string
+  stateHash?: string
   supported: boolean
   supportError?: string
   defaultValue: string
@@ -425,6 +426,9 @@ export class PersistBridgeManager {
         const lines = content.split(/\r?\n/)
         const valueHints = collectPersistValueHints(lines)
         let desc = this.buildDescriptor(modsRoot, iniPath)
+        if (!bridgeStateCache.has(desc.hash)) {
+          bridgeStateCache.set(desc.hash, this.readBridgeStateDefaults(envRoot, desc.hash))
+        }
         const explicitNamespace = (parseIniNamespace(content) || '').replace(/[\\/]+/g, '\\').replace(/^\\+|\\+$/g, '')
         const relativeIniPath = this.normalizePersistRelativePath(path.relative(modsRoot, iniPath))
         // include_recursive = Mods 时，3DMigoto 的默认 namespace 是
@@ -503,8 +507,10 @@ export class PersistBridgeManager {
             currentValue = constantsMap.get(qualifiedKey)!.value
           } else if (constantsMap.has(keyWithoutLeadingSlash)) {
             currentValue = constantsMap.get(keyWithoutLeadingSlash)!.value
-          } else if (bridgeHash) {
-            const stateVars = bridgeStateCache.get(bridgeHash)
+          } else {
+            // 非桥接 Mod 的值只存在 d3dx_user 的实际 namespace；停用期间被游戏重写后，
+            // 用按 ini 路径哈希命名的 state 文件兜底恢复。
+            const stateVars = bridgeStateCache.get(bridgeHash || desc.hash)
             const stateVar = stateVars?.get(normName)
             if (stateVar) currentValue = stateVar.value
           }
@@ -523,6 +529,7 @@ export class PersistBridgeManager {
             canonicalName: normName,
             namespace: variableNamespace,
             bridgeHash: bridgeHash || undefined,
+            stateHash: bridgeHash || desc.hash,
             supported: isSupported,
             supportError: isSupported
               ? undefined
@@ -572,6 +579,7 @@ export class PersistBridgeManager {
               canonicalName: normName,
               namespace,
               bridgeHash: hash,
+              stateHash: hash,
               supported: isSupported,
               supportError: isSupported ? undefined : 'namespace 包含非法字符',
               defaultValue: stateVar.value,
@@ -669,21 +677,22 @@ export class PersistBridgeManager {
   private writeBridgeStateFiles(envRoot: string, variables: ModPersistVariable[]) {
     const groups = new Map<string, Map<string, ModPersistVariable>>()
     for (const variable of variables) {
-      const bridgeHash = variable.bridgeHash || this.getBridgeHash(variable.namespace)
-      if (!bridgeHash || !variable.supported) continue
-      if (!groups.has(bridgeHash)) groups.set(bridgeHash, new Map())
-      groups.get(bridgeHash)!.set(variable.canonicalName, variable)
+      // 非桥接 Mod 也要留 state：d3dx_user 在停用期间可能被 3DMigoto 重写。
+      const stateHash = variable.bridgeHash || variable.stateHash || this.getBridgeHash(variable.namespace)
+      if (!stateHash || !variable.supported) continue
+      if (!groups.has(stateHash)) groups.set(stateHash, new Map())
+      groups.get(stateHash)!.set(variable.canonicalName, variable)
     }
 
     const cacheDir = path.join(envRoot, 'qaqm', 'cache')
     if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true })
     const activeIniPath = path.join(envRoot, 'qaqm', 'qaqm_persist_active.ini')
 
-    for (const [bridgeHash, group] of groups) {
-      const stateFileName = `qaqm_state_${bridgeHash}.ini`
+    for (const [stateHash, group] of groups) {
+      const stateFileName = `qaqm_state_${stateHash}.ini`
       const statePath = path.join(cacheDir, stateFileName)
       const stateContent = [
-        `namespace = QAQM\\Persist\\Bridge_${bridgeHash}`,
+        `namespace = QAQM\\Persist\\Bridge_${stateHash}`,
         '',
         '[Constants]',
         ...[...group.values()].map((variable) => `global persist $${variable.name} = ${variable.currentValue}`),
