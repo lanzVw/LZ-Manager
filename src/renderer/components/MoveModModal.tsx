@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { FolderInput, Search, X, Check, Plus, User, AlertCircle } from 'lucide-react'
+import { FolderInput, Search, X, Check, User } from 'lucide-react'
 import { Button } from './ui/Button'
 import { Modal } from './ui/Modal'
 import { useToast } from './ui/Toast'
@@ -44,7 +44,6 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
   const [avatars, setAvatars] = useState<Record<string, string>>({})
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedCharacter, setSelectedCharacter] = useState('')
-  const [customCharacter, setCustomCharacter] = useState('')
   const [loading, setLoading] = useState(false)
   const [moving, setMoving] = useState(false)
 
@@ -53,7 +52,6 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
 
     setSearchTerm('')
     setSelectedCharacter('')
-    setCustomCharacter('')
 
     const loadData = async () => {
       setLoading(true)
@@ -92,11 +90,11 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
     return characters.filter((c) => c.toLowerCase().includes(lower))
   }, [characters, searchTerm])
 
-  const targetCharName = customCharacter.trim() || selectedCharacter
+  const targetCharName = selectedCharacter
 
   const handleConfirmMove = async () => {
     if (!targetCharName) {
-      notify('请选择或输入目标角色分类名称', 'warning')
+      notify('请选择目标角色分类', 'warning')
       return
     }
 
@@ -149,7 +147,7 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
           </div>
         </div>
 
-        {/* 搜索与快捷新建栏 */}
+        {/* 搜索栏 */}
         <div className="space-y-2">
           <div className="flex items-center space-x-2">
             <div className="relative flex-1">
@@ -179,12 +177,12 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
               <div className="py-8 text-center text-xs text-text-muted">加载角色中...</div>
             ) : filteredCharacters.length === 0 ? (
               <div className="py-6 text-center text-xs text-text-muted">
-                未找到匹配角色，可直接在下方新建角色分类
+                未找到匹配角色
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                 {filteredCharacters.map((char) => {
-                  const isSelected = selectedCharacter === char && !customCharacter.trim()
+                  const isSelected = selectedCharacter === char
                   const avatar = avatars[char]
                   return (
                     <button
@@ -192,7 +190,6 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
                       type="button"
                       onClick={() => {
                         setSelectedCharacter(char)
-                        setCustomCharacter('')
                       }}
                       className={`p-2 rounded-[8px] border text-left flex items-center space-x-2 transition-all cursor-pointer ${
                         isSelected
@@ -217,30 +214,8 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
           </div>
         </div>
 
-        {/* 新建/自定义角色输入 */}
-        <div className="pt-2 border-t border-border/60">
-          <label className="block text-[11px] font-semibold text-text-muted mb-1 flex items-center space-x-1">
-            <Plus className="w-3 h-3 text-primary" />
-            <span>或输入新建角色分类名称:</span>
-          </label>
-          <input
-            type="text"
-            value={customCharacter}
-            onChange={(e) => {
-              setCustomCharacter(e.target.value)
-              if (e.target.value.trim()) setSelectedCharacter('')
-            }}
-            placeholder="例如: 维琳娜, 简·杜, NPC, 武器..."
-            className="w-full px-3 py-1.5 text-xs bg-surface-2 border border-border/70 rounded-[8px] text-text placeholder:text-text-muted focus:outline-none focus:border-primary/60 transition-colors"
-          />
-        </div>
-
         {/* 底部确认操作 */}
-        <div className="pt-2 flex items-center justify-between">
-          <div className="text-[11px] text-text-muted truncate max-w-[200px]">
-            目标: <span className="font-bold text-primary">{targetCharName || '未选择'}</span>
-          </div>
-
+        <div className="pt-2 flex items-center justify-end">
           <div className="flex items-center space-x-2">
             <Button variant="secondary" size="sm" onClick={onClose} disabled={moving}>
               取消
