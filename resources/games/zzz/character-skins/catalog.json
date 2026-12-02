@@ -12,8 +12,8 @@
       "Category:Commission Reward Outfits"
     ]
   },
-  "outfitCount": 31,
-  "characterCount": 22,
+  "outfitCount": 37,
+  "characterCount": 28,
   "characters": [
     {
       "nameZh": "男主",
@@ -1036,6 +1036,226 @@
           "sourceImageWidth": 1424,
           "sourceImageHeight": 2096
         }
+      ]
+    },
+    {
+      "nameZh": "挽昼",
+      "nameEn": "Sunbringer",
+      "skins": [
+        {
+          "id": "zzz-outfit-moonlit-promenade",
+          "sectionId": "skin:zzz-outfit-moonlit-promenade",
+          "characterNameZh": "挽昼",
+          "characterNameEn": "Sunbringer",
+          "wikiCharacterNameEn": "Sunbringer",
+          "nameZh": "晴夜闲游",
+          "nameEn": "Moonlit Promenade",
+          "aliases": [
+            "晴夜闲游",
+            "Moonlit Promenade"
+          ],
+          "type": [
+            "Paid"
+          ],
+          "releaseVersion": "3.4",
+          "image": "images/挽昼/zzz-outfit-moonlit-promenade.webp",
+          "imageWidth": 842,
+          "imageHeight": 1200,
+          "imageBytes": 279798,
+          "imageSha256": "7d8213084c6f09e85831e56408cac0cf297dc5b5709251a655718a7e4d17a8f4",
+          "sourcePageUrl": "https://zenless-zone-zero.fandom.com/wiki/Moonlit_Promenade",
+          "sourceImageFile": "Agent Sunbringer Moonlit Promenade Portrait.png",
+          "sourceImageUrl": "https://static.wikia.nocookie.net/zenless-zone-zero/images/0/04/Agent_Sunbringer_Moonlit_Promenade_Portrait.png/revision/latest?cb=20261202055504",
+          "sourceImageWidth": 1300,
+          "sourceImageHeight": 1852
+        }
+      ],
+      "aliases": [
+        "Sunbringer"
+      ]
+    },
+    {
+      "nameZh": "艾尔妲·挽昼",
+      "nameEn": "Eldreda Sunbringer",
+      "skins": [
+        {
+          "id": "zzz-outfit-moonlit-promenade-eldreda",
+          "sectionId": "skin:zzz-outfit-moonlit-promenade-eldreda",
+          "characterNameZh": "艾尔妲·挽昼",
+          "characterNameEn": "Eldreda Sunbringer",
+          "wikiCharacterNameEn": "Eldreda Sunbringer",
+          "nameZh": "晴夜闲游",
+          "nameEn": "Moonlit Promenade",
+          "aliases": [
+            "晴夜闲游",
+            "Moonlit Promenade"
+          ],
+          "type": [
+            "Paid"
+          ],
+          "releaseVersion": "3.4",
+          "image": "images/艾尔妲·挽昼/zzz-outfit-moonlit-promenade-eldreda.webp",
+          "imageWidth": 590,
+          "imageHeight": 1200,
+          "imageBytes": 123204,
+          "imageSha256": "789772b2684196e598e024c340c6715f1b1ef207ce83fe649c6fcc09f5bdbae0",
+          "sourcePageUrl": "https://zenless-zone-zero.fandom.com/wiki/Moonlit_Promenade",
+          "sourceImageFile": "Agent Sunbringer (Eldreda) Moonlit Promenade Portrait.png",
+          "sourceImageUrl": "https://static.wikia.nocookie.net/zenless-zone-zero/images/0/01/Agent_Sunbringer_%28Eldreda%29_Moonlit_Promenade_Portrait.png/revision/latest?cb=20261202060132",
+          "sourceImageWidth": 1160,
+          "sourceImageHeight": 2360
+        }
+      ],
+      "aliases": [
+        "Eldreda Sunbringer",
+        "Eldreda"
+      ]
+    },
+    {
+      "nameZh": "林德薇恩·挽昼",
+      "nameEn": "Lindverne Sunbringer",
+      "skins": [
+        {
+          "id": "zzz-outfit-moonlit-promenade-lindverne",
+          "sectionId": "skin:zzz-outfit-moonlit-promenade-lindverne",
+          "characterNameZh": "林德薇恩·挽昼",
+          "characterNameEn": "Lindverne Sunbringer",
+          "wikiCharacterNameEn": "Lindverne Sunbringer",
+          "nameZh": "晴夜闲游",
+          "nameEn": "Moonlit Promenade",
+          "aliases": [
+            "晴夜闲游",
+            "Moonlit Promenade"
+          ],
+          "type": [
+            "Paid"
+          ],
+          "releaseVersion": "3.4",
+          "image": "images/林德薇恩·挽昼/zzz-outfit-moonlit-promenade-lindverne.webp",
+          "imageWidth": 461,
+          "imageHeight": 1200,
+          "imageBytes": 117888,
+          "imageSha256": "760d3b4e9da3d3b5c6fbb9b5b0f63c14113e1f36dbb72387741a9afe55cffe8e",
+          "sourcePageUrl": "https://zenless-zone-zero.fandom.com/wiki/Moonlit_Promenade",
+          "sourceImageFile": "Agent Sunbringer (Lindverne) Moonlit Promenade Portrait.png",
+          "sourceImageUrl": "https://static.wikia.nocookie.net/zenless-zone-zero/images/f/f4/Agent_Sunbringer_%28Lindverne%29_Moonlit_Promenade_Portrait.png/revision/latest?cb=20261202060209",
+          "sourceImageWidth": 924,
+          "sourceImageHeight": 2404
+        }
+      ],
+      "aliases": [
+        "Lindverne Sunbringer",
+        "Lindverne"
+      ]
+    },
+    {
+      "nameZh": "德蕾琪娜·挽昼",
+      "nameEn": "Dracaene Sunbringer",
+      "skins": [
+        {
+          "id": "zzz-outfit-moonlit-promenade-dracaene",
+          "sectionId": "skin:zzz-outfit-moonlit-promenade-dracaene",
+          "characterNameZh": "德蕾琪娜·挽昼",
+          "characterNameEn": "Dracaene Sunbringer",
+          "wikiCharacterNameEn": "Dracaene Sunbringer",
+          "nameZh": "晴夜闲游",
+          "nameEn": "Moonlit Promenade",
+          "aliases": [
+            "晴夜闲游",
+            "Moonlit Promenade"
+          ],
+          "type": [
+            "Paid"
+          ],
+          "releaseVersion": "3.4",
+          "image": "images/德蕾琪娜·挽昼/zzz-outfit-moonlit-promenade-dracaene.webp",
+          "imageWidth": 478,
+          "imageHeight": 1200,
+          "imageBytes": 117898,
+          "imageSha256": "84f9496673c037a9fbd132b6e6ae1d129040f21ae156e64110962b6c5298ea3a",
+          "sourcePageUrl": "https://zenless-zone-zero.fandom.com/wiki/Moonlit_Promenade",
+          "sourceImageFile": "Agent Sunbringer (Dracaene) Moonlit Promenade Portrait.png",
+          "sourceImageUrl": "https://static.wikia.nocookie.net/zenless-zone-zero/images/c/cf/Agent_Sunbringer_%28Dracaene%29_Moonlit_Promenade_Portrait.png/revision/latest?cb=20261202060109",
+          "sourceImageWidth": 752,
+          "sourceImageHeight": 1888
+        }
+      ],
+      "aliases": [
+        "Dracaene Sunbringer",
+        "Dracaene"
+      ]
+    },
+    {
+      "nameZh": "知更鸟",
+      "nameEn": "Robin",
+      "skins": [
+        {
+          "id": "zzz-outfit-cosmic-beat",
+          "sectionId": "skin:zzz-outfit-cosmic-beat",
+          "characterNameZh": "知更鸟",
+          "characterNameEn": "Robin",
+          "wikiCharacterNameEn": "Robin",
+          "nameZh": "银河律动",
+          "nameEn": "Cosmic Beat",
+          "aliases": [
+            "银河律动",
+            "Cosmic Beat"
+          ],
+          "type": [
+            "Paid"
+          ],
+          "releaseVersion": "3.4",
+          "image": "images/知更鸟/zzz-outfit-cosmic-beat.webp",
+          "imageWidth": 730,
+          "imageHeight": 1200,
+          "imageBytes": 145176,
+          "imageSha256": "ff0bfa1688a9bdec03549da921910ee4f75398749263ef7d12a3c29ce1ca3634",
+          "sourcePageUrl": "https://zenless-zone-zero.fandom.com/wiki/Cosmic_Beat",
+          "sourceImageFile": "Agent Robin Cosmic Beat Portrait.png",
+          "sourceImageUrl": "https://static.wikia.nocookie.net/zenless-zone-zero/images/a/a4/Agent_Robin_Cosmic_Beat_Portrait.png/revision/latest?cb=20261202055006",
+          "sourceImageWidth": 1404,
+          "sourceImageHeight": 2308
+        }
+      ],
+      "aliases": [
+        "Robin"
+      ]
+    },
+    {
+      "nameZh": "赛维里安·洛威尔",
+      "nameEn": "Severian Lowell",
+      "skins": [
+        {
+          "id": "zzz-outfit-solemnly-impeccable",
+          "sectionId": "skin:zzz-outfit-solemnly-impeccable",
+          "characterNameZh": "赛维里安·洛威尔",
+          "characterNameEn": "Severian Lowell",
+          "wikiCharacterNameEn": "Severian Lowell",
+          "nameZh": "肃仪无犯",
+          "nameEn": "Solemnly Impeccable",
+          "aliases": [
+            "肃仪无犯",
+            "Solemnly Impeccable"
+          ],
+          "type": [
+            "Paid"
+          ],
+          "releaseVersion": "3.3",
+          "image": "images/赛维里安·洛威尔/zzz-outfit-solemnly-impeccable.webp",
+          "imageWidth": 767,
+          "imageHeight": 1200,
+          "imageBytes": 119306,
+          "imageSha256": "2fd1e054c8fce09a2c7179ffa74e0100ff5278ab519a259cb29aad5dc60c433f",
+          "sourcePageUrl": "https://zenless-zone-zero.fandom.com/wiki/Solemnly_Impeccable",
+          "sourceImageFile": "Agent Severian Lowell Solemnly Impeccable Portrait.png",
+          "sourceImageUrl": "https://static.wikia.nocookie.net/zenless-zone-zero/images/5/5d/Agent_Severian_Lowell_Solemnly_Impeccable_Portrait.png/revision/latest?cb=20261111191526",
+          "sourceImageWidth": 1724,
+          "sourceImageHeight": 2696
+        }
+      ],
+      "aliases": [
+        "Severian Lowell",
+        "Severian"
       ]
     }
   ]

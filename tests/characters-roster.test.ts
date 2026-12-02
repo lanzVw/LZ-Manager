@@ -107,14 +107,27 @@ describe('角色库：新增角色', () => {
     }
   })
 
-  it('挽昼的形态分类也能识别为同一角色', () => {
+  it('挽昼的三个形态按市场分类拆为独立角色', () => {
     const zzz = getCharactersForGame('zzz')
     const sunbringer = zzz.find((c) => c.id === 'sunbringer')
     expect(sunbringer, '缺少角色 挽昼').toBeTruthy()
-    expect(sunbringer.gbCatIds).toEqual([52085, 52086, 52087])
-    expect(
-      detectCharacterForMod({ subCategory: { id: 52085, name: 'Eldreda Sunbringer' } }, 'zzz')
-    ).toBe('挽昼')
+    expect(sunbringer.gbCatId).toBe(52084)
+
+    const forms: Array<[string, number, string, string]> = [
+      ['艾尔妲·挽昼', 52085, 'Eldreda Sunbringer', 'eldreda_sunbringer'],
+      ['林德薇恩·挽昼', 52086, 'Lindverne Sunbringer', 'lindverne_sunbringer'],
+      ['德蕾琪娜·挽昼', 52087, 'Dracaene Sunbringer', 'dracaene_sunbringer']
+    ]
+    for (const [name, catId, enName, id] of forms) {
+      const entry = zzz.find((c) => c.id === id)
+      expect(entry, `缺少角色 ${name}`).toBeTruthy()
+      expect(entry.name).toBe(name)
+      expect(entry.enName).toBe(enName)
+      expect(entry.gbCatId).toBe(catId)
+      expect(
+        detectCharacterForMod({ subCategory: { id: catId, name: enName } }, 'zzz')
+      ).toBe(name)
+    }
   })
 
   /**
@@ -209,9 +222,13 @@ describe('角色库：别名归一', () => {
     ['Cecilia', 'zzz', '塞西莉亚·罗蕾'],
     ['Cecilia Lorei', 'zzz', '塞西莉亚·罗蕾'],
     ['Sunbringer', 'zzz', '挽昼'],
-    ['Eldreda Sunbringer', 'zzz', '挽昼'],
-    ['Lindverne Sunbringer', 'zzz', '挽昼'],
-    ['Dracaene Sunbringer', 'zzz', '挽昼'],
+    ['Eldreda', 'zzz', '艾尔妲·挽昼'],
+    ['Eldreda Sunbringer', 'zzz', '艾尔妲·挽昼'],
+    ['Lindverne', 'zzz', '林德薇恩·挽昼'],
+    ['Lindverne Sunbringer', 'zzz', '林德薇恩·挽昼'],
+    ['Dracaene', 'zzz', '德蕾琪娜·挽昼'],
+    ['Dracaene Sunbringer', 'zzz', '德蕾琪娜·挽昼'],
+    ['德雷琪娜', 'zzz', '德蕾琪娜·挽昼'],
     ['Kay', 'endfield', '小刻']
   ]
   for (const [raw, game, expected] of cases) {
@@ -236,7 +253,10 @@ describe('角色库：从市场标题自动识别', () => {
     ['Mimino Support Uniform', 'endfield', '米米诺'],
     ['Hugie Hermond Casual', 'zzz', '休琪·赫蒙德'],
     ['Cecilia Lorei Dress', 'zzz', '塞西莉亚·罗蕾'],
-    ['Sunbringer - Eldreda Form', 'zzz', '挽昼']
+    ['Sunbringer - Eldreda Form', 'zzz', '挽昼'],
+    ['Eldreda Sunbringer Outfit', 'zzz', '艾尔妲·挽昼'],
+    ['Lindverne Sunbringer Outfit', 'zzz', '林德薇恩·挽昼'],
+    ['Dracaene Sunbringer Outfit', 'zzz', '德蕾琪娜·挽昼']
   ]
   for (const [title, game, expected] of cases) {
     it(`"${title}" → ${expected}`, () => {
