@@ -191,6 +191,9 @@ const UPDATE_NOTES: UpdateNote[] = [
   {
     kind: 'feature',
     items: [
+      '新增全库热键冲突检测，并支持在游戏内悬浮窗按当前角色速查热键。',
+      '新增 Mod 存储体检，可查看磁盘占用排行、同 modId 重复安装、可疑空壳与 Windows 长路径风险。',
+      '更新绝区零与终末地角色库及头像、立绘资源。',
       'Mod 市场新增「工具」分类，工具类 Mod 可独立浏览，并安装到通用目录。',
       '悬浮窗参数新增隐藏热键即时调节，开关与多档选项点击后立即生效。',
       'Mod 详情新增「置顶」，置顶项在默认、时间和名称排序中优先显示。',
@@ -200,6 +203,8 @@ const UPDATE_NOTES: UpdateNote[] = [
   {
     kind: 'improvement',
     items: [
+      '主界面工具栏将热键冲突与存储体检收进「更多」，减少按钮拥挤。',
+      '青花缠枝底纹更新为四方连续宝相莲纹样。',
       '悬浮窗详情精简：移除冗余状态标记、INI 标记、编辑入口、空快捷键区块与启停按钮。',
       '参数控件统一视觉：二进制使用应用开关，多值使用主题色滑动药丸。',
       'Mod 操作文案统一为「启用 / 停用」「已安装 / 已启用」，预设统一为「配置」。',
@@ -209,6 +214,9 @@ const UPDATE_NOTES: UpdateNote[] = [
   {
     kind: 'fix',
     items: [
+      '修复浏览器、编辑器或启动器标题包含游戏名时，主界面被误切换到该游戏的问题。',
+      '修复存储体检移入回收站失败时可能回退永久删除，以及扫描途中切换游戏可能卡住或显示旧报告的问题。',
+      '修复 GameBanana 角色形态分类角标未翻译的问题。',
       '修复服装与部件参数写入错误 namespace，导致界面已修改但游戏内数值不变的问题。',
       '修复热键即时调节与 F10 刷新链路的生效反馈，失败时会明确提示并回滚界面状态。',
       '修复 Mod 目录启停改名后置顶状态丢失的问题。',
@@ -1437,7 +1445,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </h3>
                   </div>
                 </div>
-                <Badge variant="primary" size="sm">2026-11-24</Badge>
+                <Badge variant="primary" size="sm">2026-12-02</Badge>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
