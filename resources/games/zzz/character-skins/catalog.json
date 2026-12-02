@@ -12,8 +12,8 @@
       "Category:Commission Reward Outfits"
     ]
   },
-  "outfitCount": 37,
-  "characterCount": 28,
+  "outfitCount": 36,
+  "characterCount": 27,
   "characters": [
     {
       "nameZh": "男主",
@@ -1036,42 +1036,6 @@
           "sourceImageWidth": 1424,
           "sourceImageHeight": 2096
         }
-      ]
-    },
-    {
-      "nameZh": "挽昼",
-      "nameEn": "Sunbringer",
-      "skins": [
-        {
-          "id": "zzz-outfit-moonlit-promenade",
-          "sectionId": "skin:zzz-outfit-moonlit-promenade",
-          "characterNameZh": "挽昼",
-          "characterNameEn": "Sunbringer",
-          "wikiCharacterNameEn": "Sunbringer",
-          "nameZh": "晴夜闲游",
-          "nameEn": "Moonlit Promenade",
-          "aliases": [
-            "晴夜闲游",
-            "Moonlit Promenade"
-          ],
-          "type": [
-            "Paid"
-          ],
-          "releaseVersion": "3.4",
-          "image": "images/挽昼/zzz-outfit-moonlit-promenade.webp",
-          "imageWidth": 842,
-          "imageHeight": 1200,
-          "imageBytes": 279798,
-          "imageSha256": "7d8213084c6f09e85831e56408cac0cf297dc5b5709251a655718a7e4d17a8f4",
-          "sourcePageUrl": "https://zenless-zone-zero.fandom.com/wiki/Moonlit_Promenade",
-          "sourceImageFile": "Agent Sunbringer Moonlit Promenade Portrait.png",
-          "sourceImageUrl": "https://static.wikia.nocookie.net/zenless-zone-zero/images/0/04/Agent_Sunbringer_Moonlit_Promenade_Portrait.png/revision/latest?cb=20261202055504",
-          "sourceImageWidth": 1300,
-          "sourceImageHeight": 1852
-        }
-      ],
-      "aliases": [
-        "Sunbringer"
       ]
     },
     {

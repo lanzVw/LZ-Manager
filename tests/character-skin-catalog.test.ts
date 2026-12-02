@@ -48,7 +48,7 @@ describe('绝区零官方时装目录', () => {
   })
 
   it('挽昼三个形态各自都有晴夜闲游', () => {
-    for (const name of ['挽昼', '艾尔妲·挽昼', '林德薇恩·挽昼', '德蕾琪娜·挽昼']) {
+    for (const name of ['艾尔妲·挽昼', '林德薇恩·挽昼', '德蕾琪娜·挽昼']) {
       const character = catalog.characters.find((c: any) => c.nameZh === name)
       expect(character, `时装目录缺少 ${name}`).toBeTruthy()
       expect(
