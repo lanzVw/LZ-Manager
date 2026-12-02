@@ -23,6 +23,7 @@ import type {
   PresetChangeReason,
   PresetMutationResult,
   PresetPruneResult,
+  RemoveModDirectoryResult,
   SetShaderCacheResult,
   ToggleModResult
 } from '../core/types'
@@ -87,7 +88,10 @@ const flairxApi = {
   rollbackModCover: (modFullPath: string) =>
     ipcRenderer.invoke('mods:rollbackCover', modFullPath),
   deleteModImage: (imagePath: string) => ipcRenderer.invoke('mods:deleteImage', imagePath),
-  deleteMod: (modFullPath: string) => ipcRenderer.invoke('mods:delete', modFullPath),
+  deleteMod: (modFullPath: string): Promise<RemoveModDirectoryResult> =>
+    ipcRenderer.invoke('mods:delete', modFullPath),
+  trashMod: (modFullPath: string): Promise<RemoveModDirectoryResult> =>
+    ipcRenderer.invoke('mods:trash', modFullPath),
   moveToCharacter: (modFullPath: string, targetCharacterName: string) =>
     ipcRenderer.invoke('mods:moveToCharacter', modFullPath, targetCharacterName),
   readIni: (iniPath: string) => ipcRenderer.invoke('mods:readIni', iniPath),

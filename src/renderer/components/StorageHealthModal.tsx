@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Trash2
 } from 'lucide-react'
-import type { ModStorageDuplicateGroup, ModStorageEntry, ModStorageReport } from '../../core/types'
+import type { ModStorageDuplicateGroup, ModStorageEntry } from '../../core/types'
 import { formatFileSize } from '../utils/gamebanana-format'
 import { Badge } from './ui/Badge'
 import { Button } from './ui/Button'
@@ -18,6 +18,14 @@ import { Modal } from './ui/Modal'
 import { ScrollContainer } from './ui/ScrollContainer'
 import { SegmentedControl } from './ui/SegmentedControl'
 import { useToast } from './ui/Toast'
+import {
+  buildLiveModPathSet,
+  computeModsFingerprint,
+  createInitialStorageHealthState,
+  normalizeModPathKey,
+  shouldStartInitialScan,
+  storageHealthReducer
+} from './storageHealthState'
 
 export interface StorageHealthModalProps {
   isOpen: boolean
@@ -38,18 +46,6 @@ function formatStorageBytes(bytes: number): string {
   return formatFileSize(bytes)
 }
 
-function computeModsFingerprint(modsData: Record<string, any[]>, gameId?: string): string {
-  const parts: string[] = [gameId || '']
-  const chars = Object.keys(modsData).sort()
-  for (const charName of chars) {
-    const mods = modsData[charName] || []
-    for (const m of mods) {
-      parts.push(`${charName}::${m.fullPath}::${m.enabled ? 1 : 0}::${m.mtime || 0}`)
-    }
-  }
-  return parts.join('|')
-}
-
 export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
   isOpen,
   onClose,
@@ -59,79 +55,91 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
   activeGameId
 }) => {
   const toast = useToast()
-  const [report, setReport] = useState<ModStorageReport | null>(null)
-  const [scannedFingerprint, setScannedFingerprint] = useState<string>('')
-  const [scannedGameId, setScannedGameId] = useState<string | undefined>(activeGameId)
-  const [scanning, setScanning] = useState<boolean>(false)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [state, dispatch] = useReducer(
+    storageHealthReducer,
+    activeGameId,
+    createInitialStorageHealthState
+  )
   const [filterTab, setFilterTab] = useState<StorageFilterTab>('all')
   const [showWarnings, setShowWarnings] = useState<boolean>(false)
   const [showCharTotals, setShowCharTotals] = useState<boolean>(true)
-  const [mutatedSinceScan, setMutatedSinceScan] = useState<boolean>(false)
-  const [deletedPaths, setDeletedPaths] = useState<Record<string, boolean>>({})
-  const [deleteTarget, setDeleteTarget] = useState<ModStorageEntry | null>(null)
-  const [deleting, setDeleting] = useState<boolean>(false)
+
   const scanSeqRef = useRef<number>(0)
+  const deleteSeqRef = useRef<number>(0)
+  const activeGameIdRef = useRef<string | undefined>(activeGameId)
+  activeGameIdRef.current = activeGameId
 
   const currentFingerprint = useMemo(
     () => computeModsFingerprint(modsData, activeGameId),
     [modsData, activeGameId]
   )
+  const liveModPaths = useMemo(() => buildLiveModPathSet(modsData), [modsData])
 
+  // 切换游戏时作废在途扫描与删除状态，并立即重置 scanning，避免新游戏卡在加载态
   useEffect(() => {
-    if (scannedGameId !== activeGameId) {
-      scanSeqRef.current++
-      setReport(null)
-      setScannedFingerprint('')
-      setErrorMsg(null)
+    if (state.activeGameId !== activeGameId) {
+      dispatch({
+        type: 'SWITCH_GAME',
+        gameId: activeGameId,
+        nextScanSeq: ++scanSeqRef.current,
+        nextDeleteSeq: ++deleteSeqRef.current
+      })
       setFilterTab('all')
       setShowWarnings(false)
-      setMutatedSinceScan(false)
-      setDeletedPaths({})
-      setDeleteTarget(null)
-      setScannedGameId(activeGameId)
     }
-  }, [activeGameId, scannedGameId])
+  }, [activeGameId, state.activeGameId])
 
   const runScan = useCallback(async () => {
+    if (state.deleting) return
     const seq = ++scanSeqRef.current
     const fpAtStart = currentFingerprint
     const gameIdAtStart = activeGameId
-    setScanning(true)
-    setErrorMsg(null)
+
+    dispatch({ type: 'SCAN_START', seq, gameId: gameIdAtStart })
     try {
       const res = await window.flairx.inspectModStorage()
-      if (seq !== scanSeqRef.current) return
-      if (!res) {
-        setReport(null)
-        setErrorMsg('当前游戏未配置 Mod 目录，无法执行存储体检')
+      if (seq !== scanSeqRef.current || activeGameIdRef.current !== gameIdAtStart) return
+      if (!res || res.aborted) {
+        dispatch({
+          type: 'SCAN_ERROR',
+          seq,
+          gameId: gameIdAtStart,
+          errorMsg: '当前游戏未配置 Mod 目录或扫描已切换，请重试',
+          clearReport: true
+        })
         return
       }
-      setReport(res)
-      setScannedFingerprint(fpAtStart)
-      setScannedGameId(gameIdAtStart)
-      setMutatedSinceScan(false)
-      setDeletedPaths({})
+      dispatch({
+        type: 'SCAN_SUCCESS',
+        seq,
+        gameId: gameIdAtStart,
+        report: res,
+        fingerprint: fpAtStart
+      })
     } catch (err: any) {
-      if (seq !== scanSeqRef.current) return
-      setErrorMsg(err?.message || '存储体检扫描失败')
-    } finally {
-      if (seq === scanSeqRef.current) {
-        setScanning(false)
-      }
+      if (seq !== scanSeqRef.current || activeGameIdRef.current !== gameIdAtStart) return
+      dispatch({
+        type: 'SCAN_ERROR',
+        seq,
+        gameId: gameIdAtStart,
+        errorMsg: err?.message || '存储体检扫描失败'
+      })
     }
-  }, [activeGameId, currentFingerprint])
+  }, [activeGameId, currentFingerprint, state.deleting])
 
   // 仅在弹窗首次打开且无报告时按需扫描，不随 modsData 变化自动重扫
   useEffect(() => {
-    if (isOpen && !report && !scanning && !errorMsg) {
+    if (shouldStartInitialScan(isOpen, state, activeGameId)) {
       runScan()
     }
-  }, [isOpen, report, scanning, errorMsg, runScan])
+  }, [isOpen, state, activeGameId, runScan])
+
+  const { report, scanning, deleting, errorMsg, deleteTarget, deletedPaths } = state
 
   const isStale = Boolean(
     report &&
-      (mutatedSinceScan || (scannedFingerprint && scannedFingerprint !== currentFingerprint))
+      (state.mutatedSinceScan ||
+        (state.scannedFingerprint && state.scannedFingerprint !== currentFingerprint))
   )
 
   const duplicateEntryCount = useMemo(
@@ -139,8 +147,20 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
     [report]
   )
 
+  const isEntryExpired = useCallback(
+    (entry: ModStorageEntry) => {
+      if (deletedPaths[entry.fullPath]) return true
+      return !liveModPaths.has(normalizeModPathKey(entry.fullPath))
+    },
+    [deletedPaths, liveModPaths]
+  )
+
   const handleOpenFolder = async (e: React.MouseEvent, entry: ModStorageEntry) => {
     e.stopPropagation()
+    if (isEntryExpired(entry)) {
+      toast.warning('目录状态已变化', '请先重新扫描存储体检报告')
+      return
+    }
     try {
       await window.flairx.openModFolder(entry.fullPath)
     } catch (err: any) {
@@ -149,43 +169,80 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
   }
 
   const handleSelectEntry = (entry: ModStorageEntry) => {
-    if (deletedPaths[entry.fullPath]) return
+    if (deleting || isEntryExpired(entry)) return
     onClose()
     onSelectMod(entry.fullPath)
   }
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleting) return
-    setDeleting(true)
+    if (!deleteTarget || deleting || scanning) return
+    const target = deleteTarget
+    if (isEntryExpired(target)) {
+      dispatch({ type: 'CLOSE_DELETE_CONFIRM' })
+      toast.warning('快照已过期', '该 Mod 路径已变更或已被移除，请先重新扫描')
+      return
+    }
+
+    const delSeq = ++deleteSeqRef.current
+    const scanSeqAtStart = state.scanSeq
+    const gameIdAtStart = activeGameId
+
+    dispatch({
+      type: 'DELETE_START',
+      delSeq,
+      scanSeq: scanSeqAtStart,
+      gameId: gameIdAtStart
+    })
+
     try {
-      const res = await window.flairx.deleteMod(deleteTarget.fullPath)
+      const res = await window.flairx.trashMod(target.fullPath)
+      if (
+        delSeq !== deleteSeqRef.current ||
+        scanSeqAtStart !== scanSeqRef.current ||
+        activeGameIdRef.current !== gameIdAtStart
+      ) {
+        return
+      }
       if (res?.success) {
-        setDeletedPaths((prev) => ({ ...prev, [deleteTarget.fullPath]: true }))
-        setMutatedSinceScan(true)
+        dispatch({
+          type: 'DELETE_SUCCESS',
+          delSeq,
+          scanSeq: scanSeqAtStart,
+          gameId: gameIdAtStart,
+          fullPath: target.fullPath
+        })
         toast.success(
-          res.recycled ? '已移入回收站' : '已删除 Mod 目录',
-          `${deleteTarget.characterName} / ${deleteTarget.modName}（建议重新扫描以更新统计）`
+          '已移入回收站',
+          `${target.characterName} / ${target.modName}（建议重新扫描以更新统计）`
         )
-        setDeleteTarget(null)
         onRefreshMods()
       } else {
-        toast.error('移入回收站失败', res?.error || '未知错误')
+        dispatch({ type: 'DELETE_ERROR', delSeq, gameId: gameIdAtStart })
+        toast.error('移入回收站失败', res?.error || '未能移入系统回收站，目录已保留')
       }
     } catch (err: any) {
+      if (
+        delSeq !== deleteSeqRef.current ||
+        activeGameIdRef.current !== gameIdAtStart
+      ) {
+        return
+      }
+      dispatch({ type: 'DELETE_ERROR', delSeq, gameId: gameIdAtStart })
       toast.error('移入回收站失败', err?.message || String(err))
-    } finally {
-      setDeleting(false)
     }
   }
 
   const renderEntryRow = (entry: ModStorageEntry, keySuffix: string = '') => {
     const isDeleted = Boolean(deletedPaths[entry.fullPath])
+    const isPathMissing = !isDeleted && !liveModPaths.has(normalizeModPathKey(entry.fullPath))
+    const disabledRow = isDeleted || isPathMissing
+
     return (
       <div
         key={`${entry.fullPath}${keySuffix}`}
         onClick={() => handleSelectEntry(entry)}
         className={`rounded-xl border p-3 transition-all flex items-start justify-between gap-3 ${
-          isDeleted
+          disabledRow
             ? 'bg-surface-2/40 border-border/50 opacity-55 cursor-not-allowed'
             : 'bg-surface hover:bg-surface-2 border-border/80 hover:border-primary/40 cursor-pointer group'
         }`}
@@ -228,7 +285,12 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
             )}
             {isDeleted && (
               <Badge variant="default" size="sm">
-                已移除
+                已移入回收站
+              </Badge>
+            )}
+            {isPathMissing && (
+              <Badge variant="clay" size="sm">
+                路径已变更，请重扫
               </Badge>
             )}
           </div>
@@ -265,12 +327,13 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
-          {!isDeleted && (
+          {!disabledRow && (
             <>
               <Button
                 variant="secondary"
                 size="xs"
                 onClick={(e) => handleOpenFolder(e, entry)}
+                disabled={deleting}
                 title="在资源管理器中打开 Mod 目录"
                 icon={<FolderOpen className="w-3.5 h-3.5 text-primary" />}
               >
@@ -281,9 +344,10 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
                 size="xs"
                 onClick={(e) => {
                   e.stopPropagation()
-                  setDeleteTarget(entry)
+                  dispatch({ type: 'OPEN_DELETE_CONFIRM', entry })
                 }}
-                title="将该 Mod 移入系统回收站（需二次确认）"
+                disabled={scanning || deleting}
+                title="将该 Mod 移入系统回收站（需二次确认，失败绝不永久删除）"
                 icon={<Trash2 className="w-3.5 h-3.5" />}
               >
                 回收站
@@ -395,6 +459,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
               size="sm"
               onClick={runScan}
               loading={scanning}
+              disabled={deleting}
               icon={<RefreshCw className="w-3.5 h-3.5 text-primary" />}
             >
               {scanning ? '正在扫描...' : '重新扫描'}
@@ -410,7 +475,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
                   检测到 Mod 列表或目录已变动，当前体检报告可能已过期，建议重新扫描。
                 </span>
               </div>
-              <Button variant="secondary" size="xs" onClick={runScan} className="shrink-0">
+              <Button variant="secondary" size="xs" onClick={runScan} disabled={deleting} className="shrink-0">
                 立即重扫
               </Button>
             </div>
@@ -529,9 +594,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
       {/* 移入回收站二次确认弹窗 */}
       <Modal
         isOpen={Boolean(deleteTarget)}
-        onClose={() => {
-          if (!deleting) setDeleteTarget(null)
-        }}
+        onClose={() => dispatch({ type: 'CLOSE_DELETE_CONFIRM' })}
         variant="danger"
         maxWidth="max-w-md"
         title="确认移入回收站"
@@ -541,7 +604,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
         onConfirm={handleConfirmDelete}
         description={
           deleteTarget
-            ? `确定将【${deleteTarget.characterName} / ${deleteTarget.modName}】移入系统回收站吗？\n目录：${deleteTarget.fullPath}\n占用：${formatStorageBytes(deleteTarget.sizeBytes)}（含 ${deleteTarget.fileCount} 个文件）`
+            ? `${isStale ? '⚠ 注意：列表在扫描后已变化，建议先重扫再删除。\n\n' : ''}确定将【${deleteTarget.characterName} / ${deleteTarget.modName}】移入系统回收站吗？（若回收站不可用将取消操作，绝不永久删除）\n目录：${deleteTarget.fullPath}\n占用：${formatStorageBytes(deleteTarget.sizeBytes)}（含 ${deleteTarget.fileCount} 个文件）`
             : undefined
         }
       />

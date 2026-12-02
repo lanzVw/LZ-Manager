@@ -585,6 +585,13 @@ export interface ModStorageReport {
   emptyShells: ModStorageEntry[]
   longPaths: ModStorageEntry[]
   warnings: string[]
+  aborted?: boolean
+}
+
+export interface RemoveModDirectoryResult {
+  success: boolean
+  recycled?: boolean
+  error?: string
 }
 
 

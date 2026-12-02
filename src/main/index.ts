@@ -136,7 +136,7 @@ import { ControllerService } from './controller-service'
 import { ImportEngine } from '../core/import-engine'
 import { ConflictDetector } from '../core/conflict-detector'
 import { HotkeyConflictDetector } from '../core/hotkey-conflict-detector'
-import { ModStorageInspector } from '../core/mod-storage-inspector'
+import { ModStorageInspector, removeModDirectorySafely } from '../core/mod-storage-inspector'
 import { EnvironmentDeployer } from '../core/environment-deployer'
 import { TrayManager } from './tray-manager'
 import { GameFocusService } from './game-focus-service'
@@ -1513,44 +1513,28 @@ function setupIpc() {
   })
 
   ipcMain.handle('mods:delete', async (_, modFullPath: string) => {
-    if (!modFullPath || typeof modFullPath !== 'string') {
-      return { success: false, error: '无效的模组路径' }
-    }
-    const resolved = path.resolve(modFullPath)
-    if (!fs.existsSync(resolved)) {
-      return { success: false, error: '模组目录不存在或已被移除' }
-    }
-
-    // 安全检查：目标必须在当前游戏 Mods 目录下，且至少是 Mods/角色名/模组名 级别，禁止误删根目录或角色目录
-    // 注意：必须在无激活游戏时直接拒绝（此处不设防会造成任意路径删除）；
-    // 包含判断必须用 path.relative（startsWith 前缀判断会被兄弟目录如 F:\x\Mods2 绕过）
     const g = configStore.getActiveGame()
-    if (!g || !g.modFolderPath) {
-      return { success: false, error: '未配置激活游戏或模组目录，拒绝删除' }
-    }
-    const modRoot = path.resolve(g.modFolderPath)
-    const rel = path.relative(modRoot, resolved)
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      return { success: false, error: '非法删除路径：目标超出模组目录范围' }
-    }
-    const parts = rel.split(/[\\/]/)
-    if (parts.length < 2) {
-      return { success: false, error: '非法删除路径：无法直接删除角色分类目录或根目录' }
-    }
-
-    try {
-      await shell.trashItem(resolved)
-      return { success: true, recycled: true }
-    } catch (err: any) {
-      console.warn('[LZ Main] shell.trashItem failed, attempting fallback rmSync:', err)
-      try {
-        fs.rmSync(resolved, { recursive: true, force: true })
-        return { success: true, recycled: false }
-      } catch (rmErr: any) {
-        console.error('[LZ Main] Failed to remove mod directory:', rmErr)
-        return { success: false, error: rmErr.message || '删除模组失败' }
+    return removeModDirectorySafely({
+      modFullPath,
+      modRoot: g?.modFolderPath || '',
+      trashItem: (target) => shell.trashItem(target),
+      allowPermanentFallback: true,
+      removeDir: (target) => {
+        console.warn('[LZ Main] shell.trashItem failed, attempting fallback rmSync:', target)
+        fs.rmSync(target, { recursive: true, force: true })
       }
-    }
+    })
+  })
+
+  // 仅移入回收站：失败绝不回退永久删除
+  ipcMain.handle('mods:trash', async (_, modFullPath: string) => {
+    const g = configStore.getActiveGame()
+    return removeModDirectorySafely({
+      modFullPath,
+      modRoot: g?.modFolderPath || '',
+      trashItem: (target) => shell.trashItem(target),
+      allowPermanentFallback: false
+    })
   })
 
   ipcMain.handle('mods:moveToCharacter', async (_, modFullPath: string, targetCharacterName: string) => {
@@ -1580,8 +1564,21 @@ function setupIpc() {
   ipcMain.handle('mods:storageReport', async () => {
     const g = configStore.getActiveGame()
     if (!g || !g.modFolderPath) return null
+    const gameIdAtStart = g.id
+    const modRootAtStart = path.resolve(g.modFolderPath)
     modStorageInspector.setModFolderPath(g.modFolderPath)
-    return modStorageInspector.inspectAll()
+    const report = await modStorageInspector.inspectAll()
+    const currentGame = configStore.getActiveGame()
+    const currentRoot = currentGame?.modFolderPath ? path.resolve(currentGame.modFolderPath) : ''
+    if (
+      report.aborted ||
+      !currentGame ||
+      currentGame.id !== gameIdAtStart ||
+      currentRoot !== modRootAtStart
+    ) {
+      return null
+    }
+    return report
   })
 
   // Conflicts
