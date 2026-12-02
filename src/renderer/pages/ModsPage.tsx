@@ -19,7 +19,8 @@ import {
   AlertOctagon,
   ArrowUpCircle,
   Keyboard,
-  HardDrive
+  HardDrive,
+  MoreHorizontal
 } from 'lucide-react'
 import { CharacterConflictReport, ModConflictSummary, AppearanceSection, ToggleModResult } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
@@ -1207,29 +1208,36 @@ export const ModsPage: React.FC<ModsPageProps> = ({
               <span className="hidden sm:inline">检查更新</span>
             </Button>
 
-            {/* 热键冲突检测弹窗入口 */}
-            <Button
-              variant="secondary"
-              onClick={() => setIsHotkeyConflictOpen(true)}
-              disabled={loading}
-              title="检测当前游戏所有已启用 Mod 的热键冲突"
-              className="px-2.5 py-2 text-xs font-medium"
-              icon={<Keyboard className="w-3.5 h-3.5 text-primary" />}
-            >
-              <span className="hidden sm:inline">热键冲突</span>
-            </Button>
-
-            {/* 存储体检弹窗入口 */}
-            <Button
-              variant="secondary"
-              onClick={() => setIsStorageHealthOpen(true)}
-              disabled={loading}
-              title="统计 Mod 磁盘占用排行并体检重复安装、空壳目录与超长路径"
-              className="px-2.5 py-2 text-xs font-medium"
-              icon={<HardDrive className="w-3.5 h-3.5 text-primary" />}
-            >
-              <span className="hidden sm:inline">存储体检</span>
-            </Button>
+            {/* 低频工具入口收进「更多」，避免工具栏按钮过多 */}
+            <div className="w-24">
+              <Select
+                value=""
+                onChange={(action) => {
+                  if (action === 'hotkeys') setIsHotkeyConflictOpen(true)
+                  if (action === 'storage') setIsStorageHealthOpen(true)
+                }}
+                size="md"
+                align="right"
+                disabled={loading}
+                placeholder="更多"
+                prefixIcon={<MoreHorizontal className="w-3.5 h-3.5 text-text-muted" />}
+                options={[
+                  {
+                    value: 'hotkeys',
+                    label: '热键冲突',
+                    icon: <Keyboard className="w-3.5 h-3.5 text-primary" />
+                  },
+                  {
+                    value: 'storage',
+                    label: '存储体检',
+                    icon: <HardDrive className="w-3.5 h-3.5 text-primary" />
+                  }
+                ]}
+                className="w-full text-xs"
+                popupClassName="w-40"
+                title="更多工具：热键冲突、存储体检"
+              />
+            </div>
 
             {/* 全局仅保留此一处 Mod 目录扫描刷新按钮 */}
             <Button
