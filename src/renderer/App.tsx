@@ -37,6 +37,8 @@ export default function App() {
   const [modsUpdates, setModsUpdates] = useState<ModsUpdatesMap>({})
   // game:changed 是异步回调，用当前值比较是否真的换了游戏
   const activeGameId = activeGame?.id
+  const activeGameIdRef = useRef<string | undefined>(activeGameId)
+  const configLoadSeqRef = useRef(0)
   // 记录进入详情前的视图快照：详情页内部可能触发扫描/切换，返回时必须回到进入时那一刻的状态
   const modsViewBeforeDetailRef = useRef<ModsViewState | null>(null)
 
@@ -68,9 +70,13 @@ export default function App() {
   }, [])
 
   // 1. 初始化读取配置
-  const loadConfig = useCallback(async () => {
+  const loadConfig = useCallback(async (expectedGameId?: string) => {
+    const seq = ++configLoadSeqRef.current
     try {
       const cfg = await window.flairx.getConfig()
+      // 游戏快速切换时，旧请求可能晚于新请求返回；只允许最后一次读取落盘
+      if (seq !== configLoadSeqRef.current) return
+      if (expectedGameId && cfg.activeGameId !== expectedGameId) return
       setConfig(cfg)
       const visibleGames = (cfg.games || []).filter((g: any) => !g.hidden)
       const current =
@@ -78,6 +84,7 @@ export default function App() {
         visibleGames[0] ||
         cfg.games.find((g: any) => g.id === cfg.activeGameId) ||
         cfg.games[0]
+      activeGameIdRef.current = current?.id
       setActiveGame(current)
     } catch (err) {
       console.error('Failed to load config:', err)
@@ -109,6 +116,10 @@ export default function App() {
   )
 
   useEffect(() => {
+    activeGameIdRef.current = activeGameId
+  }, [activeGameId])
+
+  useEffect(() => {
     loadConfig()
   }, [loadConfig])
 
@@ -134,20 +145,21 @@ export default function App() {
   useEffect(() => {
     const unsub = window.flairx.onGameChanged?.(async (data: any) => {
       if (data && data.game) {
-        if (data.game.id !== activeGameId) {
+        if (data.game.id !== activeGameIdRef.current) {
           setModsView(DEFAULT_MODS_VIEW)
           setModsUpdates({})
           modsViewBeforeDetailRef.current = null
         }
+        activeGameIdRef.current = data.game.id
         setSelectedModPath(null)
         setActiveGame(data.game)
-        await loadConfig()
+        await loadConfig(data.game.id)
       }
     })
     return () => {
       unsub?.()
     }
-  }, [activeGameId, loadConfig])
+  }, [loadConfig])
 
   // 监听来自系统托盘或主进程的页面导航跳转（如托盘菜单点击「系统设置...」）
   useEffect(() => {
