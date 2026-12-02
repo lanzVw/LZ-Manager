@@ -537,4 +537,54 @@ export interface CharacterHotkeyReference {
   warnings: string[]
 }
 
+export type ModStorageLongPathLevel = 'none' | 'warning' | 'error'
+
+export interface ModStorageEntryFlags {
+  duplicate: boolean
+  emptyShell: boolean
+  longPath: ModStorageLongPathLevel
+}
+
+export interface ModStorageEntry {
+  characterName: string
+  modName: string
+  folderName: string
+  fullPath: string
+  enabled: boolean
+  sizeBytes: number
+  fileCount: number
+  iniCount: number
+  maxPathLength: number
+  longestPath: string
+  modId?: number
+  isBaseMod: boolean
+  flags: ModStorageEntryFlags
+}
+
+export interface ModStorageDuplicateGroup {
+  modId: number
+  entries: ModStorageEntry[]
+}
+
+export interface ModStorageCharacterTotal {
+  characterName: string
+  modCount: number
+  sizeBytes: number
+}
+
+export interface ModStorageReport {
+  scannedAt: number
+  modRoot: string
+  totalSize: number
+  totalFiles: number
+  modCount: number
+  enabledModCount: number
+  characterTotals: ModStorageCharacterTotal[]
+  mods: ModStorageEntry[]
+  duplicateGroups: ModStorageDuplicateGroup[]
+  emptyShells: ModStorageEntry[]
+  longPaths: ModStorageEntry[]
+  warnings: string[]
+}
+
 

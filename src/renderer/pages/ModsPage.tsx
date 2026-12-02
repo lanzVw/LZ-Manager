@@ -18,7 +18,8 @@ import {
   ChevronRight,
   AlertOctagon,
   ArrowUpCircle,
-  Keyboard
+  Keyboard,
+  HardDrive
 } from 'lucide-react'
 import { CharacterConflictReport, ModConflictSummary, AppearanceSection, ToggleModResult } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
@@ -37,6 +38,7 @@ import { ScrollContainer } from '../components/ui/ScrollContainer'
 import { useToast } from '../components/ui/Toast'
 import { MoveModModal } from '../components/MoveModModal'
 import { HotkeyConflictModal } from '../components/HotkeyConflictModal'
+import { StorageHealthModal } from '../components/StorageHealthModal'
 import { ModCard } from '../components/mods/ModCard'
 
 // 列表页的视图状态：进入 Mod 详情页时本组件会被卸载，只有提升到 App 才能在返回时原样还原
@@ -351,6 +353,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
   const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [moveTargetMod, setMoveTargetMod] = useState<any | null>(null)
   const [isHotkeyConflictOpen, setIsHotkeyConflictOpen] = useState<boolean>(false)
+  const [isStorageHealthOpen, setIsStorageHealthOpen] = useState<boolean>(false)
 
   const handleCreateSection = async () => {
     const name = newSectionName.trim()
@@ -1216,6 +1219,18 @@ export const ModsPage: React.FC<ModsPageProps> = ({
               <span className="hidden sm:inline">热键冲突</span>
             </Button>
 
+            {/* 存储体检弹窗入口 */}
+            <Button
+              variant="secondary"
+              onClick={() => setIsStorageHealthOpen(true)}
+              disabled={loading}
+              title="统计 Mod 磁盘占用排行并体检重复安装、空壳目录与超长路径"
+              className="px-2.5 py-2 text-xs font-medium"
+              icon={<HardDrive className="w-3.5 h-3.5 text-primary" />}
+            >
+              <span className="hidden sm:inline">存储体检</span>
+            </Button>
+
             {/* 全局仅保留此一处 Mod 目录扫描刷新按钮 */}
             <Button
               variant="secondary"
@@ -1662,6 +1677,16 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         isOpen={isHotkeyConflictOpen}
         onClose={() => setIsHotkeyConflictOpen(false)}
         onSelectMod={onSelectMod}
+        modsData={modsData}
+        activeGameId={activeGame?.id}
+      />
+
+      {/* 存储体检弹窗 */}
+      <StorageHealthModal
+        isOpen={isStorageHealthOpen}
+        onClose={() => setIsStorageHealthOpen(false)}
+        onSelectMod={onSelectMod}
+        onRefreshMods={onRefresh}
         modsData={modsData}
         activeGameId={activeGame?.id}
       />
