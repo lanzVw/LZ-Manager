@@ -10,6 +10,9 @@ import {
 } from '../src/renderer/components/ui/StatusIndicators'
 import { Modal } from '../src/renderer/components/ui/Modal'
 import { Badge } from '../src/renderer/components/ui/Badge'
+import { Card } from '../src/renderer/components/ui/Card'
+import { Select } from '../src/renderer/components/ui/Select'
+import { DropdownMenu } from '../src/renderer/components/ui/DropdownMenu'
 
 describe('CDS 原子组件与基础控件测试', () => {
   describe('Button 组件', () => {
@@ -103,8 +106,87 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(html).toContain('role="tablist"')
       expect(html).toContain('aria-selected="true"')
       expect(html).toContain('aria-selected="false"')
+      expect(html).toContain('bg-segmented-track')
+      expect(html).toContain('bg-segmented-thumb')
+      expect(html).toContain('font-medium')
       expect(html).toContain('tabular-nums-strict')
       expect(html).toContain('calc(2px + 0 * (100% - 4px) / 3)')
+      expect(html).toContain('truncate leading-normal')
+    })
+
+    it('equalWidth={false} 时使用 inline-flex 自适应布局且不走等分几何', () => {
+      const items = [
+        { id: 'all', label: '全部', hint: '显示所有角色' },
+        { id: 'hasMods', label: '已安装', badge: '(14)' },
+        { id: 'equipped', label: '已启用', badge: '(8)' }
+      ]
+
+      const html = renderToStaticMarkup(
+        React.createElement(SegmentedControl, {
+          items,
+          value: 'hasMods',
+          onChange: () => {},
+          size: 'xs',
+          equalWidth: false
+        })
+      )
+
+      const tablistClass = html.match(/<div role="tablist" class="([^"]+)"/)?.[1] ?? ''
+      expect(tablistClass).toContain('inline-flex')
+      expect(tablistClass).toContain('h-6')
+      expect(tablistClass).not.toContain('inline-grid')
+      expect(html).not.toContain('grid-template-columns')
+      expect(html).not.toContain('calc(2px +')
+      expect(html).toContain('aria-selected="true"')
+      expect(html).toContain('tabular-nums-strict')
+      expect(html).not.toContain('truncate')
+      expect(html).toContain('whitespace-nowrap leading-normal')
+      expect(html).toContain('w-auto shrink-0')
+      expect(html).toContain('shrink-0 !max-w-none')
+
+      const htmlSm = renderToStaticMarkup(
+        React.createElement(SegmentedControl, {
+          items,
+          value: 'all',
+          onChange: () => {},
+          size: 'sm',
+          equalWidth: false
+        })
+      )
+      expect(htmlSm).toContain('h-7 p-[2px] text-xs')
+      expect(htmlSm).toContain('h-full px-2')
+      expect(htmlSm).not.toContain('truncate')
+    })
+
+    it('支持纯图标项的可访问名称、提示与居中布局', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(SegmentedControl, {
+          items: [
+            {
+              id: 'list',
+              icon: React.createElement('span', null, 'L'),
+              hint: '图文列表模式',
+              ariaLabel: '图文列表模式'
+            },
+            {
+              id: 'grid',
+              icon: React.createElement('span', null, 'G'),
+              hint: '网格头像模式',
+              ariaLabel: '网格头像模式'
+            }
+          ],
+          value: 'list',
+          onChange: () => {},
+          size: 'xs'
+        })
+      )
+
+      expect(html).toContain('aria-label="图文列表模式"')
+      expect(html).toContain('aria-label="网格头像模式"')
+      expect(html).toContain('inline-flex items-center justify-center')
+      expect(html).toContain('align-neg-125 inline-flex')
+      expect(html).toContain('calc(2px + 0 * (100% - 4px) / 2)')
+      expect(html).not.toContain('leading-normal"></span>')
     })
   })
 
@@ -190,6 +272,85 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(htmlClay).toContain('tabular-nums-strict')
       expect(htmlClay).toContain('bg-clay/10')
       expect(htmlClay).toContain('text-clay')
+    })
+  })
+
+  describe('Card 组件', () => {
+    it('默认使用柔和发丝线与轻阴影，不产生粗描边', () => {
+      const html = renderToStaticMarkup(React.createElement(Card, null, '默认卡片'))
+
+      expect(html).toContain('border-black/[0.06]')
+      expect(html).toContain('dark:border-white/[0.08]')
+      expect(html).toContain('shadow-cds-sm')
+      expect(html).not.toContain('ring-2')
+    })
+
+    it('selected 使用克制的主色发丝边与中等阴影', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(Card, { selected: true }, '选中卡片')
+      )
+
+      expect(html).toContain('border-primary/30')
+      expect(html).toContain('shadow-cds-md')
+      expect(html).not.toContain('ring-2')
+      expect(html).not.toContain('shadow-md')
+    })
+
+    it('hoverable 使用表面抬升与柔和悬停边界', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(Card, { hoverable: true }, '可悬停卡片')
+      )
+
+      expect(html).toContain('hover:border-black/[0.12]')
+      expect(html).toContain('dark:hover:border-white/[0.16]')
+      expect(html).toContain('hover:shadow-cds-md')
+      expect(html).toContain('hover:-translate-y-0.5')
+    })
+  })
+
+  describe('Select 与 DropdownMenu 组件', () => {
+    it('Select 触发器对齐 Button 尺寸阶梯与光学对齐', () => {
+      const options = [
+        { value: 'status', label: '已启用优先' },
+        { value: 'time', label: '最新修改' }
+      ]
+      const htmlMd = renderToStaticMarkup(
+        React.createElement(Select, {
+          value: 'status',
+          onChange: () => {},
+          options,
+          size: 'md',
+          prefixIcon: React.createElement('span', null, '⇅')
+        })
+      )
+      expect(htmlMd).toContain('h-8')
+      expect(htmlMd).toContain('rounded-md')
+      expect(htmlMd).toContain('align-neg-125')
+      expect(htmlMd).toContain('已启用优先')
+
+      const htmlSm = renderToStaticMarkup(
+        React.createElement(Select, {
+          value: 'status',
+          onChange: () => {},
+          options,
+          size: 'sm'
+        })
+      )
+      expect(htmlSm).toContain('h-7')
+      expect(htmlSm).toContain('rounded-sm')
+    })
+
+    it('DropdownMenu 触发器复用 md 按钮与阻尼箭头对齐', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(DropdownMenu, {
+          triggerLabel: '更多',
+          items: [{ id: 'a', label: '热键冲突', onSelect: () => {} }]
+        })
+      )
+      expect(html).toContain('h-8')
+      expect(html).toContain('rounded-md')
+      expect(html).toContain('align-neg-125')
+      expect(html).toContain('更多')
     })
   })
 })

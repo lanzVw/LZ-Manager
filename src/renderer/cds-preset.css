@@ -13,6 +13,9 @@
   --cds-surface-1: #fcfcfb;
   --cds-surface-2: #ffffff;
   --cds-surface-3: #ffffff;
+  --cds-surface-popover: #ffffff;
+  --cds-segmented-track: rgba(0, 0, 0, 0.06);
+  --cds-segmented-thumb: #ffffff;
 
   /* 暖灰阶梯 (Warm Gray Scale) */
   --cds-gray-0: #ffffff;
@@ -47,6 +50,9 @@
   --cds-surface-1: #151515;
   --cds-surface-2: #1a1a19;
   --cds-surface-3: #20201e;
+  --cds-surface-popover: #2c2c2a;
+  --cds-segmented-track: rgba(255, 255, 255, 0.08);
+  --cds-segmented-thumb: #2c2c2a;
 
   /* 暖灰阶梯（深色反转适配） */
   --cds-gray-0: #141413;

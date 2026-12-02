@@ -18,13 +18,17 @@ export const Card: React.FC<CardProps> = ({
   className = '',
   ...props
 }) => {
-  const baseClasses = `bg-surface rounded-card border transition-all duration-fast ${
+  const baseClasses = `bg-surface rounded-card border transition-all duration-fast ease-[cubic-bezier(0.16,1,0.3,1)] ${
     selected
-      ? 'border-primary ring-2 ring-primary/20 shadow-md'
-      : 'border-border'
+      ? 'border-primary/30 shadow-cds-md'
+      : 'border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm'
   } ${
     hoverable
-      ? 'hover:border-primary/40 hover:shadow-sm hover:-translate-y-0.5 cursor-pointer'
+      ? `hover:shadow-cds-md hover:-translate-y-0.5 cursor-pointer ${
+          selected
+            ? 'hover:border-primary/40'
+            : 'hover:border-black/[0.12] dark:hover:border-white/[0.16]'
+        }`
       : ''
   } ${className}`
 

@@ -352,17 +352,17 @@ export function Select<T = string | number>({
 
   const sizeClasses =
     size === 'sm'
-      ? 'py-1 px-2.5 text-xs rounded-control min-h-[28px]'
-      : 'py-1.5 px-3 text-xs rounded-control min-h-[34px]'
+      ? 'h-7 px-2.5 text-xs rounded-sm'
+      : 'h-8 px-3 text-xs rounded-md'
 
   const triggerStateClasses =
     variant === 'ghost'
       ? isOpen
-        ? 'border-transparent bg-surface shadow-xs'
-        : 'border-transparent bg-transparent hover:bg-surface'
+        ? 'border-transparent bg-black/[0.06] dark:bg-white/[0.08]'
+        : 'border-transparent bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
       : isOpen
-        ? 'border-primary bg-surface ring-2 ring-primary/20 shadow-xs'
-        : 'border-border bg-surface-2 hover:bg-surface hover:border-primary/40'
+        ? 'border-black/20 dark:border-white/20 bg-surface-2 shadow-cds-sm'
+        : 'border-border/80 bg-surface hover:bg-surface-2 hover:border-black/20 dark:hover:border-white/20 shadow-cds-sm'
 
   // 过滤 w-full / min-w-full，防止 Portal 挂载到 body 上时被拉伸至全视口宽度
   const popupClasses = popupClassName
@@ -388,14 +388,18 @@ export function Select<T = string | number>({
         onClick={toggleDropdown}
         onKeyDown={handleTriggerKeyDown}
         disabled={disabled}
-        className={`w-full flex items-center justify-between space-x-2 border transition-all duration-fast cursor-pointer ${triggerStateClasses} ${
+        className={`w-full flex items-center justify-between gap-2 border transition-all duration-[80ms] ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 cursor-pointer ${triggerStateClasses} ${
           disabled ? 'opacity-50 cursor-not-allowed' : ''
         } ${sizeClasses}`}
       >
-        <div className="flex items-center space-x-2 truncate">
-          {prefixIcon && <span className="shrink-0 flex items-center">{prefixIcon}</span>}
+        <div className="flex items-center gap-2 truncate">
+          {prefixIcon && (
+            <span className="shrink-0 inline-flex items-center align-neg-125">{prefixIcon}</span>
+          )}
           {selectedOption?.icon && (
-            <span className="shrink-0 flex items-center">{selectedOption.icon}</span>
+            <span className="shrink-0 inline-flex items-center align-neg-125">
+              {selectedOption.icon}
+            </span>
           )}
           <span
             className={`truncate font-medium ${
@@ -407,8 +411,8 @@ export function Select<T = string | number>({
         </div>
 
         <ChevronDown
-          className={`w-3.5 h-3.5 text-text-muted shrink-0 transition-transform duration-fast ${
-            isOpen ? 'rotate-180 text-primary' : ''
+          className={`w-3.5 h-3.5 text-text-muted shrink-0 align-neg-125 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isOpen ? 'rotate-180 text-text' : ''
           }`}
         />
       </button>
@@ -430,13 +434,17 @@ export function Select<T = string | number>({
               minWidth: `${popupCoords.width}px`,
               width: hasExplicitWidth ? undefined : `${popupCoords.width}px`,
               maxHeight: `${popupCoords.maxHeight}px`,
-              maxWidth: 'calc(100vw - 16px)'
+              maxWidth: 'calc(100vw - 16px)',
+              transformOrigin: `${popupCoords.placement === 'top' ? 'bottom' : 'top'} ${
+                align === 'right' ? 'right' : 'left'
+              }`,
+              animationTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)'
             }}
-            className={`z-[99999] flex flex-col overflow-hidden rounded-xl bg-surface/95 backdrop-blur-xl border border-border shadow-2xl ring-1 ring-black/5 dark:ring-white/10 p-1 animate-in fade-in outline-none ${
+            className={`z-[99999] flex flex-col overflow-hidden rounded-lg bg-surface-popover border border-black/10 dark:border-white/[0.09] shadow-popover p-1 animate-in fade-in outline-none ${
               popupCoords.placement === 'top'
                 ? 'slide-in-from-bottom-1'
                 : 'slide-in-from-top-1'
-            } zoom-in-95 duration-fast ${filteredPopupClassName}`}
+            } zoom-in-95 duration-[160ms] ${filteredPopupClassName}`}
           >
             {/* 可选搜索输入框（吸顶，不随选项列表滚动） */}
             {searchable && (
@@ -451,7 +459,7 @@ export function Select<T = string | number>({
                     placeholder={searchPlaceholder}
                     autoComplete="off"
                     spellCheck={false}
-                    className="w-full bg-surface-2 border border-border focus:border-primary/80 focus:ring-2 focus:ring-primary/20 text-text placeholder:text-text-muted text-xs rounded-lg pl-8 pr-2.5 py-1.5 transition-colors duration-fast focus:outline-none"
+                    className="w-full bg-surface-2 border border-black/10 dark:border-white/[0.09] focus:border-primary/60 text-text placeholder:text-text-muted text-xs rounded-sm pl-8 pr-2.5 py-1.5 transition-colors duration-[120ms] focus:outline-none"
                   />
                 </div>
               </div>
@@ -500,19 +508,23 @@ export function Select<T = string | number>({
                         onMouseEnter={() => {
                           if (!opt.disabled) setHighlightIndex(idx)
                         }}
-                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors text-left cursor-pointer ${
-                          isSelected
-                            ? 'bg-primary/10 text-primary font-bold border border-primary/20 shadow-2xs'
-                            : isHighlighted
-                            ? 'bg-surface-2 text-text border border-transparent'
-                            : opt.disabled
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-sm text-xs transition-colors duration-[100ms] text-left border-0 cursor-pointer ${
+                          opt.disabled
                             ? 'opacity-40 cursor-not-allowed text-text-muted'
-                            : 'text-text hover:bg-surface-2 border border-transparent'
+                            : isSelected && isHighlighted
+                            ? 'bg-black/[0.07] dark:bg-white/[0.10] text-text font-medium'
+                            : isSelected
+                            ? 'bg-black/[0.045] dark:bg-white/[0.06] text-text font-medium'
+                            : isHighlighted
+                            ? 'bg-black/[0.05] dark:bg-white/[0.07] text-text'
+                            : 'text-text hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
                         }`}
                       >
-                        <div className="flex items-center space-x-2 truncate">
+                        <div className="flex items-center gap-2 truncate">
                           {opt.icon && (
-                            <span className="shrink-0 flex items-center">{opt.icon}</span>
+                            <span className="shrink-0 inline-flex items-center align-neg-125">
+                              {opt.icon}
+                            </span>
                           )}
                           <div className="flex flex-col truncate">
                             <span className="truncate">{opt.label}</span>
@@ -525,7 +537,7 @@ export function Select<T = string | number>({
                         </div>
 
                         {isSelected && (
-                          <Check className="w-3.5 h-3.5 text-primary shrink-0 ml-2 stroke-[2.5]" />
+                          <Check className="w-3.5 h-3.5 text-primary shrink-0 ml-2 stroke-[2.25] align-neg-125" />
                         )}
                       </button>
                     )
