@@ -330,6 +330,21 @@ export const ModsPage: React.FC<ModsPageProps> = ({
     return sections.find((s) => s.sectionId === 'base') || null
   }, [sections])
 
+  const selectedSection = useMemo(() => {
+    if (selectedSectionId === 'all') return null
+    if (selectedSectionId === 'base') return baseSection
+    return sections.find((s) => s.sectionId === selectedSectionId) || null
+  }, [sections, selectedSectionId, baseSection])
+
+  const emptyStateCover = useMemo(() => {
+    return selectedSection?.coverUrl || baseSection?.coverUrl || characterAvatars[selectedChar]
+  }, [selectedSection, baseSection, characterAvatars, selectedChar])
+
+  const emptyStateName = useMemo(() => {
+    if (!selectedSection || selectedSection.sectionId === 'base') return selectedChar
+    return `${selectedChar} · ${selectedSection.name}`
+  }, [selectedSection, selectedChar])
+
   const officialSections = useMemo(() => {
     return sections.filter((s) => s.sectionId !== 'base' && (s.kind === 'skin' || s.official))
   }, [sections])
@@ -1482,11 +1497,11 @@ export const ModsPage: React.FC<ModsPageProps> = ({
           {displayedMods.length === 0 ? (
             /* 空状态 */
             <div className="h-full flex flex-col items-center justify-center text-text-muted p-8 space-y-4">
-              {selectedChar !== 'all' && (baseSection?.coverUrl || characterAvatars[selectedChar]) ? (
+              {selectedChar !== 'all' && emptyStateCover ? (
                 <div className="w-20 h-20 rounded-2xl overflow-hidden border-2 border-border shadow-md ring-4 ring-primary/10 bg-surface">
                   <img
-                    src={toFileUrl(baseSection?.coverUrl || characterAvatars[selectedChar])}
-                    alt={selectedChar}
+                    src={toFileUrl(emptyStateCover)}
+                    alt={emptyStateName}
                     className="w-full h-full object-cover object-top"
                   />
                 </div>
@@ -1504,7 +1519,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     ? `未找到匹配「${searchMod}」的模组`
                     : selectedChar === 'all'
                     ? '未找到匹配的模组'
-                    : `【${selectedChar}】尚未安装任何模组`}
+                    : `【${emptyStateName}】尚未安装任何模组`}
                 </div>
                 <p className="text-xs text-text-muted leading-relaxed">
                   {conflictFilterOnly
