@@ -51,17 +51,6 @@ const KNOWN_GAME_PROCESSES: Record<string, string[]> = {
   honkai3: ['BH3.exe']
 }
 
-// 游戏窗口标题关键词（用于辅助窗口匹配）
-const KNOWN_GAME_TITLES: Record<string, string[]> = {
-  zzz: ['绝区零', 'ZenlessZoneZero', 'Zenless Zone Zero'],
-  endfield: ['明日方舟：终末地', '明日方舟终末地', '终末地', 'Endfield'],
-  'wuthering-waves': ['鸣潮', 'Wuthering Waves', 'WutheringWaves'],
-  'neverness-to-everness': ['异环', 'Neverness to Everness', 'NevernessToEverness'],
-  'honkai-star-rail': ['崩坏：星穹铁道', '崩坏星穹铁道', '星穹铁道', 'Star Rail'],
-  genshin: ['原神', 'Genshin Impact'],
-  honkai3: ['崩坏3', 'Honkai Impact 3rd']
-}
-
 export interface ForegroundInfo {
   process: string
   title: string
@@ -126,12 +115,13 @@ export class GameFocusService extends EventEmitter {
   }
 
   /**
-   * 智能匹配当前进程及窗口标题对应的具体游戏配置
+   * 只按进程名识别游戏。窗口标题不能作为自动切换依据：浏览器、编辑器、
+   * 启动器标题里经常包含游戏名，会把普通应用误判成游戏并改写 activeGameId。
+   * _title 仅保留给调用方兼容，不参与匹配。
    */
-  public findMatchingGame(processName: string, title?: string): GameConfig | null {
-    if (!processName && !title) return null
-    const procLower = (processName || '').toLowerCase().trim()
-    const titleLower = (title || '').toLowerCase().trim()
+  public findMatchingGame(processName: string, _title?: string): GameConfig | null {
+    if (!processName) return null
+    const procLower = processName.toLowerCase().trim()
 
     // 1. 最高优先级：直接精确匹配已配置游戏中的 gamePath 目标执行文件名
     for (const game of this.games) {
@@ -156,24 +146,7 @@ export class GameFocusService extends EventEmitter {
       }
     }
 
-    // 3. 第三优先级：通过窗口标题 (Title) 与游戏名称 / 关键字匹配
-    if (titleLower) {
-      for (const game of this.games) {
-        const nameLower = (game.name || '').toLowerCase()
-        const shortNameLower = (game.shortName || '').toLowerCase()
-        if (nameLower && titleLower.includes(nameLower)) return game
-        if (shortNameLower && shortNameLower.length >= 2 && titleLower.includes(shortNameLower)) return game
-
-        const canonicalKey = this.getCanonicalGameKey(game.id)
-        if (canonicalKey && KNOWN_GAME_TITLES[canonicalKey]) {
-          if (KNOWN_GAME_TITLES[canonicalKey].some((t) => titleLower.includes(t.toLowerCase()))) {
-            return game
-          }
-        }
-      }
-    }
-
-    // 4. 第四优先级：若进程名命中了已知官方进程，但 games 配置项中的 id 稍有出入，通过别名匹配
+    // 3. 若进程名命中了已知官方进程，但 games 配置项中的 id 稍有出入，通过别名匹配
     if (procLower) {
       for (const [key, procs] of Object.entries(KNOWN_GAME_PROCESSES)) {
         if (procs.some((p) => p.toLowerCase() === procLower)) {
@@ -344,7 +317,7 @@ export class GameFocusService extends EventEmitter {
           let isGame = false
 
           if (!isSelf && (procName || title)) {
-            matchedGame = this.findMatchingGame(procName, title)
+            matchedGame = this.findMatchingGame(procName)
             isGame = !!matchedGame || this.isTargetGameProcess(procName)
           }
 
@@ -433,7 +406,7 @@ export class GameFocusService extends EventEmitter {
             let isGame = false
 
             if (!isSelf && (procName || title)) {
-              matchedGame = this.findMatchingGame(procName, title)
+              matchedGame = this.findMatchingGame(procName)
               isGame = !!matchedGame || this.isTargetGameProcess(procName)
             }
 
