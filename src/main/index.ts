@@ -136,6 +136,7 @@ import { ControllerService } from './controller-service'
 import { ImportEngine } from '../core/import-engine'
 import { ConflictDetector } from '../core/conflict-detector'
 import { HotkeyConflictDetector } from '../core/hotkey-conflict-detector'
+import { ModStorageInspector } from '../core/mod-storage-inspector'
 import { EnvironmentDeployer } from '../core/environment-deployer'
 import { TrayManager } from './tray-manager'
 import { GameFocusService } from './game-focus-service'
@@ -153,6 +154,7 @@ const gameLauncher = new GameLauncher(binariesDir)
 const importEngine = new ImportEngine()
 const conflictDetector = new ConflictDetector(activeGame ? activeGame.modFolderPath : '')
 const hotkeyConflictDetector = new HotkeyConflictDetector(activeGame ? activeGame.modFolderPath : '')
+const modStorageInspector = new ModStorageInspector(activeGame ? activeGame.modFolderPath : '')
 const environmentDeployer = new EnvironmentDeployer()
 const modFixer = new ModFixer({
   userDataPath: app ? app.getPath('userData') : undefined,
@@ -392,6 +394,7 @@ function applyActiveGame(gameId: string, origin: 'manual' | 'auto-focus' = 'manu
   )
   conflictDetector.setModFolderPath(g.modFolderPath)
   hotkeyConflictDetector.setModFolderPath(g.modFolderPath)
+  modStorageInspector.setModFolderPath(g.modFolderPath)
 
   broadcastGameChanged(origin)
   return true
@@ -1572,6 +1575,13 @@ function setupIpc() {
 
   ipcMain.handle('mods:setVariableAlias', (_, modFullPath: string, varName: string, alias: string) => {
     return saveCustomVariableAlias(modFullPath, varName, alias)
+  })
+
+  ipcMain.handle('mods:storageReport', async () => {
+    const g = configStore.getActiveGame()
+    if (!g || !g.modFolderPath) return null
+    modStorageInspector.setModFolderPath(g.modFolderPath)
+    return modStorageInspector.inspectAll()
   })
 
   // Conflicts

@@ -14,6 +14,7 @@ import type {
   ModInstallTarget,
   ModItem,
   ModPersistInfo,
+  ModStorageReport,
   PersistHotkeyPrepareResult,
   PersistVariableUpdateResponse,
   Preset,
@@ -96,6 +97,8 @@ const flairxApi = {
     ipcRenderer.invoke('mods:setVariableAlias', modFullPath, varName, alias),
   inspectArchive: (archivePath: string) => ipcRenderer.invoke('mods:inspectArchive', archivePath),
   importArchive: (params: any) => ipcRenderer.invoke('mods:importArchive', params),
+  inspectModStorage: (): Promise<ModStorageReport | null> =>
+    ipcRenderer.invoke('mods:storageReport'),
 
   // Characters
   getCharacterAvatars: (gameId?: string): Promise<Record<string, string>> =>
