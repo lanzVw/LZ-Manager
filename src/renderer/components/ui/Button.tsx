@@ -7,16 +7,20 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   icon?: React.ReactNode
 }
 
-export const Button: React.FC<ButtonProps> = ({
-  children,
-  variant = 'secondary',
-  size = 'md',
-  loading = false,
-  icon,
-  className = '',
-  disabled,
-  ...props
-}) => {
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
+  (
+    {
+      children,
+      variant = 'secondary',
+      size = 'md',
+      loading = false,
+      icon,
+      className = '',
+      disabled,
+      ...props
+    },
+    ref
+  ) => {
   // 基础样式与二阶阻尼物理弹簧手感
   const baseClasses =
     'inline-flex items-center justify-center font-medium select-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.96] transition-all duration-[80ms] ease-[cubic-bezier(.16,1,.3,1)]'
@@ -50,6 +54,7 @@ export const Button: React.FC<ButtonProps> = ({
 
   return (
     <button
+      ref={ref}
       className={`${baseClasses} ${sizeClasses} ${variantClasses} ${className}`}
       disabled={disabled || loading}
       {...props}
@@ -62,4 +67,7 @@ export const Button: React.FC<ButtonProps> = ({
       {children}
     </button>
   )
-}
+  }
+)
+
+Button.displayName = 'Button'

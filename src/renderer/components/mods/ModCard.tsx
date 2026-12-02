@@ -61,16 +61,16 @@ const ModCardBase: React.FC<ModCardProps> = ({
       onClick={() => onSelect(mod.fullPath)}
       className={`overflow-hidden flex flex-col group ${
         isBroken
-          ? 'border-danger/60 ring-1 ring-danger/30'
+          ? 'border-danger/50'
           : conflict
-          ? 'border-danger/40 ring-1 ring-danger/20'
+          ? 'border-danger/40'
           : hasUpdate
-          ? 'border-amber-500/50 ring-1 ring-amber-500/30'
+          ? 'border-amber-500/45'
           : ''
       }`}
     >
       {/* 封面展示区 */}
-      <div className="relative aspect-[16/10] bg-surface-2 flex items-center justify-center overflow-hidden border-b border-border">
+      <div className="relative aspect-[16/10] bg-surface-2 flex items-center justify-center overflow-hidden">
         {mod.coverPath ? (
           <img
             src={toFileUrl(mod.coverPath)}
@@ -145,7 +145,7 @@ const ModCardBase: React.FC<ModCardProps> = ({
             </div>
           )}
           <h3
-            className="text-xs font-bold text-text line-clamp-2 leading-relaxed group-hover:text-primary transition-colors"
+            className="text-xs font-semibold text-text line-clamp-2 leading-relaxed group-hover:text-primary transition-colors"
             title={mod.name}
           >
             {mod.name}
@@ -160,7 +160,7 @@ const ModCardBase: React.FC<ModCardProps> = ({
         {/* 外观分区快捷切换 (支持列表卡片直接修改分区) */}
         {selectedChar !== 'all' && sections.length > 0 && (
           <div
-            className="flex items-center justify-between text-[11px] pt-1.5 border-t border-border/50"
+            className="flex items-center justify-between text-[11px] pt-1.5 border-t border-black/[0.05] dark:border-white/[0.06]"
             onClick={(e) => e.stopPropagation()}
           >
             <span className="text-text-muted flex items-center space-x-1 shrink-0 text-[10px]">
@@ -190,7 +190,11 @@ const ModCardBase: React.FC<ModCardProps> = ({
               e.stopPropagation()
               onToggle(mod.charName, mod.name, mod.enabled)
             }}
-            className="flex-1"
+            className={`flex-1 !border-transparent !shadow-none ${
+              mod.enabled
+                ? '!bg-danger/[0.09] hover:!bg-danger/[0.15]'
+                : '!bg-black/[0.045] dark:!bg-white/[0.07] hover:!bg-black/[0.08] dark:hover:!bg-white/[0.11] text-text'
+            }`}
             icon={
               mod.enabled ? (
                 <XCircle className="w-3.5 h-3.5 text-danger" />
@@ -208,10 +212,10 @@ const ModCardBase: React.FC<ModCardProps> = ({
               e.stopPropagation()
               onOpenMove(mod)
             }}
-            className="p-1.5 rounded-[8px] border border-border/80 hover:border-primary/60 hover:bg-surface-2 text-text-muted hover:text-text transition-all cursor-pointer shrink-0"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-black/[0.045] dark:bg-white/[0.07] hover:bg-black/[0.08] dark:hover:bg-white/[0.11] text-text-muted hover:text-primary transition-colors duration-[80ms] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
             title="将此 Mod 移动到其他角色分类"
           >
-            <FolderInput className="w-3.5 h-3.5 text-primary" />
+            <FolderInput className="w-3.5 h-3.5 text-primary align-neg-125" />
           </button>
         </div>
       </div>

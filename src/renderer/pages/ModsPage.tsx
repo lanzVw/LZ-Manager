@@ -20,7 +20,7 @@ import {
   ArrowUpCircle,
   Keyboard,
   HardDrive,
-  MoreHorizontal
+  RotateCcw
 } from 'lucide-react'
 import { CharacterConflictReport, ModConflictSummary, AppearanceSection, ToggleModResult } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
@@ -29,10 +29,11 @@ import { toFileUrl } from '../utils/fileUrl'
 import { resolveUpdateFilter } from '../utils/modUpdateFilter'
 import type { ModsUpdatesMap } from '../utils/modUpdateFilter'
 import { Button } from '../components/ui/Button'
-import { Badge } from '../components/ui/Badge'
 import { Input } from '../components/ui/Input'
 import { SearchField } from '../components/ui/SearchField'
 import { Select } from '../components/ui/Select'
+import { SegmentedControl } from '../components/ui/SegmentedControl'
+import { DropdownMenu } from '../components/ui/DropdownMenu'
 import { Modal } from '../components/ui/Modal'
 import { HoverHint } from '../components/ui/HoverHint'
 import { ScrollContainer } from '../components/ui/ScrollContainer'
@@ -103,13 +104,9 @@ const CompactCharacterAvatar: React.FC<{
 
   return (
     <div
-      className={`relative ${className} aspect-square rounded-lg overflow-hidden shrink-0 border transition-all duration-fast flex items-center justify-center ${
-        isSelected
-          ? 'ring-2 ring-primary border-primary'
-          : hasActive
-          ? 'border-primary/40 ring-1 ring-primary/20'
-          : 'border-border'
-      } ${!hasMods ? 'opacity-60' : 'opacity-100'}`}
+      className={`relative ${className} aspect-square rounded-lg overflow-hidden shrink-0 transition-all duration-fast flex items-center justify-center ${
+        !hasMods && !isSelected ? 'opacity-60' : 'opacity-100'
+      }`}
     >
       {src && !hasError ? (
         <img
@@ -807,6 +804,14 @@ export const ModsPage: React.FC<ModsPageProps> = ({
     return characters.reduce((acc, c) => acc + c.total, 0)
   }, [characters])
 
+  // 外观分区卡片共享样式：柔和表面层级 + 单层发丝边，避免锐利外框
+  const getSectionCardClass = (isSelected: boolean) =>
+    `relative flex items-center space-x-3 px-3 py-2 rounded-card border transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] text-left cursor-pointer shrink-0 w-48 select-none ${
+      isSelected
+        ? 'bg-primary/[0.08] dark:bg-primary/[0.15] border-primary/30 shadow-cds-md text-primary'
+        : 'bg-surface hover:bg-surface-2 border-black/[0.06] dark:border-white/[0.08] hover:border-black/[0.12] dark:hover:border-white/[0.16] shadow-cds-sm hover:shadow-cds-md text-text'
+    }`
+
   return (
     <div className="flex-1 flex overflow-hidden relative">
       {/* 侧边栏：角色列表 (玻璃拟态仅在此局部与弹窗使用，卡片高度压缩到约 56px) */}
@@ -815,40 +820,36 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         <div className="p-3 border-b border-border space-y-2 bg-surface/40">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-text tracking-wide flex items-center space-x-1.5">
-              <Layers className="w-3.5 h-3.5 text-primary" />
+              <Layers className="w-3.5 h-3.5 text-primary align-neg-125" />
               <span>角色分类</span>
-              <Badge variant="primary" size="sm">
-                {filteredCharacters.length} / {characters.length}
-              </Badge>
+              <span className="text-[11px] font-medium text-text-muted tabular-nums-strict">
+                {filteredCharacters.length === characters.length
+                  ? characters.length
+                  : `${filteredCharacters.length} / ${characters.length}`}
+              </span>
             </span>
 
             {/* 列表 / 网格 视图切换 */}
-            <div className="flex items-center bg-surface-2 p-0.5 rounded-control border border-border">
-              <button
-                type="button"
-                onClick={() => setSidebarMode('list')}
-                title="图文列表模式"
-                className={`p-1 rounded-md transition-colors cursor-pointer ${
-                  sidebarMode === 'list'
-                    ? 'bg-surface text-primary shadow-2xs'
-                    : 'text-text-muted hover:text-text'
-                }`}
-              >
-                <LayoutList className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarMode('grid')}
-                title="网格头像模式"
-                className={`p-1 rounded-md transition-colors cursor-pointer ${
-                  sidebarMode === 'grid'
-                    ? 'bg-surface text-primary shadow-2xs'
-                    : 'text-text-muted hover:text-text'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            <SegmentedControl<'list' | 'grid'>
+              items={[
+                {
+                  id: 'list',
+                  icon: <LayoutList className="w-3.5 h-3.5" />,
+                  hint: '图文列表模式',
+                  ariaLabel: '图文列表模式'
+                },
+                {
+                  id: 'grid',
+                  icon: <LayoutGrid className="w-3.5 h-3.5" />,
+                  hint: '网格头像模式',
+                  ariaLabel: '网格头像模式'
+                }
+              ]}
+              value={sidebarMode}
+              onChange={setSidebarMode}
+              size="xs"
+              className="shrink-0"
+            />
           </div>
 
           {/* 角色检索输入框 */}
@@ -861,46 +862,30 @@ export const ModsPage: React.FC<ModsPageProps> = ({
             className="w-full"
           />
 
-          {/* 筛选与排序条：中性灰底色，选中激活主色 */}
+          {/* 筛选与排序条：自适应宽度轨道，保持单描边与数字稳定 */}
           <div className="flex items-center justify-between gap-1 pt-0.5">
-            <div className="flex items-center bg-surface-2 p-0.5 rounded-control border border-border text-[10px] font-medium">
-              <button
-                type="button"
-                onClick={() => setCharFilter('all')}
-                className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
-                  charFilter === 'all'
-                    ? 'bg-primary/10 text-primary font-bold border border-primary/20 shadow-2xs'
-                    : 'text-text-muted hover:text-text border border-transparent'
-                }`}
-                title="显示所有角色"
-              >
-                全部
-              </button>
-              <button
-                type="button"
-                onClick={() => setCharFilter('hasMods')}
-                className={`px-1.5 py-0.5 rounded-md transition-colors cursor-pointer ${
-                  charFilter === 'hasMods'
-                    ? 'bg-primary/10 text-primary font-bold border border-primary/20 shadow-2xs'
-                    : 'text-text-muted hover:text-text border border-transparent'
-                }`}
-                title="仅显示已安装模组的角色"
-              >
-                已安装 ({charactersWithModsCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setCharFilter('equipped')}
-                className={`px-1.5 py-0.5 rounded-md transition-colors cursor-pointer ${
-                  charFilter === 'equipped'
-                    ? 'bg-primary/10 text-primary font-bold border border-primary/20 shadow-2xs'
-                    : 'text-text-muted hover:text-text border border-transparent'
-                }`}
-                title="仅显示当前已启用模组的角色"
-              >
-                已启用 ({charactersEquippedCount})
-              </button>
-            </div>
+            <SegmentedControl<'all' | 'hasMods' | 'equipped'>
+              items={[
+                { id: 'all', label: '全部', hint: '显示所有角色' },
+                {
+                  id: 'hasMods',
+                  label: '已安装',
+                  badge: `(${charactersWithModsCount})`,
+                  hint: '仅显示已安装模组的角色'
+                },
+                {
+                  id: 'equipped',
+                  label: '已启用',
+                  badge: `(${charactersEquippedCount})`,
+                  hint: '仅显示当前已启用模组的角色'
+                }
+              ]}
+              value={charFilter}
+              onChange={setCharFilter}
+              size="sm"
+              equalWidth={false}
+              className="shrink-0"
+            />
 
             {/* 排序切换 */}
             <button
@@ -910,10 +895,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                 else if (charSort === 'count') setCharSort('name')
                 else setCharSort('default')
               }}
-              className="flex items-center space-x-1 px-2 py-1 rounded-control bg-surface-2 hover:bg-surface border border-border text-[10px] font-medium text-text-muted hover:text-text transition-colors cursor-pointer"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-sm border border-border/80 bg-surface px-2 text-xs font-medium text-text-muted shadow-cds-sm transition-colors duration-[80ms] hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 cursor-pointer"
               title="切换排序规则：默认(已启用优先) / 数量 / 名称"
             >
-              <ArrowUpDown className="w-3 h-3 text-primary" />
+              <ArrowUpDown className="w-3 h-3 text-primary align-neg-125" />
               <span>
                 {charSort === 'default' ? '默认' : charSort === 'count' ? '数量' : '名称'}
               </span>
@@ -927,18 +912,18 @@ export const ModsPage: React.FC<ModsPageProps> = ({
           <button
             type="button"
             onClick={() => setSelectedChar('all')}
-            className={`w-full h-11 flex items-center justify-between px-2.5 rounded-control text-xs font-semibold transition-all duration-fast group border text-left cursor-pointer ${
+            className={`w-full h-11 flex items-center justify-between px-2.5 rounded-control text-xs font-semibold transition-all duration-fast group border border-transparent text-left cursor-pointer ${
               selectedChar === 'all'
-                ? 'bg-primary/10 border-primary text-primary shadow-xs ring-1 ring-primary/25'
-                : 'bg-surface hover:bg-surface-2 text-text border-border hover:border-primary/40'
+                ? 'bg-primary/[0.09] dark:bg-primary/[0.15] text-primary'
+                : 'bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05] text-text'
             }`}
           >
             <div className="flex items-center space-x-2.5 truncate">
               <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border transition-transform duration-fast group-hover:scale-105 shadow-2xs ${
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-fast group-hover:scale-105 ${
                   selectedChar === 'all'
-                    ? 'bg-primary text-primary-fg border-primary'
-                    : 'bg-surface-2 text-text-muted border-border'
+                    ? 'bg-primary text-primary-fg'
+                    : 'bg-black/[0.04] dark:bg-white/[0.06] text-text-muted'
                 }`}
               >
                 <LayoutGrid className="w-4 h-4" />
@@ -949,10 +934,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
             </div>
 
             <div
-              className={`flex items-center space-x-0.5 text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 border ${
+              className={`flex items-center space-x-0.5 text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 tabular-nums-strict ${
                 selectedChar === 'all'
-                  ? 'bg-primary/15 text-primary border-primary/30 font-bold'
-                  : 'bg-surface-2 text-text-muted border-border'
+                  ? 'bg-primary/15 text-primary font-bold'
+                  : 'bg-black/[0.04] dark:bg-white/[0.06] text-text-muted'
               }`}
               title="已启用 / 总数"
             >
@@ -975,10 +960,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     key={c.name}
                     type="button"
                     onClick={() => setSelectedChar(c.name)}
-                    className={`w-full h-11 flex items-center justify-between px-2.5 rounded-control text-xs font-semibold transition-all duration-fast group border text-left cursor-pointer ${
+                    className={`w-full h-11 flex items-center justify-between px-2.5 rounded-control text-xs font-semibold transition-all duration-fast group border border-transparent text-left cursor-pointer ${
                       isSelected
-                        ? 'bg-primary/10 border-primary text-primary shadow-xs ring-1 ring-primary/25'
-                        : 'bg-surface hover:bg-surface-2 text-text border-border hover:border-primary/40'
+                        ? 'bg-primary/[0.09] dark:bg-primary/[0.15] text-primary'
+                        : 'bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05] text-text'
                     }`}
                   >
                     <div className="flex items-center space-x-2.5 truncate">
@@ -998,14 +983,14 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     </div>
 
                     <div
-                      className={`flex items-center space-x-0.5 text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 border ${
+                      className={`flex items-center space-x-0.5 text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 tabular-nums-strict ${
                         isSelected
-                          ? 'bg-primary/15 text-primary border-primary/30 font-bold'
+                          ? 'bg-primary/15 text-primary font-bold'
                           : hasActive
-                          ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30 font-bold'
+                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold'
                           : hasMods
-                          ? 'bg-surface-2 text-text-muted border-border'
-                          : 'bg-surface-2/60 text-text-muted/60 border-border/50'
+                          ? 'bg-black/[0.04] dark:bg-white/[0.06] text-text-muted'
+                          : 'bg-black/[0.04] dark:bg-white/[0.06] text-text-muted/60'
                       }`}
                       title="已启用 / 总数"
                     >
@@ -1032,23 +1017,23 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     onClick={() => setSelectedChar(c.name)}
                     className={`group relative flex flex-col p-1.5 rounded-control border transition-all text-left cursor-pointer overflow-hidden ${
                       isSelected
-                        ? 'bg-primary/10 border-primary ring-1 ring-primary/25 shadow-xs'
-                        : 'bg-surface hover:bg-surface-2 border-border hover:border-primary/40'
+                        ? 'bg-primary/[0.09] dark:bg-primary/[0.15] border-primary/30'
+                        : 'bg-surface hover:bg-surface-2 border-black/[0.06] dark:border-white/[0.08]'
                     }`}
                   >
-                    <div className="relative w-full aspect-square rounded-lg overflow-hidden bg-surface-2 border border-border">
+                    <div className="relative w-full aspect-square rounded-lg overflow-hidden bg-surface-2">
                       <CompactCharacterAvatar
                         src={c.avatarPath}
                         name={c.name}
                         hasActive={hasActive}
                         isSelected={isSelected}
                         hasMods={hasMods}
-                        className="w-full h-full rounded-none border-0"
+                        className="w-full h-full rounded-none"
                       />
 
                       {/* 计数指示 */}
                       <div
-                        className="absolute top-1 right-1 flex items-center space-x-0.5 text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-slate-900/80 text-white backdrop-blur-xs font-bold"
+                        className="absolute top-1 right-1 flex items-center space-x-0.5 text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-slate-900/80 text-white backdrop-blur-xs font-bold tabular-nums-strict"
                         title="已启用 / 总数"
                       >
                         <span className={hasActive ? 'text-amber-300' : ''}>{c.enabled}</span>
@@ -1224,35 +1209,27 @@ export const ModsPage: React.FC<ModsPageProps> = ({
             </Button>
 
             {/* 低频工具入口收进「更多」，避免工具栏按钮过多 */}
-            <div className="w-24">
-              <Select
-                value=""
-                onChange={(action) => {
-                  if (action === 'hotkeys') setIsHotkeyConflictOpen(true)
-                  if (action === 'storage') setIsStorageHealthOpen(true)
-                }}
-                size="md"
-                align="right"
-                disabled={loading}
-                placeholder="更多"
-                prefixIcon={<MoreHorizontal className="w-3.5 h-3.5 text-text-muted" />}
-                options={[
-                  {
-                    value: 'hotkeys',
-                    label: '热键冲突',
-                    icon: <Keyboard className="w-3.5 h-3.5 text-primary" />
-                  },
-                  {
-                    value: 'storage',
-                    label: '存储体检',
-                    icon: <HardDrive className="w-3.5 h-3.5 text-primary" />
-                  }
-                ]}
-                className="w-full text-xs"
-                popupClassName="w-40"
-                title="更多工具：热键冲突、存储体检"
-              />
-            </div>
+            <DropdownMenu
+              align="right"
+              disabled={loading}
+              triggerLabel="更多"
+              title="更多工具：热键冲突、存储体检"
+              menuClassName="w-40"
+              items={[
+                {
+                  id: 'hotkeys',
+                  label: '热键冲突',
+                  icon: <Keyboard className="w-3.5 h-3.5 text-primary" />,
+                  onSelect: () => setIsHotkeyConflictOpen(true)
+                },
+                {
+                  id: 'storage',
+                  label: '存储体检',
+                  icon: <HardDrive className="w-3.5 h-3.5 text-primary" />,
+                  onSelect: () => setIsStorageHealthOpen(true)
+                }
+              ]}
+            />
 
             {/* 全局仅保留此一处 Mod 目录扫描刷新按钮 */}
             <Button
@@ -1279,23 +1256,32 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         {selectedChar !== 'all' && (
           <div className="px-6 py-2.5 border-b border-border bg-surface/75 backdrop-blur-md shrink-0 relative z-20 space-y-2">
             {/* 标题栏与统计提示 */}
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <span className="text-xs font-bold text-text tracking-wide flex items-center space-x-1.5">
-                  <Layers className="w-3.5 h-3.5 text-primary" />
+            <div className="flex items-center justify-between min-h-[24px]">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-text tracking-wide flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-primary align-neg-125" />
                   <span>外观分区</span>
                 </span>
-                <span className="text-[11px] text-text-muted">
+                <span className="text-[11px] font-medium text-text-muted tabular-nums-strict">
                   共 {sections.length} 个分区
                 </span>
                 {selectedSectionId !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSectionId('all')}
-                    className="text-[10px] text-primary hover:underline ml-2.5 font-medium cursor-pointer"
-                  >
-                    显示全部 ({totalCharMods})
-                  </button>
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="h-3 w-px bg-black/10 dark:bg-white/10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSectionId('all')}
+                      title="清除分区筛选，查看该角色全部模组"
+                      className="inline-flex h-6 items-center gap-1.5 rounded-full bg-primary/[0.09] hover:bg-primary/[0.15] dark:bg-primary/[0.16] dark:hover:bg-primary/[0.24] px-2.5 text-[11px] font-medium text-primary transition-all duration-[80ms] ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3 align-neg-125" />
+                      <span>显示全部</span>
+                      <span className="tabular-nums-strict opacity-80">{totalCharMods}</span>
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1306,10 +1292,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
               <button
                 type="button"
                 onClick={() => scrollTrack('left')}
-                className="w-5 h-14 flex items-center justify-center rounded-control bg-surface-2 hover:bg-surface border border-border text-text-muted hover:text-text transition-colors shrink-0 cursor-pointer shadow-2xs mr-1.5"
+                className="w-6 h-14 flex items-center justify-center rounded-md bg-transparent hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-text-muted hover:text-text transition-colors duration-[100ms] shrink-0 cursor-pointer mr-1"
                 title="向左滚动"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-3.5 h-3.5 align-neg-125" />
               </button>
 
               {/* 滚动容器 */}
@@ -1318,13 +1304,9 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedSectionId(selectedSectionId === 'base' ? 'all' : 'base')}
-                  className={`relative flex items-center space-x-3 px-3 py-2 rounded-card border transition-all text-left cursor-pointer shrink-0 w-48 select-none ${
-                    selectedSectionId === 'base'
-                      ? 'bg-primary/10 border-primary ring-2 ring-primary/25 shadow-xs text-primary'
-                      : 'bg-surface hover:bg-surface-2 border-border hover:border-primary/40 text-text'
-                  }`}
+                  className={getSectionCardClass(selectedSectionId === 'base')}
                 >
-                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-border bg-surface-2">
+                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-surface-2">
                     {(baseSection?.coverUrl || characterAvatars[selectedChar]) ? (
                       <img
                         src={toFileUrl(baseSection?.coverUrl || characterAvatars[selectedChar])}
@@ -1332,17 +1314,17 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                         className="w-full h-full object-cover object-top"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center font-bold text-xs bg-primary/10 text-primary">
+                      <div className="w-full h-full flex items-center justify-center font-semibold text-xs bg-primary/10 text-primary">
                         {selectedChar.slice(0, 1)}
                       </div>
                     )}
                   </div>
 
                   <div className="flex flex-col min-w-0 flex-1">
-                    <span className="text-xs font-title font-bold truncate">原角色</span>
+                    <span className="text-xs font-title font-semibold truncate">原角色</span>
                     <span className="text-[10px] text-text-muted">Original</span>
-                    <span className="text-[10px] text-text-muted mt-0.5 font-mono">
-                      <span className={baseSection && (baseSection.enabledCount || 0) > 0 ? 'font-bold text-emerald-600' : ''}>
+                    <span className="text-[10px] text-text-muted mt-0.5 tabular-nums-strict">
+                      <span className={baseSection && (baseSection.enabledCount || 0) > 0 ? 'font-semibold text-emerald-600 dark:text-emerald-400' : ''}>
                         {baseSection?.enabledCount || 0}
                       </span> 启用
                       <span className="mx-1 opacity-40">/</span>
@@ -1358,13 +1340,9 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     <div
                       key={sec.sectionId}
                       onClick={() => setSelectedSectionId(isSelected ? 'all' : sec.sectionId)}
-                      className={`group/sec relative flex items-center space-x-3 px-3 py-2 rounded-card border transition-all text-left cursor-pointer shrink-0 w-48 select-none ${
-                        isSelected
-                          ? 'bg-primary/10 border-primary ring-2 ring-primary/25 shadow-xs text-primary'
-                          : 'bg-surface hover:bg-surface-2 border-border hover:border-primary/40 text-text'
-                      }`}
+                      className={`group/sec ${getSectionCardClass(isSelected)}`}
                     >
-                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-border bg-surface-2 flex items-center justify-center">
+                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-surface-2 flex items-center justify-center">
                         {sec.coverUrl ? (
                           <img
                             src={toFileUrl(sec.coverUrl)}
@@ -1372,19 +1350,19 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                             className="w-full h-full object-cover object-top"
                           />
                         ) : (
-                          <Sparkles className="w-4 h-4 text-primary" />
+                          <Sparkles className="w-4 h-4 text-primary align-neg-125" />
                         )}
                       </div>
 
                       <div className="flex flex-col min-w-0 flex-1">
-                        <span className="text-xs font-title font-bold truncate" title={sec.name}>
+                        <span className="text-xs font-title font-semibold truncate" title={sec.name}>
                           {sec.name}
                         </span>
                         <span className="text-[10px] text-text-muted truncate mt-0.5" title={sec.nameEn || ''}>
                           {sec.nameEn || ''}
                         </span>
-                        <span className="text-[10px] text-text-muted mt-0.5 font-mono">
-                          <span className={(sec.enabledCount || 0) > 0 ? 'font-bold text-emerald-600' : ''}>
+                        <span className="text-[10px] text-text-muted mt-0.5 tabular-nums-strict">
+                          <span className={(sec.enabledCount || 0) > 0 ? 'font-semibold text-emerald-600 dark:text-emerald-400' : ''}>
                             {sec.enabledCount || 0}
                           </span> 启用
                           <span className="mx-1 opacity-40">/</span>
@@ -1402,13 +1380,9 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     <div
                       key={sec.sectionId}
                       onClick={() => setSelectedSectionId(isSelected ? 'all' : sec.sectionId)}
-                      className={`group/sec relative flex items-center space-x-3 px-3 py-2 rounded-card border transition-all text-left cursor-pointer shrink-0 w-48 select-none ${
-                        isSelected
-                          ? 'bg-primary/10 border-primary ring-2 ring-primary/25 shadow-xs text-primary'
-                          : 'bg-surface hover:bg-surface-2 border-border hover:border-primary/40 text-text'
-                      }`}
+                      className={`group/sec ${getSectionCardClass(isSelected)}`}
                     >
-                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-border bg-surface-2 flex items-center justify-center">
+                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-surface-2 flex items-center justify-center">
                         {sec.coverUrl ? (
                           <img
                             src={toFileUrl(sec.coverUrl)}
@@ -1416,17 +1390,17 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <Sparkles className="w-4 h-4 text-primary" />
+                          <Sparkles className="w-4 h-4 text-primary align-neg-125" />
                         )}
                       </div>
 
                       <div className="flex flex-col min-w-0 flex-1">
-                        <span className="text-xs font-title font-bold truncate" title={sec.name}>
+                        <span className="text-xs font-title font-semibold truncate" title={sec.name}>
                           {sec.name}
                         </span>
                         <span className="text-[10px] text-text-muted">自定义分区</span>
-                        <span className="text-[10px] text-text-muted mt-0.5 font-mono">
-                          <span className={(sec.enabledCount || 0) > 0 ? 'font-bold text-emerald-600' : ''}>
+                        <span className="text-[10px] text-text-muted mt-0.5 tabular-nums-strict">
+                          <span className={(sec.enabledCount || 0) > 0 ? 'font-semibold text-emerald-600 dark:text-emerald-400' : ''}>
                             {sec.enabledCount || 0}
                           </span> 启用
                           <span className="mx-1 opacity-40">/</span>
@@ -1435,7 +1409,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                       </div>
 
                       {/* 悬浮操作按钮 */}
-                      <div className="absolute top-1.5 right-1.5 opacity-0 group-hover/sec:opacity-100 transition-opacity flex items-center space-x-0.5 bg-surface/90 backdrop-blur-xs p-0.5 rounded border border-border shadow-xs">
+                      <div className="absolute top-1.5 right-1.5 opacity-0 group-hover/sec:opacity-100 transition-opacity flex items-center space-x-0.5 bg-surface-popover p-0.5 rounded-sm border border-black/10 dark:border-white/[0.09] shadow-cds-sm">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1443,10 +1417,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                             setEditingSection(sec)
                             setEditingName(sec.name)
                           }}
-                          className="p-1 text-text-muted hover:text-primary transition-colors cursor-pointer"
+                          className="p-1 rounded-xs text-text-muted hover:text-primary hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
                           title="重命名分区"
                         >
-                          <Edit2 className="w-3 h-3" />
+                          <Edit2 className="w-3 h-3 align-neg-125" />
                         </button>
                         <button
                           type="button"
@@ -1454,10 +1428,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                             e.stopPropagation()
                             handleDeleteSection(sec)
                           }}
-                          className="p-1 text-text-muted hover:text-danger transition-colors cursor-pointer"
+                          className="p-1 rounded-xs text-text-muted hover:text-danger hover:bg-danger/[0.08] transition-colors cursor-pointer"
                           title="删除分区"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-3 h-3 align-neg-125" />
                         </button>
                       </div>
                     </div>
@@ -1468,10 +1442,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsCreateSectionOpen(true)}
-                  className="flex flex-col items-center justify-center px-4 py-2 rounded-card border-2 border-dashed border-border hover:border-primary/60 hover:bg-primary/5 text-text-muted hover:text-primary transition-all cursor-pointer shrink-0 w-36 h-[58px] select-none group/add"
+                  className="flex flex-col items-center justify-center px-4 py-2 rounded-card border border-dashed border-black/15 dark:border-white/15 hover:border-primary/40 hover:bg-primary/[0.05] text-text-muted hover:text-primary transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer shrink-0 w-36 h-[58px] select-none group/add"
                 >
-                  <div className="flex items-center space-x-1 font-bold text-xs">
-                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <div className="flex items-center space-x-1 font-semibold text-xs">
+                    <Plus className="w-3.5 h-3.5 stroke-[2.25] align-neg-125" />
                     <HoverHint content="名称与封面自定义">
                       <span>新增分区</span>
                     </HoverHint>
@@ -1483,10 +1457,10 @@ export const ModsPage: React.FC<ModsPageProps> = ({
               <button
                 type="button"
                 onClick={() => scrollTrack('right')}
-                className="w-5 h-14 flex items-center justify-center rounded-control bg-surface-2 hover:bg-surface border border-border text-text-muted hover:text-text transition-colors shrink-0 cursor-pointer shadow-2xs ml-1.5"
+                className="w-6 h-14 flex items-center justify-center rounded-md bg-transparent hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-text-muted hover:text-text transition-colors duration-[100ms] shrink-0 cursor-pointer ml-1"
                 title="向右滚动"
               >
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronRight className="w-3.5 h-3.5 align-neg-125" />
               </button>
             </div>
           </div>

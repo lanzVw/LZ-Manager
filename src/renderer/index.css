@@ -44,6 +44,9 @@
   --bg: #F4F7FC;
   --surface: #FFFFFF;
   --surface-2: #EEF2F9;
+  --surface-popover: #FFFFFF;
+  --segmented-track: rgba(15, 23, 42, 0.055);
+  --segmented-thumb: #FFFFFF;
   --border: rgba(31, 79, 196, 0.12);
   --text: #1B2A4A;
   --text-muted: #4A5A7A;
@@ -58,6 +61,9 @@
   --bg: #0F1626;
   --surface: #172036;
   --surface-2: #1E293B;
+  --surface-popover: #1E293B;
+  --segmented-track: rgba(255, 255, 255, 0.07);
+  --segmented-thumb: #24304A;
   --border: rgba(91, 140, 255, 0.14);
   --text: #E6ECF8;
   --text-muted: #9FB0D0;
@@ -73,6 +79,9 @@
   --bg: var(--cds-surface-0);
   --surface: var(--cds-surface-1);
   --surface-2: var(--cds-surface-2);
+  --surface-popover: var(--cds-surface-popover);
+  --segmented-track: var(--cds-segmented-track);
+  --segmented-thumb: var(--cds-segmented-thumb);
   --border: rgba(217, 119, 87, 0.16);
   --text: #20201e;
   --text-muted: #73736c;
@@ -89,6 +98,9 @@
   --bg: var(--cds-surface-0);
   --surface: var(--cds-surface-1);
   --surface-2: var(--cds-surface-2);
+  --surface-popover: var(--cds-surface-popover);
+  --segmented-track: var(--cds-segmented-track);
+  --segmented-thumb: var(--cds-segmented-thumb);
   --border: rgba(217, 119, 87, 0.2);
   --text: #f5f5f3;
   --text-muted: #a3a39e;
@@ -119,6 +131,9 @@
   --color-surface-1: var(--cds-surface-1);
   --color-surface-2: var(--cds-surface-2);
   --color-surface-3: var(--cds-surface-3);
+  --color-surface-popover: var(--surface-popover);
+  --color-segmented-track: var(--segmented-track);
+  --color-segmented-thumb: var(--segmented-thumb);
 
   /* CDS Clay 令牌 */
   --color-clay: var(--cds-clay);
@@ -230,20 +245,19 @@
 .btn-play {
   background-color: var(--primary);
   color: var(--primary-fg);
-  border-radius: var(--radius-control);
-  transition: all var(--duration-fast) ease-out;
-  box-shadow: 0 4px 12px color-mix(in oklab, var(--primary) 30%, transparent);
+  border-radius: var(--radius-md);
+  transition: all 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 3px 10px color-mix(in oklab, var(--primary) 22%, transparent);
 }
 
 .btn-play:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px color-mix(in oklab, var(--primary) 40%, transparent);
+  filter: brightness(1.06);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1), 0 5px 14px color-mix(in oklab, var(--primary) 30%, transparent);
 }
 
 .btn-play:active {
   filter: brightness(0.96);
-  transform: translateY(0);
+  transform: scale(0.98);
 }
 
 /* QAQ 经典物理质感键盘按键 */
