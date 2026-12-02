@@ -2499,38 +2499,46 @@ export const OverlayApp: React.FC = () => {
               </div>
 
               {/* 当前关联游戏 (智能跟随或手动切换) */}
-              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-border/70 space-y-2 shadow-2xs">
+              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5 shadow-cds-sm">
                 <div className="flex items-center justify-between">
-                  <div className="font-bold text-text text-xs">
+                  <div className="font-semibold text-text text-xs">
                     <HoverHint content="前台智能识别跟随">当前关联游戏</HoverHint>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div
+                  role="radiogroup"
+                  aria-label="当前关联游戏"
+                  className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-segmented-track"
+                >
                   {(config?.games || [])
                     .filter((g: any) => !g.hidden)
                     .map((g: any) => {
-                    const isCur = activeGame?.id === g.id
-                    return (
-                      <button
-                        key={g.id}
-                        type="button"
-                        onClick={async () => {
-                          selectCharacter(null, g.id)
-                          await window.lz.setActiveGame(g.id)
-                          await loadData(g.id, true)
-                          showToast(`已切换至: ${g.name}`)
-                        }}
-                        className={`p-2.5 rounded-lg border text-left flex items-center space-x-2 transition-all cursor-pointer shadow-2xs ${
-                          isCur
-                            ? 'bg-primary/15 border-primary text-primary font-bold shadow-2xs ring-1 ring-primary/30'
-                            : 'bg-surface hover:bg-surface-2 border-border/80 text-text-muted hover:text-text'
-                        }`}
-                      >
-                        <span className="text-xs truncate flex-1">{g.shortName || g.name}</span>
-                        {isCur && <Check className="w-3.5 h-3.5 text-primary shrink-0 align-neg-125" />}
-                      </button>
-                    )
-                  })}
+                      const isCur = activeGame?.id === g.id
+                      return (
+                        <button
+                          key={g.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isCur}
+                          onClick={async () => {
+                            selectCharacter(null, g.id)
+                            await window.lz.setActiveGame(g.id)
+                            await loadData(g.id, true)
+                            showToast(`已切换至: ${g.name}`)
+                          }}
+                          className={`px-3 py-2 rounded-md text-left flex items-center gap-2 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 cursor-pointer ${
+                            isCur
+                              ? 'bg-segmented-thumb text-text font-medium shadow-cds-sm dark:shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)]'
+                              : 'bg-transparent text-text-muted hover:text-text hover:bg-black/[0.04] dark:hover:bg-white/[0.05] font-medium'
+                          }`}
+                        >
+                          <span className="text-xs truncate flex-1">{g.shortName || g.name}</span>
+                          {isCur && (
+                            <Check className="w-3.5 h-3.5 text-primary shrink-0 align-neg-125" />
+                          )}
+                        </button>
+                      )
+                    })}
                 </div>
               </div>
 
