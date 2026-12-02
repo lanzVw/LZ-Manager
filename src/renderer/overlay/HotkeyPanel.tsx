@@ -1,0 +1,301 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Keyboard, Layers, RotateCw, Search, X } from 'lucide-react'
+import type { CharacterHotkeyReference, ParsedHotkey } from '../../core/types'
+import { ScrollContainer } from '../components/ui/ScrollContainer'
+import {
+  getHotkeyDescription,
+  getHotkeyTypeLabel,
+  isModifierKey,
+  isNonKeyboardHotkey
+} from './hotkeyPresentation'
+
+export interface HotkeyPanelProps {
+  isOpen: boolean
+  onClose: () => void
+  characterName: string | null
+  activeGameId?: string
+  modsSignature: string
+  onTriggerHotkey: (hotkey: ParsedHotkey) => void
+}
+
+function isAllCharacterScope(name: string | null | undefined): boolean {
+  const clean = (name || '').trim()
+  return !clean || clean === 'all' || clean === '全部' || clean === '全部角色'
+}
+
+export const HotkeyPanel: React.FC<HotkeyPanelProps> = ({
+  isOpen,
+  onClose,
+  characterName,
+  activeGameId,
+  modsSignature,
+  onTriggerHotkey
+}) => {
+  const [showAllMods, setShowAllMods] = useState<boolean>(false)
+  const [reference, setReference] = useState<CharacterHotkeyReference | null>(null)
+  const [loading, setLoading] = useState<boolean>(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState<string>('')
+  const loadSeqRef = useRef<number>(0)
+
+  const charIsAll = isAllCharacterScope(characterName)
+  const effectiveTarget = charIsAll || showAllMods ? 'all' : (characterName as string)
+
+  // 切换角色或游戏时恢复为默认角色作用域并清空搜索
+  useEffect(() => {
+    setShowAllMods(false)
+    setSearchQuery('')
+  }, [characterName, activeGameId])
+
+  const fetchHotkeys = useCallback(async () => {
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setErrorMsg(null)
+    try {
+      const res = await window.flairx.getCharacterHotkeys(effectiveTarget)
+      if (seq !== loadSeqRef.current) return
+      setReference(res)
+    } catch (err: any) {
+      if (seq !== loadSeqRef.current) return
+      setErrorMsg(err?.message || '读取热键速查失败')
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setLoading(false)
+      }
+    }
+  }, [effectiveTarget])
+
+  useEffect(() => {
+    if (!isOpen) return
+    fetchHotkeys()
+  }, [isOpen, fetchHotkeys, modsSignature])
+
+  const filteredMods = useMemo(() => {
+    const list = reference?.mods || []
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return list
+
+    return list
+      .map((modGroup) => {
+        const modMatched =
+          modGroup.modName.toLowerCase().includes(q) ||
+          modGroup.characterName.toLowerCase().includes(q)
+        if (modMatched) return modGroup
+
+        const matchedHotkeys = modGroup.hotkeys.filter((h) => {
+          const hay = [
+            h.name,
+            h.chineseName,
+            h.description,
+            h.chineseDescription,
+            h.keys.join('+')
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+          return hay.includes(q)
+        })
+        if (matchedHotkeys.length === 0) return null
+        return { ...modGroup, hotkeys: matchedHotkeys }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+  }, [reference, searchQuery])
+
+  if (!isOpen) return null
+
+  const showingAll = effectiveTarget === 'all'
+
+  return (
+    <div className="absolute inset-0 z-40 bg-surface/98 backdrop-blur-2xl flex flex-col animate-in fade-in slide-in-from-left duration-fast overflow-hidden">
+      {/* Header */}
+      <div className="h-12 px-3.5 border-b border-border/60 flex items-center justify-between shrink-0 bg-surface/80 backdrop-blur-md">
+        <div className="flex items-center space-x-2 min-w-0 mr-2">
+          <Keyboard className="w-3.5 h-3.5 text-primary shrink-0 align-neg-125" />
+          <h3 className="text-xs font-bold text-text truncate">
+            {showingAll ? '热键速查 · 全部启用 Mod' : `热键速查 · ${characterName}`}
+          </h3>
+        </div>
+
+        <div className="flex items-center space-x-1.5 shrink-0">
+          {!charIsAll && (
+            <button
+              type="button"
+              onClick={() => setShowAllMods((prev) => !prev)}
+              className={`px-2 h-7 rounded-lg border text-[11px] font-medium cursor-pointer transition shadow-2xs active:scale-95 ${
+                showAllMods
+                  ? 'bg-primary text-primary-fg border-primary'
+                  : 'bg-surface-2/80 hover:bg-surface text-text-muted hover:text-text border-border/80'
+              }`}
+              title={showAllMods ? '切回仅查看当前角色' : '查看全库全部已启用 Mod 的热键'}
+            >
+              {showAllMods ? '仅当前角色' : '看全部'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={fetchHotkeys}
+            disabled={loading}
+            className="w-7 h-7 rounded-lg border border-border/80 bg-surface-2/80 hover:bg-surface text-text-muted hover:text-primary flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 transition disabled:opacity-40"
+            title="刷新热键列表"
+          >
+            <RotateCw className={`w-3.5 h-3.5 align-neg-125 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-7 h-7 rounded-lg border border-border/80 bg-surface-2/80 hover:bg-surface text-text-muted hover:text-text flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 transition"
+            title="关闭 (Esc)"
+          >
+            <X className="w-3.5 h-3.5 align-neg-125" />
+          </button>
+        </div>
+      </div>
+
+      {/* 全部启用 Mod 数量提示 + 搜索框 */}
+      <div className="p-3 border-b border-border/50 bg-surface-2/30 space-y-2 shrink-0">
+        {showingAll && reference && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-primary/10 border border-primary/25 text-[11px] text-primary font-medium flex items-center justify-between gap-2">
+            <span>
+              当前为全部范围：共聚合 {reference.enabledModCount} 个启用 Mod（{reference.mods.length} 个含热键 · {reference.totalHotkeyCount} 条）
+            </span>
+          </div>
+        )}
+
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted" />
+          <input
+            type="text"
+            placeholder="搜索 Mod 名称、功能或按键..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full bg-surface-2/80 border border-border/80 focus:border-primary focus:ring-2 focus:ring-primary/20 rounded-xl pl-9 pr-3.5 py-1.5 text-xs text-text focus:outline-none transition shadow-2xs"
+          />
+        </div>
+      </div>
+
+      {/* 热键分组主体 */}
+      <ScrollContainer className="flex-1 min-h-0 p-3 space-y-3 overflow-y-auto">
+        {loading && !reference ? (
+          <div className="h-full py-12 flex flex-col items-center justify-center text-text-muted space-y-2">
+            <RotateCw className="w-6 h-6 animate-spin text-primary" />
+            <span className="text-xs">正在扫描已启用 Mod 热键...</span>
+          </div>
+        ) : errorMsg ? (
+          <div className="h-full py-12 flex flex-col items-center justify-center text-danger space-y-2 text-xs text-center">
+            <span>{errorMsg}</span>
+          </div>
+        ) : !reference || reference.enabledModCount === 0 ? (
+          <div className="h-full py-12 flex flex-col items-center justify-center text-text-muted space-y-2 text-center">
+            <Layers className="w-9 h-9 stroke-[1.2] opacity-40" />
+            <p className="text-xs">
+              {showingAll ? '当前游戏暂无已启用的 Mod' : `【${characterName}】暂无已启用的 Mod`}
+            </p>
+          </div>
+        ) : reference.mods.length === 0 ? (
+          <div className="h-full py-12 flex flex-col items-center justify-center text-text-muted space-y-2 text-center">
+            <Keyboard className="w-9 h-9 stroke-[1.2] opacity-40" />
+            <p className="text-xs">
+              已检查 {reference.enabledModCount} 个启用 Mod，未检测到可用快捷键
+            </p>
+          </div>
+        ) : filteredMods.length === 0 ? (
+          <div className="h-full py-12 flex flex-col items-center justify-center text-text-muted space-y-2 text-center">
+            <Search className="w-8 h-8 stroke-[1.2] opacity-40" />
+            <p className="text-xs">未找到匹配「{searchQuery}」的热键</p>
+          </div>
+        ) : (
+          filteredMods.map((modGroup) => (
+            <div
+              key={modGroup.modFullPath}
+              className="rounded-xl border border-border/70 bg-surface-2/40 p-2.5 space-y-2 shadow-2xs"
+            >
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {showingAll && (
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 shrink-0">
+                      {modGroup.characterName}
+                    </span>
+                  )}
+                  <span className="text-xs font-bold text-text truncate" title={modGroup.modName}>
+                    {modGroup.modName}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono text-text-muted shrink-0">
+                  {modGroup.hotkeys.length} 项
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {modGroup.hotkeys.map((h, idx) => {
+                  const nonKeyboard = isNonKeyboardHotkey(h.keys)
+                  const isGamepad = h.keys.some((k) => k.includes('🎮'))
+                  const desc = getHotkeyDescription(h)
+                  const typeLabel = getHotkeyTypeLabel(h.type)
+
+                  return (
+                    <div
+                      key={`${h.name}-${h.keys.join('+')}-${idx}`}
+                      onClick={() => onTriggerHotkey(h)}
+                      className="p-2 rounded-xl bg-surface hover:bg-surface-2 hover:border-primary/40 border border-border/70 text-xs transition-all cursor-pointer active:scale-[0.99] select-none group shadow-2xs"
+                      title={
+                        isGamepad
+                          ? `${h.name} (手柄按键，请使用手柄触发)`
+                          : nonKeyboard
+                          ? `${h.name} (鼠标按键，请在游戏中使用鼠标操作)`
+                          : `点击向游戏发送 [${h.keys.join(' + ')}]`
+                      }
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex flex-col">
+                          <div className="flex items-center space-x-1.5 truncate">
+                            <span className="font-semibold text-xs text-text group-hover:text-primary transition-colors truncate">
+                              {h.chineseName || h.name}
+                            </span>
+                            {h.chineseName && h.chineseName !== h.name && (
+                              <span className="text-[9px] font-mono text-text-muted bg-surface-2/80 px-1 py-0.2 rounded border border-border/40 shrink-0">
+                                {h.name}
+                              </span>
+                            )}
+                            {typeLabel && (
+                              <span className="text-[9px] font-semibold text-text-muted bg-surface-2/80 px-1 py-0.2 rounded-full border border-border/40 shrink-0">
+                                {typeLabel}
+                              </span>
+                            )}
+                          </div>
+                          {desc && (
+                            <span className="text-[10px] text-text-muted truncate max-w-[200px] mt-0.5" title={desc}>
+                              {desc}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {h.keys.map((k, kIdx) => (
+                            <React.Fragment key={`${k}-${kIdx}`}>
+                              {kIdx > 0 && (
+                                <span aria-hidden="true" className="text-[9px] text-text-muted/60 select-none">
+                                  +
+                                </span>
+                              )}
+                              <kbd
+                                className={`detail-kbd group-hover:border-primary/40 transition-colors ${
+                                  isModifierKey(k) ? 'opacity-60' : ''
+                                }`}
+                              >
+                                {k}
+                              </kbd>
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ))
+        )}
+      </ScrollContainer>
+    </div>
+  )
+}

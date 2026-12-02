@@ -17,7 +17,8 @@ import {
   ChevronLeft,
   ChevronRight,
   AlertOctagon,
-  ArrowUpCircle
+  ArrowUpCircle,
+  Keyboard
 } from 'lucide-react'
 import { CharacterConflictReport, ModConflictSummary, AppearanceSection, ToggleModResult } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
@@ -35,6 +36,7 @@ import { HoverHint } from '../components/ui/HoverHint'
 import { ScrollContainer } from '../components/ui/ScrollContainer'
 import { useToast } from '../components/ui/Toast'
 import { MoveModModal } from '../components/MoveModModal'
+import { HotkeyConflictModal } from '../components/HotkeyConflictModal'
 import { ModCard } from '../components/mods/ModCard'
 
 // 列表页的视图状态：进入 Mod 详情页时本组件会被卸载，只有提升到 App 才能在返回时原样还原
@@ -348,6 +350,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
   const [deletingSection, setDeletingSection] = useState<AppearanceSection | null>(null)
   const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [moveTargetMod, setMoveTargetMod] = useState<any | null>(null)
+  const [isHotkeyConflictOpen, setIsHotkeyConflictOpen] = useState<boolean>(false)
 
   const handleCreateSection = async () => {
     const name = newSectionName.trim()
@@ -1201,6 +1204,18 @@ export const ModsPage: React.FC<ModsPageProps> = ({
               <span className="hidden sm:inline">检查更新</span>
             </Button>
 
+            {/* 热键冲突检测弹窗入口 */}
+            <Button
+              variant="secondary"
+              onClick={() => setIsHotkeyConflictOpen(true)}
+              disabled={loading}
+              title="检测当前游戏所有已启用 Mod 的热键冲突"
+              className="px-2.5 py-2 text-xs font-medium"
+              icon={<Keyboard className="w-3.5 h-3.5 text-primary" />}
+            >
+              <span className="hidden sm:inline">热键冲突</span>
+            </Button>
+
             {/* 全局仅保留此一处 Mod 目录扫描刷新按钮 */}
             <Button
               variant="secondary"
@@ -1641,6 +1656,15 @@ export const ModsPage: React.FC<ModsPageProps> = ({
           }}
         />
       )}
+
+      {/* 全库热键冲突检测弹窗 */}
+      <HotkeyConflictModal
+        isOpen={isHotkeyConflictOpen}
+        onClose={() => setIsHotkeyConflictOpen(false)}
+        onSelectMod={onSelectMod}
+        modsData={modsData}
+        activeGameId={activeGame?.id}
+      />
     </div>
   )
 }

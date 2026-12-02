@@ -135,6 +135,7 @@ import { OverlayManager } from './overlay-manager'
 import { ControllerService } from './controller-service'
 import { ImportEngine } from '../core/import-engine'
 import { ConflictDetector } from '../core/conflict-detector'
+import { HotkeyConflictDetector } from '../core/hotkey-conflict-detector'
 import { EnvironmentDeployer } from '../core/environment-deployer'
 import { TrayManager } from './tray-manager'
 import { GameFocusService } from './game-focus-service'
@@ -151,6 +152,7 @@ const resourcesDir = (app && app.isPackaged)
 const gameLauncher = new GameLauncher(binariesDir)
 const importEngine = new ImportEngine()
 const conflictDetector = new ConflictDetector(activeGame ? activeGame.modFolderPath : '')
+const hotkeyConflictDetector = new HotkeyConflictDetector(activeGame ? activeGame.modFolderPath : '')
 const environmentDeployer = new EnvironmentDeployer()
 const modFixer = new ModFixer({
   userDataPath: app ? app.getPath('userData') : undefined,
@@ -389,6 +391,7 @@ function applyActiveGame(gameId: string, origin: 'manual' | 'auto-focus' = 'manu
     configStore.getConfig().persistBridgeCacheSize ?? 12
   )
   conflictDetector.setModFolderPath(g.modFolderPath)
+  hotkeyConflictDetector.setModFolderPath(g.modFolderPath)
 
   broadcastGameChanged(origin)
   return true
@@ -1589,6 +1592,25 @@ function setupIpc() {
       dispatchReloadF10({ applyEchoGuard: false }).catch(() => {})
     }
     return res
+  })
+
+  // Hotkey Conflicts & Character Hotkey Reference
+  ipcMain.handle('hotkeys:detectConflicts', async (_, params?: { characterName?: string }) => {
+    const g = configStore.getActiveGame()
+    if (!g || !g.modFolderPath) return null
+    hotkeyConflictDetector.setModFolderPath(g.modFolderPath)
+    if (params?.characterName) {
+      return hotkeyConflictDetector.detectForCharacter(params.characterName)
+    }
+    return hotkeyConflictDetector.detectAll()
+  })
+
+  ipcMain.handle('hotkeys:getCharacterHotkeys', async (_, characterName?: string | { characterName?: string }) => {
+    const g = configStore.getActiveGame()
+    if (!g || !g.modFolderPath) return null
+    hotkeyConflictDetector.setModFolderPath(g.modFolderPath)
+    const resolvedName = typeof characterName === 'string' ? characterName : characterName?.characterName
+    return hotkeyConflictDetector.listCharacterHotkeys(resolvedName)
   })
 
   // Environment Deployer

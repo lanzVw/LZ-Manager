@@ -4,10 +4,12 @@ import type {
   AppConfig,
   BaseModStatus,
   CharacterConflictReport,
+  CharacterHotkeyReference,
   ClearShaderCacheResult,
   EnvironmentStatus,
   GameBananaInstallResult,
   GamePresets,
+  HotkeyConflictReport,
   ModDetailedInfo,
   ModInstallTarget,
   ModItem,
@@ -213,6 +215,14 @@ const flairxApi = {
     conflictingModNames: string[]
   ): Promise<{ success: boolean; disabledCount: number }> =>
     ipcRenderer.invoke('conflicts:resolve', characterName, keepModName, conflictingModNames),
+  detectHotkeyConflicts: (
+    params?: { characterName?: string }
+  ): Promise<HotkeyConflictReport | null> =>
+    ipcRenderer.invoke('hotkeys:detectConflicts', params),
+  getCharacterHotkeys: (
+    characterName?: string
+  ): Promise<CharacterHotkeyReference | null> =>
+    ipcRenderer.invoke('hotkeys:getCharacterHotkeys', characterName),
 
   // Environment
   checkEnvironment: (gameId?: string): Promise<EnvironmentStatus | null> =>
