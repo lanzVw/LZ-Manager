@@ -2588,6 +2588,7 @@ export const OverlayApp: React.FC = () => {
             modName={activeDetailMod.name}
             modFullPath={activeDetailMod.fullPath}
             currentCharacter={currentChar}
+            activeGameId={activeGame?.id}
             onToast={showToast}
             onSuccess={async () => {
               setActiveDetailMod(null)

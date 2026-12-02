@@ -1673,6 +1673,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
           modName={moveTargetMod.name}
           modFullPath={moveTargetMod.fullPath}
           currentCharacter={moveTargetMod.charName}
+          activeGameId={activeGame?.id}
           onSuccess={() => {
             onRefresh()
             loadConflicts()
