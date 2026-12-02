@@ -4,6 +4,7 @@ import { Button } from './ui/Button'
 import { Modal } from './ui/Modal'
 import { useToast } from './ui/Toast'
 import { toFileUrl } from '../utils/fileUrl'
+import { buildMoveCharacterCandidates } from '../utils/move-mod-characters'
 
 interface MoveModModalProps {
   isOpen: boolean
@@ -11,6 +12,7 @@ interface MoveModModalProps {
   modName: string
   modFullPath: string
   currentCharacter: string
+  activeGameId?: string
   onSuccess?: (newPath: string, targetCharacter: string) => void
   onToast?: (msg: string) => void
 }
@@ -21,6 +23,7 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
   modName,
   modFullPath,
   currentCharacter,
+  activeGameId,
   onSuccess,
   onToast
 }) => {
@@ -55,26 +58,23 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
     const loadData = async () => {
       setLoading(true)
       try {
-        const [mods, avatarMap] = await Promise.all([
+        const rosterPromise = activeGameId
+          ? window.flairx.getGameBananaCharacters(activeGameId).catch(() => [])
+          : Promise.resolve([])
+        const [mods, avatarMap, roster] = await Promise.all([
           window.lz.scanMods(),
-          window.lz.getCharacterAvatars()
+          window.lz.getCharacterAvatars(activeGameId),
+          rosterPromise
         ])
 
-        const charSet = new Set<string>()
-        if (Array.isArray(mods)) {
-          mods.forEach((m: any) => {
-            if (m.characterName && m.characterName !== currentCharacter) {
-              charSet.add(m.characterName)
-            }
+        setCharacters(
+          buildMoveCharacterCandidates({
+            roster: Array.isArray(roster) ? roster : [],
+            mods: Array.isArray(mods) ? mods : [],
+            avatars: avatarMap || {},
+            currentCharacter
           })
-        }
-        if (avatarMap && typeof avatarMap === 'object') {
-          Object.keys(avatarMap).forEach((c) => {
-            if (c !== currentCharacter) charSet.add(c)
-          })
-        }
-
-        setCharacters(Array.from(charSet).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')))
+        )
         setAvatars(avatarMap || {})
       } catch (err) {
         console.error('Failed to load characters for move modal:', err)
@@ -84,7 +84,7 @@ export const MoveModModal: React.FC<MoveModModalProps> = ({
     }
 
     loadData()
-  }, [isOpen, currentCharacter])
+  }, [isOpen, currentCharacter, activeGameId])
 
   const filteredCharacters = useMemo(() => {
     if (!searchTerm.trim()) return characters

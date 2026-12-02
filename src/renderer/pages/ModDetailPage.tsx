@@ -2310,6 +2310,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           modName={details.name}
           modFullPath={details.fullPath}
           currentCharacter={details.characterName}
+          activeGameId={activeGame?.id}
           onSuccess={() => {
             if (onDeleteSuccess) {
               onDeleteSuccess()
