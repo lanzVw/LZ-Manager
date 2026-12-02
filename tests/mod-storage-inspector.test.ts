@@ -6,7 +6,8 @@ import {
   classifyPathLength,
   LONG_PATH_ERROR_THRESHOLD,
   LONG_PATH_WARNING_THRESHOLD,
-  ModStorageInspector
+  ModStorageInspector,
+  removeModDirectorySafely
 } from '../src/core/mod-storage-inspector'
 
 let tmpDir = ''
@@ -180,5 +181,95 @@ describe('ModStorageInspector', () => {
     expect(report.mods[0].modName).toBe('BrokenJsonMod')
     expect(report.mods[0].modId).toBeUndefined()
     expect(report.warnings.some((w) => w.includes('mod.json'))).toBe(true)
+  })
+
+  it('扫描中途切换 setModFolderPath 会中止旧扫描且不会混入新游戏数据', async () => {
+    const rootA = path.join(tmpDir, 'race-game-a')
+    const rootB = path.join(tmpDir, 'race-game-b')
+    writeBytes(path.join(rootA, '雅', 'ModA1', 'a1.ini'), 0, '; a1')
+    writeBytes(path.join(rootA, '雅', 'ModA2', 'a2.ini'), 0, '; a2')
+    writeBytes(path.join(rootB, '安比', 'ModB1', 'b1.ini'), 0, '; b1')
+
+    const inspector = new ModStorageInspector(rootA)
+    const pendingOld = inspector.inspectAll()
+    // 在第一个 Mod 处理完 yieldToLoop() 前后切换游戏根目录
+    inspector.setModFolderPath(rootB)
+    const oldReport = await pendingOld
+
+    expect(oldReport.aborted).toBe(true)
+    expect(oldReport.mods).toHaveLength(0)
+
+    const freshReport = await inspector.inspectAll()
+    expect(freshReport.aborted).toBeUndefined()
+    expect(freshReport.mods).toHaveLength(1)
+    expect(freshReport.mods[0].modName).toBe('ModB1')
+  })
+})
+
+describe('mod-storage-inspector.removeModDirectorySafely', () => {
+  it('仅回收站模式下 trashItem 失败绝不调用永久删除，目录保持完整', async () => {
+    const root = path.join(tmpDir, 'trash-only-fail')
+    const modDir = path.join(root, '雅', 'KeepSafeMod')
+    writeBytes(path.join(modDir, 'mod.ini'), 0, '; important')
+
+    let permanentCalled = false
+    const res = await removeModDirectorySafely({
+      modFullPath: modDir,
+      modRoot: root,
+      trashItem: async () => {
+        throw new Error('Recycle bin unavailable')
+      },
+      allowPermanentFallback: false,
+      removeDir: () => {
+        permanentCalled = true
+      }
+    })
+
+    expect(res.success).toBe(false)
+    expect(res.recycled).toBe(false)
+    expect(res.error).toContain('移入回收站失败')
+    expect(permanentCalled).toBe(false)
+    expect(fs.existsSync(path.join(modDir, 'mod.ini'))).toBe(true)
+  })
+
+  it('显式开启 allowPermanentFallback 时在 trashItem 失败后回退删除', async () => {
+    const root = path.join(tmpDir, 'trash-fallback')
+    const modDir = path.join(root, '雅', 'FallbackMod')
+    writeBytes(path.join(modDir, 'mod.ini'), 0, '; fallback')
+
+    const res = await removeModDirectorySafely({
+      modFullPath: modDir,
+      modRoot: root,
+      trashItem: async () => {
+        throw new Error('Recycle bin failed')
+      },
+      allowPermanentFallback: true,
+      removeDir: (target) => fs.rmSync(target, { recursive: true, force: true })
+    })
+
+    expect(res).toEqual({ success: true, recycled: false })
+    expect(fs.existsSync(modDir)).toBe(false)
+  })
+
+  it('路径守卫拒绝越界路径、兄弟前缀绕过与角色级目录', async () => {
+    const root = path.join(tmpDir, 'trash-guard', 'Mods')
+    const siblingMod = path.join(tmpDir, 'trash-guard', 'Mods2', '雅', 'EvilMod')
+    const charDir = path.join(root, '雅')
+    writeBytes(path.join(siblingMod, 'mod.ini'), 0, '; sibling')
+    fs.mkdirSync(charDir, { recursive: true })
+
+    let called = false
+    const trashSpy = async () => {
+      called = true
+    }
+
+    const r1 = await removeModDirectorySafely({ modFullPath: siblingMod, modRoot: root, trashItem: trashSpy })
+    const r2 = await removeModDirectorySafely({ modFullPath: charDir, modRoot: root, trashItem: trashSpy })
+    const r3 = await removeModDirectorySafely({ modFullPath: root, modRoot: root, trashItem: trashSpy })
+
+    expect(r1.success).toBe(false)
+    expect(r2.success).toBe(false)
+    expect(r3.success).toBe(false)
+    expect(called).toBe(false)
   })
 })
