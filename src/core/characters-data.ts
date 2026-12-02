@@ -1647,17 +1647,28 @@ const CHARACTERS_BY_GAME = {
       "name": "挽昼",
       "enName": "Sunbringer",
       "gbCatId": 52084,
-      "gbCatIds": [
-        52085,
-        52086,
-        52087
-      ],
-      "gbCategoryNames": [
-        "Eldreda Sunbringer",
-        "Lindverne Sunbringer",
-        "Dracaene Sunbringer"
-      ],
       "pinyin": "wz"
+    },
+    {
+      "id": "eldreda_sunbringer",
+      "name": "艾尔妲·挽昼",
+      "enName": "Eldreda Sunbringer",
+      "gbCatId": 52085,
+      "pinyin": "aedwz"
+    },
+    {
+      "id": "lindverne_sunbringer",
+      "name": "林德薇恩·挽昼",
+      "enName": "Lindverne Sunbringer",
+      "gbCatId": 52086,
+      "pinyin": "ldwewz"
+    },
+    {
+      "id": "dracaene_sunbringer",
+      "name": "德蕾琪娜·挽昼",
+      "enName": "Dracaene Sunbringer",
+      "gbCatId": 52087,
+      "pinyin": "dlqnwz"
     },
     {
       "id": "kafka",
@@ -2576,12 +2587,20 @@ const CN_NAME_ALIASES = {
   "Cecilia Lorei": "塞西莉亚·罗蕾",
   "塞西莉亚": "塞西莉亚·罗蕾",
   "Sunbringer": "挽昼",
-  "Eldreda": "挽昼",
-  "Eldreda Sunbringer": "挽昼",
-  "Lindverne Sunbringer": "挽昼",
-  "Dracaene Sunbringer": "挽昼",
-  "艾尔妲·挽昼": "挽昼",
-  "艾尔妲": "挽昼",
+  "Eldreda": "艾尔妲·挽昼",
+  "Eldreda Sunbringer": "艾尔妲·挽昼",
+  "艾尔妲": "艾尔妲·挽昼",
+  "艾尔妲・挽昼": "艾尔妲·挽昼",
+  "Lindverne": "林德薇恩·挽昼",
+  "Lindverne Sunbringer": "林德薇恩·挽昼",
+  "林德薇恩": "林德薇恩·挽昼",
+  "林德维恩": "林德薇恩·挽昼",
+  "林德薇恩・挽昼": "林德薇恩·挽昼",
+  "Dracaene": "德蕾琪娜·挽昼",
+  "Dracaene Sunbringer": "德蕾琪娜·挽昼",
+  "德蕾琪娜": "德蕾琪娜·挽昼",
+  "德雷琪娜": "德蕾琪娜·挽昼",
+  "德蕾琪娜・挽昼": "德蕾琪娜·挽昼",
   "Kay": "小刻",
   "Mimino": "米米诺",
   "米米洛": "米米诺"
@@ -2644,13 +2663,7 @@ function detectCharacterForMod(modInfo: any, gameId?: string | number): string |
   const targetGbCatIds = [subCatId, rootCatId, catId].filter((id) => id && !isNaN(id));
 
   for (const tid of targetGbCatIds) {
-    const match = chars.find((c: any) => {
-      const catIds = [
-        c.gbCatId,
-        ...(Array.isArray(c.gbCatIds) ? c.gbCatIds : [])
-      ].filter(Boolean);
-      return catIds.some((id: any) => parseInt(id, 10) === tid);
-    });
+    const match = chars.find((c: any) => c.gbCatId && parseInt(c.gbCatId, 10) === tid);
     if (match && match.name && match.id !== 'all') {
       return normalizeCharacterName(match.name, gameId);
     }

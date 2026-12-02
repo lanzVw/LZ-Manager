@@ -430,9 +430,13 @@ def sync_zzz_skins(check_only=False):
     have = set()
     for c in catalog["characters"]:
         for sk in c["skins"]:
-            have.add((norm_en(c["nameEn"]), norm_en(sk["nameEn"])))
+            # 同一套时装会同时出现在角色的多个形态上（挽昼三形态共用一套立绘），
+            # 只按时装英文名去重，否则形态会被误报成新增时装。
+            have.add(norm_en(sk["nameEn"]))
 
-    new = [f for f in found if (norm_en(f["character"]), norm_en(f["outfit"])) not in have]
+    # 角色名不做精确比对：catalog 用「Velina」，Wiki 写「Velina Airgid」，
+    # 精确比对会把已录入的时装永久误报成待补充。
+    new = [f for f in found if norm_en(f["outfit"]) not in have]
 
     print(f"[zzz-skins] 页面非原皮时装 {len(found)} 套，catalog 现有 {len(have)} 套")
     print(f"[zzz-skins] 待补充: {len(new)}")

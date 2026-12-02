@@ -26,18 +26,10 @@ export const buildCharacterLabelLookup = (
     if (c.id === 'all') continue
     const name = c.name.trim()
 
-    const catIds = [c.gbCatId, ...(Array.isArray(c.gbCatIds) ? c.gbCatIds : [])]
-    for (const raw of catIds) {
-      const catId = Number(raw)
-      if (Number.isFinite(catId) && catId > 0) byGbCatId.set(catId, name)
-    }
+    const catId = Number(c.gbCatId)
+    if (Number.isFinite(catId) && catId > 0) byGbCatId.set(catId, name)
 
-    const aliases = [
-      c.enName,
-      c.name,
-      ...(Array.isArray(c.gbCategoryNames) ? c.gbCategoryNames : [])
-    ]
-    for (const alias of aliases) {
+    for (const alias of [c.enName, c.name]) {
       const key = normalizeLabelKey(alias)
       if (key && !byName.has(key)) byName.set(key, name)
     }

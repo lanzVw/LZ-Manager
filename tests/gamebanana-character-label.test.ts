@@ -9,14 +9,8 @@ const CHARACTERS = [
   { id: 'all', name: '全部角色', enName: 'All Characters', gbCatId: null },
   { id: 'hero-a', name: '甲角色', enName: 'Hero Alpha', gbCatId: 46553 },
   { id: 'hero-b', name: '乙角色', enName: 'Hero Beta', gbCatId: 44902 },
-  {
-    id: 'hero-c',
-    name: '丙角色',
-    enName: 'Hero Gamma',
-    gbCatId: 52084,
-    gbCatIds: [52085, 52086],
-    gbCategoryNames: ['Gamma Form A', 'Gamma Form B']
-  }
+  { id: 'form-a', name: '甲形态', enName: 'Form Alpha', gbCatId: 52085 },
+  { id: 'form-b', name: '乙形态', enName: 'Form Beta', gbCatId: 52086 }
 ]
 
 describe('gamebanana-character-label', () => {
@@ -31,12 +25,14 @@ describe('gamebanana-character-label', () => {
     expect(resolveCharacterLabel({ categoryId: '44902' }, lookup)).toBe('乙角色')
   })
 
-  it('角色的附加形态分类也映射到同一中文名', () => {
+  it('不同形态分类分别返回各自中文名', () => {
     const lookup = buildCharacterLabelLookup(CHARACTERS)
     expect(
-      resolveCharacterLabel({ subCategory: { id: 52085, name: 'Gamma Form A' } }, lookup)
-    ).toBe('丙角色')
-    expect(resolveCharacterLabel({ category: 'Gamma Form B' }, lookup)).toBe('丙角色')
+      resolveCharacterLabel({ subCategory: { id: 52085, name: 'Form Alpha' } }, lookup)
+    ).toBe('甲形态')
+    expect(
+      resolveCharacterLabel({ subCategory: { id: 52086, name: 'Form Beta' } }, lookup)
+    ).toBe('乙形态')
   })
 
   it('没有分类 ID 时按英文名（忽略大小写）回退匹配', () => {
