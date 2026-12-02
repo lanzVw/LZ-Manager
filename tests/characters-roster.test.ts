@@ -45,8 +45,7 @@ describe('角色库：新增角色', () => {
     const zzz = getCharactersForGame('zzz')
     const zzzExpectMap = {
       卡芙卡: 52089,
-      知更鸟: 52088,
-      挽昼: 52084
+      知更鸟: 52088
     }
     for (const [name, catId] of Object.entries(zzzExpectMap)) {
       const entry = zzz.find((c) => c.name === name)
@@ -107,11 +106,9 @@ describe('角色库：新增角色', () => {
     }
   })
 
-  it('挽昼的三个形态按市场分类拆为独立角色', () => {
+  it('挽昼的三个形态按市场分类拆为独立角色，旧聚合分类不再入库', () => {
     const zzz = getCharactersForGame('zzz')
-    const sunbringer = zzz.find((c) => c.id === 'sunbringer')
-    expect(sunbringer, '缺少角色 挽昼').toBeTruthy()
-    expect(sunbringer.gbCatId).toBe(52084)
+    expect(zzz.find((c) => c.id === 'sunbringer')).toBeUndefined()
 
     const forms: Array<[string, number, string, string]> = [
       ['艾尔妲·挽昼', 52085, 'Eldreda Sunbringer', 'eldreda_sunbringer'],
@@ -221,7 +218,6 @@ describe('角色库：别名归一', () => {
     ['Hugie Hermond', 'zzz', '休琪·赫蒙德'],
     ['Cecilia', 'zzz', '塞西莉亚·罗蕾'],
     ['Cecilia Lorei', 'zzz', '塞西莉亚·罗蕾'],
-    ['Sunbringer', 'zzz', '挽昼'],
     ['Eldreda', 'zzz', '艾尔妲·挽昼'],
     ['Eldreda Sunbringer', 'zzz', '艾尔妲·挽昼'],
     ['Lindverne', 'zzz', '林德薇恩·挽昼'],
@@ -253,7 +249,7 @@ describe('角色库：从市场标题自动识别', () => {
     ['Mimino Support Uniform', 'endfield', '米米诺'],
     ['Hugie Hermond Casual', 'zzz', '休琪·赫蒙德'],
     ['Cecilia Lorei Dress', 'zzz', '塞西莉亚·罗蕾'],
-    ['Sunbringer - Eldreda Form', 'zzz', '挽昼'],
+    ['Sunbringer - Eldreda Form', 'zzz', '艾尔妲·挽昼'],
     ['Eldreda Sunbringer Outfit', 'zzz', '艾尔妲·挽昼'],
     ['Lindverne Sunbringer Outfit', 'zzz', '林德薇恩·挽昼'],
     ['Dracaene Sunbringer Outfit', 'zzz', '德蕾琪娜·挽昼']

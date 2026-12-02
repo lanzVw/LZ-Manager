@@ -6,22 +6,20 @@ describe('移动模组的角色候选', () => {
     const result = buildMoveCharacterCandidates({
       roster: [
         { id: 'all', name: '全部角色' },
-        { id: 'sunbringer', name: '挽昼' },
         { id: 'eldreda_sunbringer', name: '艾尔妲·挽昼' },
         { id: 'lindverne_sunbringer', name: '林德薇恩·挽昼' },
         { id: 'dracaene_sunbringer', name: '德雷琪娜·挽昼' }
       ],
       mods: [{ characterName: '简' }],
       avatars: { '维琳娜': 'D:/avatars/velina.png' },
-      currentCharacter: '挽昼'
+      currentCharacter: '艾尔妲·挽昼'
     })
 
-    expect(result).toContain('艾尔妲·挽昼')
     expect(result).toContain('林德薇恩·挽昼')
     expect(result).toContain('德雷琪娜·挽昼')
     expect(result).toContain('简')
     expect(result).toContain('维琳娜')
-    expect(result).not.toContain('挽昼')
+    expect(result).not.toContain('艾尔妲·挽昼')
     expect(result).not.toContain('全部角色')
   })
 

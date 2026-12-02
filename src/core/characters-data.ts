@@ -1643,13 +1643,6 @@ const CHARACTERS_BY_GAME = {
       "pinyin": "sxlyll"
     },
     {
-      "id": "sunbringer",
-      "name": "挽昼",
-      "enName": "Sunbringer",
-      "gbCatId": 52084,
-      "pinyin": "wz"
-    },
-    {
       "id": "eldreda_sunbringer",
       "name": "艾尔妲·挽昼",
       "enName": "Eldreda Sunbringer",
@@ -2586,7 +2579,6 @@ const CN_NAME_ALIASES = {
   "Cecilia": "塞西莉亚·罗蕾",
   "Cecilia Lorei": "塞西莉亚·罗蕾",
   "塞西莉亚": "塞西莉亚·罗蕾",
-  "Sunbringer": "挽昼",
   "Eldreda": "艾尔妲·挽昼",
   "Eldreda Sunbringer": "艾尔妲·挽昼",
   "艾尔妲": "艾尔妲·挽昼",
