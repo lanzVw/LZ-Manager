@@ -119,6 +119,11 @@ _EN_STRIP_TOKENS = ("starlight", "soldier 0", "soldier 11")
 # 不是独立代理人，否则每次检查都会把它误报成待新增角色。
 _EN_SAME_CHARACTER = {
     "aria (robot)": "aria",
+    # 挽昼在 Wiki 上按形态拆图：原皮图标是 Eldreda，另外两名形态带括号后缀。
+    # 角色库已按三个形态分别入库，这里把 Wiki 文件名对齐到形态英文名。
+    "sunbringer": "eldreda sunbringer",
+    "sunbringer (lindverne)": "lindverne sunbringer",
+    "sunbringer (dracaene)": "dracaene sunbringer",
 }
 
 
