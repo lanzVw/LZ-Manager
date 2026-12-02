@@ -41,6 +41,34 @@ describe('角色库：新增角色', () => {
     }
   })
 
+  it('2026-12 新角色已入库，已有市场分类的角色带正确 gbCatId', () => {
+    const zzz = getCharactersForGame('zzz')
+    const zzzExpectMap = {
+      卡芙卡: 52089,
+      知更鸟: 52088,
+      挽昼: 52084
+    }
+    for (const [name, catId] of Object.entries(zzzExpectMap)) {
+      const entry = zzz.find((c) => c.name === name)
+      expect(entry, `缺少角色 ${name}`).toBeTruthy()
+      expect(entry.gbCatId, `${name} 的 gbCatId 不对`).toBe(catId)
+    }
+    for (const name of ['休琪·赫蒙德', '塞西莉亚·罗蕾']) {
+      const entry = zzz.find((c) => c.name === name)
+      expect(entry, `缺少角色 ${name}`).toBeTruthy()
+      expect(entry.gbCatId, `${name} 暂无独立市场分类`).toBeNull()
+    }
+
+    const ef = getCharactersForGame('endfield')
+    const kay = ef.find((c) => c.name === '小刻')
+    expect(kay, '缺少角色 小刻').toBeTruthy()
+    expect(kay.enName).toBe('Kay')
+    expect(kay.gbCatId).toBe(51898)
+    const mimino = ef.find((c) => c.enName === 'Mimino')
+    expect(mimino, '缺少角色 Mimino').toBeTruthy()
+    expect(mimino.gbCatId).toBeNull()
+  })
+
   it('2026-11 新增干员已入库，暂无市场分类时 gbCatId 为 null', () => {
     const ef = getCharactersForGame('endfield')
     const expectMap: Array<[string, string]> = [
@@ -63,6 +91,8 @@ describe('角色库：新增角色', () => {
     expect(normalizeCharacterName('卡米尔', 'endfield')).toBe('卡缪')
     expect(normalizeCharacterName('Argent Flow', 'endfield')).toBe('明河')
     expect(normalizeCharacterName('Purrchena', 'endfield')).toBe('噗切娜')
+    expect(normalizeCharacterName('Mimino', 'endfield')).toBe('米米诺')
+    expect(normalizeCharacterName('米米洛', 'endfield')).toBe('米米诺')
   })
 
   it('每个角色的 gbCatId 唯一，不会两个角色抢同一个分类', () => {
@@ -75,6 +105,16 @@ describe('角色库：新增角色', () => {
         seen.set(c.gbCatId, c.name)
       }
     }
+  })
+
+  it('挽昼的形态分类也能识别为同一角色', () => {
+    const zzz = getCharactersForGame('zzz')
+    const sunbringer = zzz.find((c) => c.id === 'sunbringer')
+    expect(sunbringer, '缺少角色 挽昼').toBeTruthy()
+    expect(sunbringer.gbCatIds).toEqual([52085, 52086, 52087])
+    expect(
+      detectCharacterForMod({ subCategory: { id: 52085, name: 'Eldreda Sunbringer' } }, 'zzz')
+    ).toBe('挽昼')
   })
 
   /**
@@ -151,6 +191,7 @@ describe('角色库：别名归一', () => {
     ['菲尼克斯', 'zzz', '菲欧妮'],
     ['Phoenix Reffaella', 'zzz', '菲欧妮'],
     ['雷菲拉', 'zzz', '菲欧妮'],
+    ['Aria (Robot)', 'zzz', '爱芮'],
     ['星光比利', 'zzz', '星徽·比利'],
     ['Starlight Billy', 'zzz', '星徽·比利'],
     ['希格莉德', 'zzz', '希格丽德'],
@@ -160,7 +201,18 @@ describe('角色库：别名归一', () => {
     ['赛维里安', 'zzz', '赛维里安·洛威尔'],
     ['塞维里安', 'zzz', '赛维里安·洛威尔'],
     ['Severian', 'zzz', '赛维里安·洛威尔'],
-    ['Severian Lowell', 'zzz', '赛维里安·洛威尔']
+    ['Severian Lowell', 'zzz', '赛维里安·洛威尔'],
+    ['Kafka', 'zzz', '卡芙卡'],
+    ['Robin', 'zzz', '知更鸟'],
+    ['Hugie', 'zzz', '休琪·赫蒙德'],
+    ['Hugie Hermond', 'zzz', '休琪·赫蒙德'],
+    ['Cecilia', 'zzz', '塞西莉亚·罗蕾'],
+    ['Cecilia Lorei', 'zzz', '塞西莉亚·罗蕾'],
+    ['Sunbringer', 'zzz', '挽昼'],
+    ['Eldreda Sunbringer', 'zzz', '挽昼'],
+    ['Lindverne Sunbringer', 'zzz', '挽昼'],
+    ['Dracaene Sunbringer', 'zzz', '挽昼'],
+    ['Kay', 'endfield', '小刻']
   ]
   for (const [raw, game, expected] of cases) {
     it(`${raw} → ${expected}`, () => {
@@ -179,7 +231,12 @@ describe('角色库：从市场标题自动识别', () => {
     ['Starlight Billy - Pompey', 'zzz', '星徽·比利'],
     ['Si - Blooming Ink', 'endfield', '祀'],
     ['Mi Fu - Battle Maiden', 'endfield', '弭弗'],
-    ['Typhoeus Fashionable Clothing', 'endfield', '提弗洛斯']
+    ['Typhoeus Fashionable Clothing', 'endfield', '提弗洛斯'],
+    ['Kay - Sweety Fox', 'endfield', '小刻'],
+    ['Mimino Support Uniform', 'endfield', '米米诺'],
+    ['Hugie Hermond Casual', 'zzz', '休琪·赫蒙德'],
+    ['Cecilia Lorei Dress', 'zzz', '塞西莉亚·罗蕾'],
+    ['Sunbringer - Eldreda Form', 'zzz', '挽昼']
   ]
   for (const [title, game, expected] of cases) {
     it(`"${title}" → ${expected}`, () => {

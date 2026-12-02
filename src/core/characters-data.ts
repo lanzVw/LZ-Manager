@@ -1627,6 +1627,51 @@ const CHARACTERS_BY_GAME = {
       "enName": "Starlight Billy",
       "gbCatId": 46113,
       "pinyin": "xhb"
+    },
+    {
+      "id": "hugie",
+      "name": "休琪·赫蒙德",
+      "enName": "Hugie Hermond",
+      "gbCatId": null,
+      "pinyin": "xqhmd"
+    },
+    {
+      "id": "cecilia",
+      "name": "塞西莉亚·罗蕾",
+      "enName": "Cecilia Lorei",
+      "gbCatId": null,
+      "pinyin": "sxlyll"
+    },
+    {
+      "id": "sunbringer",
+      "name": "挽昼",
+      "enName": "Sunbringer",
+      "gbCatId": 52084,
+      "gbCatIds": [
+        52085,
+        52086,
+        52087
+      ],
+      "gbCategoryNames": [
+        "Eldreda Sunbringer",
+        "Lindverne Sunbringer",
+        "Dracaene Sunbringer"
+      ],
+      "pinyin": "wz"
+    },
+    {
+      "id": "kafka",
+      "name": "卡芙卡",
+      "enName": "Kafka",
+      "gbCatId": 52089,
+      "pinyin": "kfk"
+    },
+    {
+      "id": "robin",
+      "name": "知更鸟",
+      "enName": "Robin",
+      "gbCatId": 52088,
+      "pinyin": "zgn"
     }
   ],
   "20357": [
@@ -2303,6 +2348,20 @@ const CHARACTERS_BY_GAME = {
       "enName": "Purrchena",
       "gbCatId": null,
       "pinyin": "pqn"
+    },
+    {
+      "id": "kay",
+      "name": "小刻",
+      "enName": "Kay",
+      "gbCatId": 51898,
+      "pinyin": "xk"
+    },
+    {
+      "id": "mimino",
+      "name": "米米诺",
+      "enName": "Mimino",
+      "gbCatId": null,
+      "pinyin": "mmn"
     }
   ]
 };
@@ -2441,6 +2500,7 @@ const CN_NAME_ALIASES = {
   "阿莉亚": "爱芮",
   "艾莉亚": "爱芮",
   "Aria": "爱芮",
+  "Aria (Robot)": "爱芮",
   "黛琳": "琉音",
   "Dialyn": "琉音",
   "克拉蕾特": "克拉蕾",
@@ -2505,7 +2565,26 @@ const CN_NAME_ALIASES = {
   "Yangyang Xuanling": "秧秧·玄翎",
   "秧秧玄翎": "秧秧·玄翎",
   "秧秧・玄翎": "秧秧·玄翎",
-  "玄翎": "秧秧·玄翎"
+  "玄翎": "秧秧·玄翎",
+  // 2026-12 新角色与形态名：保留常见英文名/异译，避免同一角色生成多个目录
+  "Kafka": "卡芙卡",
+  "Robin": "知更鸟",
+  "Hugie": "休琪·赫蒙德",
+  "Hugie Hermond": "休琪·赫蒙德",
+  "休琪": "休琪·赫蒙德",
+  "Cecilia": "塞西莉亚·罗蕾",
+  "Cecilia Lorei": "塞西莉亚·罗蕾",
+  "塞西莉亚": "塞西莉亚·罗蕾",
+  "Sunbringer": "挽昼",
+  "Eldreda": "挽昼",
+  "Eldreda Sunbringer": "挽昼",
+  "Lindverne Sunbringer": "挽昼",
+  "Dracaene Sunbringer": "挽昼",
+  "艾尔妲·挽昼": "挽昼",
+  "艾尔妲": "挽昼",
+  "Kay": "小刻",
+  "Mimino": "米米诺",
+  "米米洛": "米米诺"
 };
 
 function resolveGameId(val) {
@@ -2565,7 +2644,13 @@ function detectCharacterForMod(modInfo: any, gameId?: string | number): string |
   const targetGbCatIds = [subCatId, rootCatId, catId].filter((id) => id && !isNaN(id));
 
   for (const tid of targetGbCatIds) {
-    const match = chars.find((c: any) => c.gbCatId && parseInt(c.gbCatId, 10) === tid);
+    const match = chars.find((c: any) => {
+      const catIds = [
+        c.gbCatId,
+        ...(Array.isArray(c.gbCatIds) ? c.gbCatIds : [])
+      ].filter(Boolean);
+      return catIds.some((id: any) => parseInt(id, 10) === tid);
+    });
     if (match && match.name && match.id !== 'all') {
       return normalizeCharacterName(match.name, gameId);
     }

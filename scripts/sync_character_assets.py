@@ -115,12 +115,19 @@ def load_known_characters():
 # 直接全等匹配会把已收录角色误报成缺失，这里做保守归一。
 _EN_STRIP_TOKENS = ("starlight", "soldier 0", "soldier 11")
 
+# Wiki 会给同一角色的特殊形态单独建头像文件；Aria (Robot) 是爱芮的机器人形态，
+# 不是独立代理人，否则每次检查都会把它误报成待新增角色。
+_EN_SAME_CHARACTER = {
+    "aria (robot)": "aria",
+}
+
 
 def norm_en(name):
     s = (name or "").lower().strip()
     s = s.replace("&", " and ").replace("-", " ").replace("_", " ")
     s = re.sub(r"\s+", " ", s)
-    return s.strip()
+    s = s.strip()
+    return _EN_SAME_CHARACTER.get(s, s)
 
 
 def en_matches(a, b):
