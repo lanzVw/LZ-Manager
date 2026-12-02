@@ -29,7 +29,8 @@ import {
   ChevronDown,
   FolderInput,
   LayoutGrid,
-  List
+  List,
+  Keyboard
 } from 'lucide-react'
 import { useTheme } from '../contexts/ThemeContext'
 import { Logo } from '../components/Logo'
@@ -52,6 +53,7 @@ import {
 import { MoveModModal } from '../components/MoveModModal'
 import { PersistValueControl } from '../components/PersistValueControl'
 import { CharacterAvatar } from './CharacterAvatar'
+import { HotkeyPanel } from './HotkeyPanel'
 import {
   computeCenteredScrollLeft,
   normalizeWheelScrollDelta,
@@ -184,9 +186,10 @@ export const OverlayApp: React.FC = () => {
   const [filterOnlyWithMods, setFilterOnlyWithMods] = useState<boolean>(true)
   const [exclusiveMode, setExclusiveMode] = useState<boolean>(true)
 
-  // 抽屉状态 (全部角色网格、Mod 详情面板、设置面板)
+  // 抽屉状态 (全部角色网格、Mod 详情面板、设置面板、热键速查)
   const [isCharDrawerOpen, setIsCharDrawerOpen] = useState<boolean>(false)
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false)
+  const [isHotkeyPanelOpen, setIsHotkeyPanelOpen] = useState<boolean>(false)
   const [charSearchQuery, setCharSearchQuery] = useState<string>('')
   const [activeDetailMod, setActiveDetailMod] = useState<any | null>(null)
   const [activeModDetails, setActiveModDetails] = useState<ModDetailedInfo | null>(null)
@@ -452,6 +455,7 @@ export const OverlayApp: React.FC = () => {
           setStatusFilter('all')
           setActiveDetailMod(null)
           setActiveModDetails(null)
+          setIsHotkeyPanelOpen(false)
         }
         // 修复、重置等操作也会广播 game:changed；同游戏刷新不能移动当前角色。
         await loadData(data.gameId, isGameSwitch)
@@ -518,6 +522,21 @@ export const OverlayApp: React.FC = () => {
   useEffect(() => {
     currentCharRef.current = currentChar
   }, [currentChar])
+
+  // 用于通知热键速查面板在 Mod 启停或列表变更后同步刷新
+  const enabledModsSignature = useMemo(() => {
+    return Object.entries(modsData)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([charName, mods]) => {
+        const enabledPaths = (mods || [])
+          .filter((m) => m.enabled)
+          .map((m) => m.fullPath)
+          .sort()
+          .join(',')
+        return `${charName}:${enabledPaths}`
+      })
+      .join(';')
+  }, [modsData])
 
   useLayoutEffect(() => {
     const container = modListContainerRef.current
@@ -1328,6 +1347,8 @@ export const OverlayApp: React.FC = () => {
       if (e.key === 'Escape') {
         if (activeDetailMod) {
           setActiveDetailMod(null)
+        } else if (isHotkeyPanelOpen) {
+          setIsHotkeyPanelOpen(false)
         } else if (isCharDrawerOpen) {
           setIsCharDrawerOpen(false)
         } else if (isSettingsOpen) {
@@ -1371,7 +1392,7 @@ export const OverlayApp: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [currentMods, focusedModIndex, displayCharacters, selectedCharIndex, activeDetailMod, isCharDrawerOpen, isSettingsOpen, selectCharacter])
+  }, [currentMods, focusedModIndex, displayCharacters, selectedCharIndex, activeDetailMod, isHotkeyPanelOpen, isCharDrawerOpen, isSettingsOpen, selectCharacter])
 
   // 手柄 Gamepad API 轮询
   useEffect(() => {
@@ -1428,6 +1449,8 @@ export const OverlayApp: React.FC = () => {
           } else if (btnB || btnStart) {
             if (activeDetailMod) {
               setActiveDetailMod(null)
+            } else if (isHotkeyPanelOpen) {
+              setIsHotkeyPanelOpen(false)
             } else if (isCharDrawerOpen) {
               setIsCharDrawerOpen(false)
             } else if (isSettingsOpen) {
@@ -1452,7 +1475,7 @@ export const OverlayApp: React.FC = () => {
       window.removeEventListener('gamepadconnected', onConnect)
       window.removeEventListener('gamepaddisconnected', onDisconnect)
     }
-  }, [currentMods, focusedModIndex, displayCharacters, selectedCharIndex, activeDetailMod, isCharDrawerOpen, isSettingsOpen, selectCharacter])
+  }, [currentMods, focusedModIndex, displayCharacters, selectedCharIndex, activeDetailMod, isHotkeyPanelOpen, isCharDrawerOpen, isSettingsOpen, selectCharacter])
 
   return (
     <div
@@ -1522,10 +1545,37 @@ export const OverlayApp: React.FC = () => {
               </button>
             </div>
 
+            {/* ⌨️ 当前角色热键速查按钮 */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isHotkeyPanelOpen
+                setIsHotkeyPanelOpen(next)
+                if (next) {
+                  setIsSettingsOpen(false)
+                  setIsCharDrawerOpen(false)
+                }
+              }}
+              className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center border transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 ${
+                isHotkeyPanelOpen
+                  ? 'bg-primary text-primary-fg border-primary shadow-cds-sm'
+                  : 'bg-surface-2/80 text-text-muted hover:text-text hover:bg-surface border-border/80'
+              }`}
+              title="当前角色热键速查"
+            >
+              <Keyboard className="w-3.5 h-3.5 align-neg-125" />
+            </button>
+
             {/* ⚙️ 设置面板按钮 */}
             <button
               type="button"
-              onClick={() => setIsSettingsOpen(!isSettingsOpen)}
+              onClick={() => {
+                const next = !isSettingsOpen
+                setIsSettingsOpen(next)
+                if (next) {
+                  setIsHotkeyPanelOpen(false)
+                }
+              }}
               className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center border transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 ${
                 isSettingsOpen
                   ? 'bg-primary text-primary-fg border-primary shadow-cds-sm'
@@ -2519,6 +2569,16 @@ export const OverlayApp: React.FC = () => {
             </ScrollContainer>
           </div>
         )}
+
+        {/* ================= 侧滑抽屉 4: 当前角色热键速查 ================= */}
+        <HotkeyPanel
+          isOpen={isHotkeyPanelOpen}
+          onClose={() => setIsHotkeyPanelOpen(false)}
+          characterName={currentChar}
+          activeGameId={activeGame?.id}
+          modsSignature={enabledModsSignature}
+          onTriggerHotkey={handleTriggerHotkey}
+        />
 
         {/* 模组移动分类弹窗 */}
         {activeDetailMod && (

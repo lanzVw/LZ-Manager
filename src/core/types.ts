@@ -462,4 +462,79 @@ export interface GameBananaInstallResult {
   backupPath?: string
 }
 
+export interface ParsedHotkey {
+  name: string
+  chineseName?: string
+  description?: string
+  chineseDescription?: string
+  keys: string[]
+  isVariable?: boolean
+  type?: string
+  variable?: string
+  allowedValues?: string[]
+  currentValue?: string
+  valueLabels?: Record<string, string>
+}
+
+export interface HotkeyBinding {
+  section: string
+  description?: string
+  type?: string
+  variable?: string
+  allowedValues?: string[]
+  valueLabels?: Record<string, string>
+  line: number
+  keys: string[]
+  modifiers: string[]
+  negatedModifiers: string[]
+  mainKey: string
+  signature: string
+}
+
+export type HotkeyConflictSeverity = 'exact' | 'potential'
+
+export interface HotkeyConflictBinding {
+  characterName: string
+  modName: string
+  modFullPath: string
+  iniFile: string
+  line: number
+  section: string
+  keys: string[]
+  modifiers: string[]
+  negatedModifiers: string[]
+  mainKey: string
+  signature: string
+}
+
+export interface HotkeyConflictGroup {
+  keyLabel: string
+  severity: HotkeyConflictSeverity
+  bindings: HotkeyConflictBinding[]
+}
+
+export interface HotkeyConflictReport {
+  scannedAt: number
+  enabledModCount: number
+  scannedIniCount: number
+  groups: HotkeyConflictGroup[]
+  warnings: string[]
+}
+
+export interface CharacterModHotkeyGroup {
+  characterName: string
+  modName: string
+  modFullPath: string
+  hotkeys: ParsedHotkey[]
+}
+
+export interface CharacterHotkeyReference {
+  characterName: string
+  scannedAt: number
+  enabledModCount: number
+  totalHotkeyCount: number
+  mods: CharacterModHotkeyGroup[]
+  warnings: string[]
+}
+
 
