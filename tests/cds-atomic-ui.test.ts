@@ -414,6 +414,11 @@ describe('CDS 原子组件与基础控件测试', () => {
   })
 
   describe('Modal 模态弹窗组件', () => {
+    const modalSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/components/ui/Modal.tsx'),
+      'utf8'
+    )
+
     it('isOpen 为 false 时返回 null', () => {
       const html = renderToStaticMarkup(
         React.createElement(Modal, {
@@ -442,6 +447,140 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(html).toContain('text-balance-native')
       expect(html).toContain('text-pretty-native')
       expect(html).toContain('align-neg-125')
+    })
+
+    it('容器与分隔线使用 CDS 发丝线，关闭按钮为柔和中性 hover', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(Modal, {
+          isOpen: true,
+          onClose: () => {},
+          title: 'CDS 弹窗'
+        })
+      )
+
+      expect(html).toContain('border border-black/[0.06] dark:border-white/[0.08]')
+      expect(html).toContain('border-b border-black/[0.06] dark:border-white/[0.08]')
+      expect(html).toContain('border-t border-black/[0.06] dark:border-white/[0.08]')
+      expect(html).toContain('hover:bg-black/[0.05] dark:hover:bg-white/[0.07]')
+      expect(modalSource).not.toContain('border-border/80')
+      expect(modalSource).not.toContain('hover:bg-surface-2')
+      expect(modalSource).not.toContain('font-bold')
+    })
+  })
+
+  describe('StorageHealthModal 存储体检弹窗', () => {
+    const storageSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/components/StorageHealthModal.tsx'),
+      'utf8'
+    )
+
+    it('列表行使用无框下沉禁用态与单层发丝线正常态', () => {
+      expect(storageSource).toContain(
+        "'bg-black/[0.02] dark:bg-white/[0.025] opacity-55 cursor-not-allowed'"
+      )
+      expect(storageSource).toContain(
+        "'border border-black/[0.06] bg-surface shadow-cds-sm hover:border-black/[0.12] hover:bg-surface-2/60 dark:border-white/[0.08] dark:hover:border-white/[0.16] cursor-pointer group'"
+      )
+      expect(storageSource).toContain(
+        'transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]'
+      )
+    })
+
+    it('顶部统计、角色汇总与告警使用无框下沉表面，警告条保持单层语义边', () => {
+      expect(storageSource).toContain(
+        'rounded-xl bg-black/[0.025] p-3 dark:bg-white/[0.03]'
+      )
+      expect(storageSource).toContain(
+        'rounded-xl bg-black/[0.025] px-3 py-2 space-y-1.5 dark:bg-white/[0.03]'
+      )
+      expect(storageSource).toContain(
+        'rounded-xl bg-black/[0.025] px-3.5 py-2 text-xs dark:bg-white/[0.03]'
+      )
+      expect(storageSource).toContain(
+        'rounded-full bg-black/[0.04] text-[11px] text-text tabular-nums-strict dark:bg-white/[0.06]'
+      )
+      expect(storageSource).toContain(
+        'border border-amber-500/20 bg-amber-500/[0.07]'
+      )
+      expect(storageSource).not.toContain('border-border/80')
+      expect(storageSource).not.toContain('border-border/70')
+      expect(storageSource).not.toContain('bg-surface-2/40')
+      expect(storageSource).not.toContain('bg-surface-2/60 border')
+      expect(storageSource).not.toContain('bg-surface-2/70')
+    })
+
+    it('字重、数字与图标对齐符合 CDS 规范', () => {
+      expect(storageSource).not.toContain('font-bold')
+      expect(storageSource).not.toContain('<strong')
+      expect((storageSource.match(/tabular-nums-strict/g) || []).length).toBeGreaterThanOrEqual(5)
+      expect(storageSource).toContain(
+        '<HardDrive className="w-4 h-4 text-primary align-neg-125" />'
+      )
+      expect(storageSource).toContain(
+        '<FileWarning className="w-3.5 h-3.5 shrink-0 align-neg-125" />'
+      )
+      expect(storageSource).toContain(
+        '<Copy className="w-3.5 h-3.5 text-amber-500 align-neg-125" />'
+      )
+      expect(storageSource).toContain('transition-all align-neg-125')
+    })
+  })
+
+  describe('HotkeyConflictModal 全库热键冲突检测', () => {
+    const conflictSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/components/HotkeyConflictModal.tsx'),
+      'utf8'
+    )
+
+    it('键帽统一复用 detail-kbd，否定修饰键为无边框柔和胶囊', () => {
+      expect(conflictSource).toContain(
+        "isModifierKey(k) ? 'detail-kbd opacity-75' : 'detail-kbd'"
+      )
+      expect(conflictSource).toContain(
+        'bg-amber-500/12 text-amber-600 dark:text-amber-400 font-medium'
+      )
+      expect(conflictSource).not.toContain('shadow-2xs')
+      expect(conflictSource).not.toContain('border border-amber-500/30')
+      expect(conflictSource).not.toContain('border border-primary/25')
+    })
+
+    it('冲突分组保留单层语义边，绑定条目使用柔和表面卡片', () => {
+      expect(conflictSource).toContain("'border-danger/20 bg-danger/[0.04]'")
+      expect(conflictSource).toContain("'border-amber-500/20 bg-amber-500/[0.05]'")
+      expect(conflictSource).toContain(
+        'bg-surface/95 hover:bg-surface border border-black/[0.05] dark:border-white/[0.07] shadow-cds-sm hover:border-black/[0.12] dark:hover:border-white/[0.14]'
+      )
+      expect(conflictSource).toContain(
+        'transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]'
+      )
+      expect(conflictSource).toContain(
+        'rounded-xl bg-black/[0.025] p-3 dark:bg-white/[0.03]'
+      )
+      expect(conflictSource).toContain(
+        'rounded-xl bg-black/[0.025] px-3.5 py-2 text-xs dark:bg-white/[0.03]'
+      )
+      expect(conflictSource).toContain(
+        'border border-amber-500/20 bg-amber-500/[0.07]'
+      )
+      expect(conflictSource).not.toContain('border-border/70')
+      expect(conflictSource).not.toContain('bg-surface-2')
+      expect(conflictSource).not.toContain('border border-border/60')
+    })
+
+    it('字重、数字与图标对齐符合 CDS 规范', () => {
+      expect(conflictSource).not.toContain('font-bold')
+      expect(conflictSource).not.toContain('<strong')
+      expect((conflictSource.match(/tabular-nums-strict/g) || []).length).toBeGreaterThanOrEqual(5)
+      expect(conflictSource).toContain(
+        '<FileCode2 className="w-3 h-3 shrink-0 text-text-muted/80 align-neg-125" />'
+      )
+      expect(conflictSource).toContain(
+        '<ShieldAlert className="w-4 h-4 shrink-0 align-neg-125" />'
+      )
+      expect(conflictSource).toContain(
+        '<Keyboard className="w-4 h-4 text-primary align-neg-125" />'
+      )
+      expect(conflictSource).toContain('group-hover:translate-x-0.5 transition-all align-neg-125')
     })
   })
 
@@ -597,6 +736,21 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(hotkeyPanelSource).toContain('text-primary font-medium')
       expect(hotkeyPanelSource).toContain('tabular-nums-strict')
       expect(hotkeyPanelSource).not.toContain('border border-primary/25')
+    })
+
+    it('HotkeyPanel 外层 Mod 卡片与内层快捷键形成清晰单层层级', () => {
+      expect(hotkeyPanelSource).toContain(
+        'rounded-xl border border-black/[0.06] dark:border-white/[0.08] bg-surface p-2.5 space-y-2 shadow-cds-sm'
+      )
+      expect(hotkeyPanelSource).toContain(
+        'p-2 rounded-lg bg-black/[0.025] hover:bg-black/[0.055] dark:bg-white/[0.03] dark:hover:bg-white/[0.06] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-[0.99] select-none group'
+      )
+      expect(hotkeyPanelSource).toContain(
+        'text-[9px] font-medium text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded-full shrink-0'
+      )
+      expect(hotkeyPanelSource).not.toContain(
+        'p-2 rounded-xl bg-surface hover:bg-surface-2'
+      )
     })
 
     it('OverlayApp 消除双环高亮并统一发丝线、柔和表面与阻尼缓动', () => {

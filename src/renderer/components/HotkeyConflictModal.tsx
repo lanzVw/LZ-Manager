@@ -47,7 +47,7 @@ function renderKeyChips(keys: string[], negatedModifiers?: string[]) {
       {negated.map((neg) => (
         <span
           key={neg}
-          className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+          className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-amber-500/12 text-amber-600 dark:text-amber-400 font-medium"
           title="否定修饰键约束"
         >
           !{neg}
@@ -61,11 +61,7 @@ function renderKeyChips(keys: string[], negatedModifiers?: string[]) {
             </span>
           )}
           <kbd
-            className={
-              isModifierKey(k)
-                ? 'px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-surface text-text-muted border border-border shadow-2xs'
-                : 'px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/25 shadow-2xs'
-            }
+            className={isModifierKey(k) ? 'detail-kbd opacity-75' : 'detail-kbd'}
           >
             {k}
           </kbd>
@@ -205,8 +201,8 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
         key={`${group.severity}-${group.keyLabel}-${idx}`}
         className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
           isExact
-            ? 'bg-danger/5 border-danger/25'
-            : 'bg-amber-500/5 border-amber-500/25'
+            ? 'border-danger/20 bg-danger/[0.04]'
+            : 'border-amber-500/20 bg-amber-500/[0.05]'
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -217,9 +213,9 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
             <Badge variant={isExact ? 'danger' : 'clay'} size="sm">
               {isExact ? '确定冲突' : '可能冲突'}
             </Badge>
-            <Badge variant="default" size="sm">
+            <span className="inline-flex items-center rounded-full bg-black/[0.045] px-2 py-0.5 text-[10px] font-medium text-text-muted tabular-nums-strict dark:bg-white/[0.07]">
               涉及 {modCount} 个 Mod · {group.bindings.length} 处绑定
-            </Badge>
+            </span>
           </div>
         </div>
 
@@ -229,23 +225,23 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
               key={`${b.modFullPath}-${b.iniFile}-${b.line}-${bIdx}`}
               type="button"
               onClick={() => handleSelectBinding(b)}
-              className="w-full text-left px-3 py-2 rounded-lg bg-surface hover:bg-surface-2 border border-border/70 hover:border-primary/40 transition-all cursor-pointer flex items-center justify-between gap-3 group"
+              className="w-full text-left px-3 py-2 rounded-lg bg-surface/95 hover:bg-surface border border-black/[0.05] dark:border-white/[0.07] shadow-cds-sm hover:border-black/[0.12] dark:hover:border-white/[0.14] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer flex items-center justify-between gap-3 group"
               title={`点击查看「${b.modName}」详情`}
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="primary" size="sm">
+                  <span className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
                     {b.characterName}
-                  </Badge>
-                  <span className="text-xs font-bold text-text group-hover:text-primary transition-colors truncate">
+                  </span>
+                  <span className="text-xs font-semibold text-text group-hover:text-primary transition-colors truncate">
                     {b.modName}
                   </span>
-                  <span className="text-[11px] font-mono text-text-muted bg-surface-2 px-1.5 py-0.5 rounded border border-border/60 truncate max-w-[220px]">
+                  <span className="rounded bg-black/[0.045] px-1.5 py-0.5 font-mono text-[11px] text-text-muted dark:bg-white/[0.07] truncate max-w-[220px]">
                     [{b.section}]
                   </span>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-text-muted font-mono">
-                  <FileCode2 className="w-3 h-3 shrink-0 text-text-muted/80" />
+                <div className="flex items-center gap-2 text-[11px] text-text-muted font-mono tabular-nums-strict">
+                  <FileCode2 className="w-3 h-3 shrink-0 text-text-muted/80 align-neg-125" />
                   <span className="truncate">
                     {b.iniFile}:{b.line}
                   </span>
@@ -254,7 +250,7 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
 
               <div className="flex items-center gap-2 shrink-0">
                 {!isExact && renderKeyChips(b.keys, b.negatedModifiers)}
-                <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-primary group-hover:translate-x-0.5 transition-all" />
+                <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-primary group-hover:translate-x-0.5 transition-all align-neg-125" />
               </div>
             </button>
           ))}
@@ -271,7 +267,7 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
       className="max-h-[calc(100vh-2rem)] overflow-y-auto"
       title={
         <span className="flex items-center space-x-2">
-          <Keyboard className="w-4 h-4 text-primary" />
+          <Keyboard className="w-4 h-4 text-primary align-neg-125" />
           <span>全库热键冲突检测</span>
         </span>
       }
@@ -279,7 +275,7 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
       cancelText="关闭"
       footerStart={
         report ? (
-          <span className="text-[11px] text-text-muted font-mono">
+          <span className="text-[11px] text-text-muted font-mono tabular-nums-strict">
             上次扫描: {new Date(report.scannedAt).toLocaleTimeString()}
           </span>
         ) : null
@@ -287,20 +283,26 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
     >
       <div className="space-y-3">
         {/* 顶部统计与重扫控制栏 */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-surface-2/60 border border-border/80">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="default" size="md">
-              已启用 Mod: <strong className="text-text">{report?.enabledModCount ?? 0}</strong>
-            </Badge>
-            <Badge variant="default" size="md">
-              扫描 INI: <strong className="text-text">{report?.scannedIniCount ?? 0}</strong>
-            </Badge>
-            <Badge
-              variant={report && report.groups.length > 0 ? 'danger' : 'success'}
-              size="md"
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-black/[0.025] p-3 dark:bg-white/[0.03]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-baseline gap-1 rounded-lg bg-black/[0.035] px-2.5 py-1 text-[11px] text-text-muted dark:bg-white/[0.05]">
+              已启用 Mod:
+              <span className="font-semibold tabular-nums-strict text-text">{report?.enabledModCount ?? 0}</span>
+            </span>
+            <span className="inline-flex items-baseline gap-1 rounded-lg bg-black/[0.035] px-2.5 py-1 text-[11px] text-text-muted dark:bg-white/[0.05]">
+              扫描 INI:
+              <span className="font-semibold tabular-nums-strict text-text">{report?.scannedIniCount ?? 0}</span>
+            </span>
+            <span
+              className={`inline-flex items-baseline gap-1 rounded-lg px-2.5 py-1 text-[11px] ${
+                report && report.groups.length > 0
+                  ? 'bg-danger/10 text-danger'
+                  : 'bg-success/10 text-success'
+              }`}
             >
-              冲突组: <strong>{report?.groups.length ?? 0}</strong>
-            </Badge>
+              冲突组:
+              <span className="font-semibold tabular-nums-strict">{report?.groups.length ?? 0}</span>
+            </span>
           </div>
 
           <Button
@@ -308,7 +310,7 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
             size="sm"
             onClick={runScan}
             loading={scanning}
-            icon={<RefreshCw className="w-3.5 h-3.5 text-primary" />}
+            icon={<RefreshCw className="w-3.5 h-3.5 text-primary align-neg-125" />}
           >
             {scanning ? '正在扫描...' : '重新扫描'}
           </Button>
@@ -316,9 +318,9 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
 
         {/* 列表变动过期提示 */}
         {isStale && !scanning && (
-          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs">
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-amber-500/20 bg-amber-500/[0.07] text-amber-700 dark:text-amber-300 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500 align-neg-125" />
               <span className="truncate">
                 检测到 Mod 列表或启停状态已变化，当前报告可能已过期，建议重新扫描。
               </span>
@@ -331,11 +333,11 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
 
         {/* 文件读取告警 */}
         {report && report.warnings.length > 0 && (
-          <div className="rounded-xl bg-surface-2/70 border border-border/80 px-3.5 py-2 text-xs">
+          <div className="rounded-xl bg-black/[0.025] px-3.5 py-2 text-xs dark:bg-white/[0.03]">
             <button
               type="button"
               onClick={() => setShowWarnings((prev) => !prev)}
-              className="w-full flex items-center justify-between text-left text-amber-600 dark:text-amber-400 font-medium cursor-pointer"
+              className="w-full flex items-center justify-between text-left text-amber-600 dark:text-amber-400 font-medium tabular-nums-strict cursor-pointer"
             >
               <span>扫描过程中有 {report.warnings.length} 个文件读取异常（已跳过）</span>
               <span className="text-[11px] underline">{showWarnings ? '收起' : '查看'}</span>
@@ -356,26 +358,26 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
         <ScrollContainer className="max-h-[55vh] pr-1 space-y-4">
           {scanning && !report ? (
             <div className="py-12 flex flex-col items-center justify-center text-text-muted space-y-2.5">
-              <RefreshCw className="w-7 h-7 animate-spin text-primary" />
+              <RefreshCw className="w-7 h-7 animate-spin text-primary align-neg-125" />
               <span className="text-xs font-medium">正在跨角色扫描已启用 Mod 的热键配置...</span>
             </div>
           ) : errorMsg ? (
             <div className="py-10 flex flex-col items-center justify-center text-center space-y-2 text-danger">
-              <AlertTriangle className="w-7 h-7" />
+              <AlertTriangle className="w-7 h-7 align-neg-125" />
               <span className="text-xs font-medium">{errorMsg}</span>
             </div>
           ) : report && report.enabledModCount === 0 ? (
             <div className="py-12 flex flex-col items-center justify-center text-center space-y-2">
-              <Keyboard className="w-9 h-9 stroke-[1.2] text-text-muted/60" />
-              <div className="text-sm font-bold text-text">当前游戏暂无已启用的 Mod</div>
+              <Keyboard className="w-9 h-9 stroke-[1.2] text-text-muted/60 align-neg-125" />
+              <div className="text-sm font-semibold text-text">当前游戏暂无已启用的 Mod</div>
               <p className="text-xs text-text-muted max-w-md">
                 启用 Mod 后再重新扫描，才能检查跨 Mod 的按键绑定冲突。
               </p>
             </div>
           ) : report && report.groups.length === 0 ? (
             <div className="py-12 flex flex-col items-center justify-center text-center space-y-2">
-              <CheckCircle2 className="w-9 h-9 text-emerald-500" />
-              <div className="text-sm font-bold text-text">未发现跨 Mod 热键冲突</div>
+              <CheckCircle2 className="w-9 h-9 text-emerald-500 align-neg-125" />
+              <div className="text-sm font-semibold text-text">未发现跨 Mod 热键冲突</div>
               <p className="text-xs text-text-muted max-w-md">
                 已检查 {report.enabledModCount} 个启用 Mod（共 {report.scannedIniCount} 个 INI 文件），所有按键绑定相互兼容。
               </p>
@@ -385,8 +387,8 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
               {exactGroups.length > 0 && (
                 <section className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-xs font-bold text-danger">
-                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                    <div className="flex items-center gap-2 text-xs font-semibold text-danger">
+                      <ShieldAlert className="w-4 h-4 shrink-0 align-neg-125" />
                       <span>确定冲突 ({exactGroups.length})</span>
                     </div>
                     <span className="text-[11px] text-text-muted">
@@ -402,8 +404,8 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
               {potentialGroups.length > 0 && (
                 <section className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                      <AlertTriangle className="w-4 h-4 shrink-0 align-neg-125" />
                       <span>可能冲突 ({potentialGroups.length})</span>
                     </div>
                     <span className="text-[11px] text-text-muted">
