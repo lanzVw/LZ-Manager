@@ -153,7 +153,6 @@ const resourcesDir = (app && app.isPackaged)
 const gameLauncher = new GameLauncher(binariesDir)
 const importEngine = new ImportEngine()
 const conflictDetector = new ConflictDetector(activeGame ? activeGame.modFolderPath : '')
-const hotkeyConflictDetector = new HotkeyConflictDetector(activeGame ? activeGame.modFolderPath : '')
 const modStorageInspector = new ModStorageInspector(activeGame ? activeGame.modFolderPath : '')
 const environmentDeployer = new EnvironmentDeployer()
 const modFixer = new ModFixer({
@@ -393,7 +392,6 @@ function applyActiveGame(gameId: string, origin: 'manual' | 'auto-focus' = 'manu
     configStore.getConfig().persistBridgeCacheSize ?? 12
   )
   conflictDetector.setModFolderPath(g.modFolderPath)
-  hotkeyConflictDetector.setModFolderPath(g.modFolderPath)
   modStorageInspector.setModFolderPath(g.modFolderPath)
 
   broadcastGameChanged(origin)
@@ -1605,19 +1603,21 @@ function setupIpc() {
   ipcMain.handle('hotkeys:detectConflicts', async (_, params?: { characterName?: string }) => {
     const g = configStore.getActiveGame()
     if (!g || !g.modFolderPath) return null
-    hotkeyConflictDetector.setModFolderPath(g.modFolderPath)
+    // 每次扫描用独立实例：切游戏时 applyActiveGame 会改共享路径，
+    // 共享实例会让在途扫描后半段读到新游戏的目录。
+    const detector = new HotkeyConflictDetector(g.modFolderPath)
     if (params?.characterName) {
-      return hotkeyConflictDetector.detectForCharacter(params.characterName)
+      return detector.detectForCharacter(params.characterName)
     }
-    return hotkeyConflictDetector.detectAll()
+    return detector.detectAll()
   })
 
   ipcMain.handle('hotkeys:getCharacterHotkeys', async (_, characterName?: string | { characterName?: string }) => {
     const g = configStore.getActiveGame()
     if (!g || !g.modFolderPath) return null
-    hotkeyConflictDetector.setModFolderPath(g.modFolderPath)
+    const detector = new HotkeyConflictDetector(g.modFolderPath)
     const resolvedName = typeof characterName === 'string' ? characterName : characterName?.characterName
-    return hotkeyConflictDetector.listCharacterHotkeys(resolvedName)
+    return detector.listCharacterHotkeys(resolvedName)
   })
 
   // Environment Deployer

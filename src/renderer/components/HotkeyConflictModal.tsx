@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,12 +8,17 @@ import {
   RefreshCw,
   ShieldAlert
 } from 'lucide-react'
-import type { HotkeyConflictBinding, HotkeyConflictGroup, HotkeyConflictReport } from '../../core/types'
+import type { HotkeyConflictBinding, HotkeyConflictGroup } from '../../core/types'
 import { isModifierKey } from '../overlay/hotkeyPresentation'
 import { Badge } from './ui/Badge'
 import { Button } from './ui/Button'
 import { Modal } from './ui/Modal'
 import { ScrollContainer } from './ui/ScrollContainer'
+import {
+  createInitialHotkeyConflictState,
+  hotkeyConflictReducer,
+  shouldStartHotkeyScan
+} from './hotkeyConflictState'
 
 export interface HotkeyConflictModalProps {
   isOpen: boolean
@@ -104,64 +109,76 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
   modsData,
   activeGameId
 }) => {
-  const [report, setReport] = useState<HotkeyConflictReport | null>(null)
-  const [scannedFingerprint, setScannedFingerprint] = useState<string>('')
-  const [scannedGameId, setScannedGameId] = useState<string | undefined>(activeGameId)
-  const [scanning, setScanning] = useState<boolean>(false)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [state, dispatch] = useReducer(
+    hotkeyConflictReducer,
+    activeGameId,
+    createInitialHotkeyConflictState
+  )
   const [showWarnings, setShowWarnings] = useState<boolean>(false)
   const scanSeqRef = useRef<number>(0)
+  const activeGameIdRef = useRef<string | undefined>(activeGameId)
+  activeGameIdRef.current = activeGameId
 
   const currentFingerprint = useMemo(
     () => computeModsFingerprint(modsData, activeGameId),
     [modsData, activeGameId]
   )
 
-  // 切换游戏时作废旧报告，避免跨游戏显示残留数据
+  // 切换游戏时作废旧报告并复位 scanning，避免旧请求迟到后永久卡在加载态
   useEffect(() => {
-    if (scannedGameId !== activeGameId) {
-      scanSeqRef.current++
-      setReport(null)
-      setScannedFingerprint('')
-      setErrorMsg(null)
+    if (state.activeGameId !== activeGameId) {
       setShowWarnings(false)
-      setScannedGameId(activeGameId)
+      dispatch({
+        type: 'SWITCH_GAME',
+        gameId: activeGameId,
+        nextSeq: ++scanSeqRef.current
+      })
     }
-  }, [activeGameId, scannedGameId])
+  }, [activeGameId, state.activeGameId])
 
   const runScan = useCallback(async () => {
     const seq = ++scanSeqRef.current
     const fpAtStart = currentFingerprint
     const gameIdAtStart = activeGameId
-    setScanning(true)
-    setErrorMsg(null)
+    dispatch({ type: 'SCAN_START' })
     try {
       const res = await window.flairx.detectHotkeyConflicts()
-      if (seq !== scanSeqRef.current) return
+      if (seq !== scanSeqRef.current || activeGameIdRef.current !== gameIdAtStart) return
       if (!res) {
-        setReport(null)
-        setErrorMsg('当前游戏未配置 Mod 目录，无法扫描热键冲突')
+        dispatch({
+          type: 'SCAN_SUCCESS',
+          gameId: gameIdAtStart,
+          report: null,
+          fingerprint: '',
+          errorMsg: '当前游戏未配置 Mod 目录，无法扫描热键冲突'
+        })
         return
       }
-      setReport(res)
-      setScannedFingerprint(fpAtStart)
-      setScannedGameId(gameIdAtStart)
+      dispatch({
+        type: 'SCAN_SUCCESS',
+        gameId: gameIdAtStart,
+        report: res,
+        fingerprint: fpAtStart
+      })
     } catch (err: any) {
-      if (seq !== scanSeqRef.current) return
-      setErrorMsg(err?.message || '热键冲突扫描失败')
-    } finally {
-      if (seq === scanSeqRef.current) {
-        setScanning(false)
-      }
+      if (seq !== scanSeqRef.current || activeGameIdRef.current !== gameIdAtStart) return
+      dispatch({
+        type: 'SCAN_ERROR',
+        gameId: gameIdAtStart,
+        errorMsg: err?.message || '热键冲突扫描失败'
+      })
     }
   }, [activeGameId, currentFingerprint])
 
   // 仅在弹窗打开且尚无报告时首次扫描；绝不随 modsData 变化自动重扫
   useEffect(() => {
-    if (isOpen && !report && !scanning && !errorMsg) {
+    if (shouldStartHotkeyScan(isOpen, state, activeGameId)) {
       runScan()
     }
-  }, [isOpen, report, scanning, errorMsg, runScan])
+  }, [isOpen, state, activeGameId, runScan])
+
+  const { report, scanning, errorMsg } = state
+  const scannedFingerprint = state.scannedFingerprint
 
   const isStale = Boolean(report && scannedFingerprint && scannedFingerprint !== currentFingerprint)
 
@@ -251,6 +268,7 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       maxWidth="max-w-3xl"
+      className="max-h-[calc(100vh-2rem)] overflow-y-auto"
       title={
         <span className="flex items-center space-x-2">
           <Keyboard className="w-4 h-4 text-primary" />
@@ -345,6 +363,14 @@ export const HotkeyConflictModal: React.FC<HotkeyConflictModalProps> = ({
             <div className="py-10 flex flex-col items-center justify-center text-center space-y-2 text-danger">
               <AlertTriangle className="w-7 h-7" />
               <span className="text-xs font-medium">{errorMsg}</span>
+            </div>
+          ) : report && report.enabledModCount === 0 ? (
+            <div className="py-12 flex flex-col items-center justify-center text-center space-y-2">
+              <Keyboard className="w-9 h-9 stroke-[1.2] text-text-muted/60" />
+              <div className="text-sm font-bold text-text">当前游戏暂无已启用的 Mod</div>
+              <p className="text-xs text-text-muted max-w-md">
+                启用 Mod 后再重新扫描，才能检查跨 Mod 的按键绑定冲突。
+              </p>
             </div>
           ) : report && report.groups.length === 0 ? (
             <div className="py-12 flex flex-col items-center justify-center text-center space-y-2">
