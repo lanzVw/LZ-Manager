@@ -18,7 +18,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
     const isGhost = variant === 'ghost'
     const variantClasses = isGhost
       ? 'bg-transparent border-0 shadow-none rounded-none py-0 focus:ring-0 focus:outline-none'
-      : 'bg-surface-2 border border-border focus:border-primary/80 focus:ring-2 focus:ring-primary/20 shadow-cds-sm rounded-control py-2 focus:outline-none'
+      : 'h-8 rounded-md bg-surface border border-border/80 py-0 shadow-cds-sm hover:bg-surface-2 focus:border-primary/50 focus:bg-surface-2 focus:ring-2 focus:ring-primary/20 focus:outline-none'
     const prefixIconClass = isGhost ? 'left-2' : 'left-3'
     const suffixIconClass = isGhost ? 'right-2' : 'right-3'
 
@@ -26,7 +26,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
       <div className={`relative flex items-center w-full ${containerClassName}`}>
         {prefixIcon && (
           <div
-            className={`absolute ${prefixIconClass} text-text-muted pointer-events-none flex items-center justify-center align-neg-125 shrink-0`}
+            className={`absolute top-1/2 -translate-y-1/2 ${prefixIconClass} text-text-muted pointer-events-none flex items-center justify-center align-neg-125 shrink-0`}
           >
             {prefixIcon}
           </div>
@@ -41,7 +41,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
         />
         {suffixIcon && (
           <div
-            className={`absolute ${suffixIconClass} text-text-muted flex items-center justify-center align-neg-125 shrink-0`}
+            className={`absolute top-1/2 -translate-y-1/2 ${suffixIconClass} text-text-muted flex items-center justify-center align-neg-125 shrink-0`}
           >
             {suffixIcon}
           </div>

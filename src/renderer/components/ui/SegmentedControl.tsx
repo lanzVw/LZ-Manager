@@ -51,6 +51,9 @@ export function SegmentedControl<T extends string = string>({
     md: 'h-8 p-[2px] text-xs',
     lg: 'h-10 p-[3px] text-sm font-medium'
   }[size]
+  // 滑块内缩必须与轨道 padding 同步，否则 lg 尺寸下会产生 1px 的视觉偏位
+  const trackInset = size === 'lg' ? 3 : 2
+  const trackInnerSpan = trackInset * 2
 
   const buttonPaddingClass = {
     xs: 'px-2',
@@ -139,11 +142,15 @@ export function SegmentedControl<T extends string = string>({
     count > 0 && activeIndex >= 0
       ? equalWidth
         ? {
-            left: `calc(2px + ${activeIndex} * (100% - 4px) / ${count})`,
-            width: `calc((100% - 4px) / ${count})`
+            top: `${trackInset}px`,
+            bottom: `${trackInset}px`,
+            left: `calc(${trackInset}px + ${activeIndex} * (100% - ${trackInnerSpan}px) / ${count})`,
+            width: `calc((100% - ${trackInnerSpan}px) / ${count})`
           }
         : thumbRect
           ? {
+              top: `${trackInset}px`,
+              bottom: `${trackInset}px`,
               left: `${thumbRect.left}px`,
               width: `${thumbRect.width}px`
             }
@@ -167,7 +174,7 @@ export function SegmentedControl<T extends string = string>({
       {/* 100% 几何精度滑动背景药丸：纯表面浮起与单层微阴影，无嵌套描边 */}
       {thumbStyle && (
         <div
-          className="absolute top-[2px] bottom-[2px] rounded-full bg-segmented-thumb shadow-cds-sm dark:shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-[180ms] ease-[cubic-bezier(.32,.72,0,1)] pointer-events-none"
+          className="absolute rounded-full bg-segmented-thumb shadow-cds-sm dark:shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-[180ms] ease-[cubic-bezier(.32,.72,0,1)] pointer-events-none"
           style={thumbStyle}
         />
       )}

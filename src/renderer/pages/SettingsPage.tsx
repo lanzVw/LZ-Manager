@@ -229,19 +229,19 @@ const UPDATE_NOTE_META = {
   feature: {
     label: '新功能',
     icon: Sparkles,
-    iconClass: 'bg-primary/10 text-primary border-primary/20',
+    iconClass: 'bg-primary/10 text-primary',
     dotClass: 'bg-primary'
   },
   improvement: {
     label: '改进',
     icon: Sliders,
-    iconClass: 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-500/20',
+    iconClass: 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400',
     dotClass: 'bg-cyan-500'
   },
   fix: {
     label: '错误修复',
     icon: CheckCircle2,
-    iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
+    iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
     dotClass: 'bg-emerald-500'
   }
 } satisfies Record<UpdateNoteKind, {
@@ -542,8 +542,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       <div className="max-w-3xl mx-auto w-full space-y-6">
         {/* Header */}
         <div>
-          <h2 className="text-lg font-bold text-text flex items-center space-x-2.5 tracking-wide">
-            <Settings className="w-5 h-5 text-primary" />
+          <h2 className="text-lg font-semibold text-text flex items-center space-x-2.5 tracking-tight">
+            <Settings className="w-5 h-5 text-primary align-neg-125" />
             <span>系统与环境设置 · {activeGame?.name}</span>
           </h2>
         </div>
@@ -554,13 +554,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             items={SETTINGS_TABS}
             value={settingsTab}
             onChange={(val) => setSettingsTab(val as SettingsTab)}
-            size="md"
+            size="lg"
             fullWidth
           />
         </div>
 
         {/* Claude 风格 Context Banner (顶部概览与可展开详细指南) */}
-        <div className="relative overflow-hidden rounded-2xl bg-surface border border-border/80 p-5 shadow-cds-sm transition-all duration-200">
+        <div className="relative overflow-hidden rounded-2xl border border-black/[0.06] bg-surface p-5 shadow-cds-sm transition-all duration-200 dark:border-white/[0.08]">
           {/* 背景水印图标 */}
           <div className="absolute -right-3 -bottom-3 text-primary/[0.05] dark:text-primary/[0.07] pointer-events-none select-none">
             {activeMeta.icon}
@@ -568,7 +568,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
           <div className="relative z-10 space-y-2">
             <div className="flex items-center justify-between gap-3">
-              <h3 className="min-w-0 text-base font-bold text-text tracking-tight text-balance-native">
+              <h3 className="min-w-0 text-base font-semibold text-text tracking-tight text-balance-native">
                 <HoverHint content={activeMeta.description} focusable>
                   {activeMeta.title}
                 </HoverHint>
@@ -578,12 +578,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowGuide(!showGuide)}
-                  className="shrink-0 inline-flex items-center space-x-1.5 text-xs font-medium text-text-muted hover:text-text px-3 py-1.5 rounded-lg bg-surface-2 hover:bg-surface-2/80 border border-border/60 transition cursor-pointer select-none active:scale-95"
+                  className="shrink-0 inline-flex items-center space-x-1.5 rounded-lg bg-black/[0.035] px-3 py-1.5 text-xs font-medium text-text-muted transition duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-black/[0.055] hover:text-text active:scale-95 cursor-pointer select-none dark:bg-white/[0.045] dark:hover:bg-white/[0.07]"
                 >
                   <BookOpen className="w-3.5 h-3.5 align-neg-125 text-primary" />
                   <span>{showGuide ? '收起功能指南' : '功能指南与说明'}</span>
                   <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                    className={`w-3.5 h-3.5 align-neg-125 transition-transform duration-200 ${
                       showGuide ? 'rotate-180 text-primary' : ''
                     }`}
                   />
@@ -593,11 +593,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             {/* 可展开详细说明抽屉 */}
             {showGuide && (
-              <div className="pt-3.5 mt-3 border-t border-border/60 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs animate-in fade-in duration-200">
+              <div className="mt-3 grid grid-cols-1 gap-3 pt-3.5 text-xs animate-in fade-in duration-200 md:grid-cols-2">
                 {activeMeta.guides.map((item, idx) => (
                   <div
                     key={idx}
-                    className="p-3 rounded-xl bg-surface-2/60 border border-border/60 space-y-1"
+                    className="space-y-1 rounded-xl bg-black/[0.025] p-3 dark:bg-white/[0.03]"
                   >
                     <div className="font-semibold text-text flex items-center space-x-1.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
@@ -619,10 +619,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             {/* 0. 界面主题与视觉风格 */}
             <Card className="p-5 space-y-4">
           <div className="flex items-center space-x-2.5">
-            <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-              <Palette className="w-4 h-4" />
+            <div className="p-2 rounded-control bg-primary/10 text-primary">
+              <Palette className="w-4 h-4 align-neg-125" />
             </div>
-            <h3 className="text-sm font-bold text-text">界面主题与视觉风格</h3>
+            <h3 className="text-sm font-semibold text-text">界面主题与视觉风格</h3>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
@@ -630,14 +630,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <button
               type="button"
               onClick={() => setPalette('default')}
-              className={`group p-3.5 rounded-xl border cursor-pointer transition-all duration-150 flex flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+              className={`group flex cursor-pointer flex-col rounded-xl border p-3.5 text-left transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
                 palette === 'default'
-                  ? 'border-primary ring-2 ring-primary/25 bg-primary/[0.03] shadow-cds-sm'
-                  : 'border-border/80 bg-surface hover:border-primary/40 hover:shadow-2xs'
+                  ? 'border-primary/30 bg-primary/[0.045] shadow-cds-md dark:bg-primary/[0.10]'
+                  : 'border-black/[0.06] bg-surface shadow-cds-sm hover:-translate-y-0.5 hover:border-black/[0.12] hover:shadow-cds-md dark:border-white/[0.08] dark:hover:border-white/[0.16]'
               }`}
             >
               {/* 微型视窗：日夜双拼预览 */}
-              <div className="w-full h-24 rounded-lg overflow-hidden border border-border/60 relative grid grid-cols-2 mb-3 shadow-2xs pointer-events-none select-none">
+              <div className="relative mb-3 grid h-24 w-full grid-cols-2 overflow-hidden rounded-lg border border-black/[0.04] shadow-2xs pointer-events-none select-none dark:border-white/[0.06]">
                 {/* 左半边：瓷白·钴蓝 (浅色) */}
                 <div className="bg-[#F4F7FC] p-2 flex flex-col justify-between border-r border-border/40">
                   <div className="flex items-center justify-between">
@@ -681,7 +681,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="flex items-center justify-between mt-0.5">
                 <div className="flex items-center space-x-2">
                   <HoverHint content="经典清爽科技风格；浅色呈现瓷白钴蓝，深色模式自动适配「深青 · 墨夜」">
-                    <span className="text-xs font-bold text-text">经典主题</span>
+                    <span className="text-xs font-semibold text-text">经典主题</span>
                   </HoverHint>
                 </div>
                 {palette === 'default' ? (
@@ -690,7 +690,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <span>已应用</span>
                   </div>
                 ) : (
-                  <div className="w-3.5 h-3.5 rounded-full border border-border group-hover:border-primary/50" />
+                  <div className="w-3.5 h-3.5 rounded-full border border-black/25 bg-transparent group-hover:border-primary/60 dark:border-white/25" />
                 )}
               </div>
 
@@ -700,14 +700,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <button
               type="button"
               onClick={() => setPalette('clay')}
-              className={`group p-3.5 rounded-xl border cursor-pointer transition-all duration-150 flex flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+              className={`group flex cursor-pointer flex-col rounded-xl border p-3.5 text-left transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
                 palette === 'clay'
-                  ? 'border-primary ring-2 ring-primary/25 bg-primary/[0.03] shadow-cds-sm'
-                  : 'border-border/80 bg-surface hover:border-primary/40 hover:shadow-2xs'
+                  ? 'border-primary/30 bg-primary/[0.045] shadow-cds-md dark:bg-primary/[0.10]'
+                  : 'border-black/[0.06] bg-surface shadow-cds-sm hover:-translate-y-0.5 hover:border-black/[0.12] hover:shadow-cds-md dark:border-white/[0.08] dark:hover:border-white/[0.16]'
               }`}
             >
               {/* 微型视窗：日夜双拼预览 */}
-              <div className="w-full h-24 rounded-lg overflow-hidden border border-border/60 relative grid grid-cols-2 mb-3 shadow-2xs pointer-events-none select-none">
+              <div className="relative mb-3 grid h-24 w-full grid-cols-2 overflow-hidden rounded-lg border border-black/[0.04] shadow-2xs pointer-events-none select-none dark:border-white/[0.06]">
                 {/* 左半边：暖纸·陶土 (浅色) */}
                 <div className="bg-[#f5f5f3] p-2 flex flex-col justify-between border-r border-[#d97757]/20">
                   <div className="flex items-center justify-between">
@@ -751,7 +751,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="flex items-center justify-between mt-0.5">
                 <div className="flex items-center space-x-2">
                   <HoverHint content="Claude 官方纸质暖调风格；浅色呈现暖纸陶土，深色模式自动适配「黑曜 · 陶土」">
-                    <span className="text-xs font-bold text-text">CDS 主题</span>
+                    <span className="text-xs font-semibold text-text">CDS 主题</span>
                   </HoverHint>
                 </div>
                 {palette === 'clay' ? (
@@ -760,7 +760,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <span>已应用</span>
                   </div>
                 ) : (
-                  <div className="w-3.5 h-3.5 rounded-full border border-border group-hover:border-primary/50" />
+                  <div className="w-3.5 h-3.5 rounded-full border border-black/25 bg-transparent group-hover:border-primary/60 dark:border-white/25" />
                 )}
               </div>
 
@@ -771,10 +771,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* 4. 窗口关闭与任务栏交互控制 */}
         <Card className="p-5 space-y-4">
           <div className="flex items-center space-x-2.5">
-            <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-              <Sliders className="w-4 h-4" />
+            <div className="p-2 rounded-control bg-primary/10 text-primary">
+              <Sliders className="w-4 h-4 align-neg-125" />
             </div>
-            <h3 className="text-sm font-bold text-text">
+            <h3 className="text-sm font-semibold text-text">
               <HoverHint
                 content="设为最小化至托盘时，关闭后可在任务栏右下角托盘区找到图标；右键可呼出快捷菜单。可在顶部「功能指南与说明」中查看完整说明。"
                 focusable
@@ -790,32 +790,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 type="button"
                 onClick={() => handleCloseActionChange('minimize_to_tray')}
-                className={`p-3.5 rounded-xl border cursor-pointer transition-all duration-[120ms] ease-[cubic-bezier(.16,1,.3,1)] flex items-center justify-between gap-3 text-left active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3.5 text-left transition-all duration-[120ms] ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
                   closeAction === 'minimize_to_tray'
-                    ? 'border-primary ring-2 ring-primary/20 bg-primary/[0.035] shadow-cds-sm'
-                    : 'border-border/70 bg-surface hover:border-primary/40 hover:bg-surface-2/40'
+                    ? 'border-primary/30 bg-primary/[0.08] shadow-cds-sm dark:bg-primary/[0.15]'
+                    : 'border-black/[0.07] bg-black/[0.025] hover:border-black/[0.12] hover:bg-black/[0.045] dark:border-white/[0.08] dark:bg-white/[0.035] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <div className="flex items-center space-x-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-surface-2 border border-border/80 text-primary flex items-center justify-center shrink-0 shadow-2xs">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                      closeAction === 'minimize_to_tray'
+                        ? 'bg-primary/12 text-primary'
+                        : 'bg-black/[0.05] text-text-muted dark:bg-white/[0.07]'
+                    }`}
+                  >
                     <ArrowDownToLine className="w-5 h-5 align-neg-125" />
                   </div>
-                  <div className="min-w-0 text-xs font-bold text-text flex items-center gap-2 flex-wrap">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs font-semibold text-text">
                     <HoverHint content="主窗口收纳至屏幕右下角托盘常驻，随时按 Ctrl+F 唤起游戏悬浮窗">
                       <span>最小化到系统托盘</span>
                     </HoverHint>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-medium bg-primary/10 text-primary border border-primary/20">
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-medium bg-primary/12 text-primary">
                       默认推荐
                     </span>
                   </div>
                 </div>
                 <div
                   className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                    closeAction === 'minimize_to_tray' ? 'border-primary bg-primary/10' : 'border-border bg-surface-2'
+                    closeAction === 'minimize_to_tray'
+                      ? 'border-transparent bg-primary'
+                      : 'border-black/25 bg-transparent dark:border-white/25'
                   }`}
                 >
                   {closeAction === 'minimize_to_tray' && (
-                    <div className="w-2 h-2 rounded-full bg-primary" />
+                    <div className="w-1.5 h-1.5 rounded-full bg-white" />
                   )}
                 </div>
               </button>
@@ -824,17 +832,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 type="button"
                 onClick={() => handleCloseActionChange('quit')}
-                className={`p-3.5 rounded-xl border cursor-pointer transition-all duration-[120ms] ease-[cubic-bezier(.16,1,.3,1)] flex items-center justify-between gap-3 text-left active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3.5 text-left transition-all duration-[120ms] ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${
                   closeAction === 'quit'
-                    ? 'border-primary ring-2 ring-primary/20 bg-primary/[0.035] shadow-cds-sm'
-                    : 'border-border/70 bg-surface hover:border-primary/40 hover:bg-surface-2/40'
+                    ? 'border-primary/30 bg-primary/[0.08] shadow-cds-sm dark:bg-primary/[0.15]'
+                    : 'border-black/[0.07] bg-black/[0.025] hover:border-black/[0.12] hover:bg-black/[0.045] dark:border-white/[0.08] dark:bg-white/[0.035] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <div className="flex items-center space-x-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-surface-2 border border-border/80 text-text-muted flex items-center justify-center shrink-0 shadow-2xs">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                      closeAction === 'quit'
+                        ? 'bg-primary/12 text-primary'
+                        : 'bg-black/[0.05] text-text-muted dark:bg-white/[0.07]'
+                    }`}
+                  >
                     <LogOut className="w-5 h-5 align-neg-125" />
                   </div>
-                  <div className="min-w-0 text-xs font-bold text-text">
+                  <div className="min-w-0 text-xs font-semibold text-text">
                     <HoverHint content="关闭所有窗口并终止后台进程，立即完全释放系统与显存占用">
                       彻底退出程序
                     </HoverHint>
@@ -842,11 +856,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
                 <div
                   className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                    closeAction === 'quit' ? 'border-primary bg-primary/10' : 'border-border bg-surface-2'
+                    closeAction === 'quit'
+                      ? 'border-transparent bg-primary'
+                      : 'border-black/25 bg-transparent dark:border-white/25'
                   }`}
                 >
                   {closeAction === 'quit' && (
-                    <div className="w-2 h-2 rounded-full bg-primary" />
+                    <div className="w-1.5 h-1.5 rounded-full bg-white" />
                   )}
                 </div>
               </button>
@@ -866,11 +882,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 }}
                 className={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer ${
                   !closePromptRemembered
-                    ? 'bg-primary border-primary text-primary-fg shadow-2xs'
-                    : 'border-border bg-surface-2 hover:border-primary/50'
+                    ? 'bg-primary border-primary text-primary-fg shadow-cds-sm'
+                    : 'border-black/25 bg-transparent hover:border-primary/60 dark:border-white/25'
                 }`}
               >
-                {!closePromptRemembered && <Check className="w-3 h-3 stroke-[3]" />}
+                {!closePromptRemembered && <Check className="w-3 h-3 stroke-[3] align-neg-125" />}
               </button>
               <span
                 className="text-xs text-text-muted hover:text-text cursor-pointer select-none text-pretty-native"
@@ -898,14 +914,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <Card className="p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-2.5">
-              <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-                <Gamepad2 className="w-4 h-4" />
+              <div className="p-2 rounded-control bg-primary/10 text-primary">
+                <Gamepad2 className="w-4 h-4 align-neg-125" />
               </div>
               <div className="flex items-center space-x-2">
-                <h3 className="text-sm font-bold text-text">游戏显示管理</h3>
-                <Badge variant="primary" className="text-[10px] px-1.5 py-0 font-mono">
+                <h3 className="text-sm font-semibold text-text">游戏显示管理</h3>
+                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium tabular-nums-strict text-primary">
                   可见: {allGames.filter((g: any) => !g.hidden).length} / {allGames.length}
-                </Badge>
+                </span>
               </div>
             </div>
           </div>
@@ -921,27 +937,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               return (
                 <div
                   key={g.id}
-                  className={`p-3 rounded-control border flex items-center justify-between transition-all duration-fast ${
+                  className={`flex items-center justify-between rounded-control p-3 transition-all duration-fast ease-[cubic-bezier(0.16,1,0.3,1)] ${
                     isCurrent
-                      ? 'bg-primary/5 border-primary/40 shadow-xs ring-1 ring-primary/20'
+                      ? 'bg-primary/[0.06] shadow-cds-sm dark:bg-primary/[0.12]'
                       : isVisible
-                      ? 'bg-surface border-border hover:border-primary/30'
-                      : 'bg-surface-2/40 border-border/50 opacity-60'
+                      ? 'bg-black/[0.025] hover:bg-black/[0.045] dark:bg-white/[0.035] dark:hover:bg-white/[0.06]'
+                      : 'bg-black/[0.015] opacity-60 dark:bg-white/[0.02]'
                   }`}
                 >
                   <div className="flex items-center space-x-3 min-w-0">
-                    <div className="w-9 h-9 rounded-control bg-surface-2 border border-border/80 flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-control bg-black/[0.04] dark:bg-white/[0.06]">
                       {logo ? (
                         <img src={logo} alt="" className="w-6 h-6 object-contain" />
                       ) : (
-                        <Gamepad2 className="w-5 h-5 text-primary" />
+                        <Gamepad2 className="w-5 h-5 text-primary align-neg-125" />
                       )}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center space-x-1.5">
-                        <span className="text-xs font-bold text-text truncate max-w-[120px]">{g.name}</span>
+                        <span className="text-xs font-semibold text-text truncate max-w-[120px]">{g.name}</span>
                         {isCurrent && (
-                          <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-primary text-primary-fg leading-tight">
+                          <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-full bg-primary/12 text-primary leading-tight">
                             使用中
                           </span>
                         )}
@@ -968,8 +984,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* 3. 路径配置表单 */}
         <form onSubmit={handleSave} className="space-y-4">
           <Card className="p-5 space-y-4">
-            <h3 className="text-sm font-bold text-text flex items-center space-x-2">
-              <Folder className="w-4 h-4 text-primary" />
+            <h3 className="text-sm font-semibold text-text flex items-center space-x-2">
+              <Folder className="w-4 h-4 text-primary align-neg-125" />
               <HoverHint content="路径变更将在点击保存后生效并重新检测环境" focusable>
                 <span>路径详细配置</span>
               </HoverHint>
@@ -1088,10 +1104,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <Card className="p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-2.5">
-              <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-                <Wrench className="w-4 h-4" />
+              <div className="p-2 rounded-control bg-primary/10 text-primary">
+                <Wrench className="w-4 h-4 align-neg-125" />
               </div>
-              <h3 className="text-sm font-bold text-text">
+              <h3 className="text-sm font-semibold text-text">
                 <HoverHint
                   content="环境缺失？一键将配套运行库及 3DMigoto 自动部署至游戏目录"
                   focusable
@@ -1119,89 +1135,89 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {envStatus && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
               {/* Game Exe */}
-              <div className="p-3.5 rounded-control bg-surface-2 border border-border flex items-center justify-between">
+              <div className="flex items-center justify-between rounded-control bg-black/[0.025] p-3.5 dark:bg-white/[0.03]">
                 <div>
                   <span className="text-[10px] font-mono text-text-muted uppercase">GAME EXECUTABLE</span>
-                  <div className="text-xs font-mono font-bold text-text mt-0.5 truncate max-w-[190px]">
+                  <div className="mt-0.5 max-w-[190px] truncate font-mono text-xs font-medium text-text">
                     {envStatus.gamePath ? envStatus.gamePath.split(/[/\\]/).pop() : '未配置'}
                   </div>
                 </div>
                 {envStatus.gameExeExists ? (
                   <Badge variant="primary">
-                    <CheckCircle2 className="w-3 h-3 text-primary" />
+                    <CheckCircle2 className="w-3 h-3 text-primary align-neg-125" />
                     <span>存在</span>
                   </Badge>
                 ) : (
                   <Badge variant="danger">
-                    <AlertTriangle className="w-3 h-3 text-danger" />
+                    <AlertTriangle className="w-3 h-3 text-danger align-neg-125" />
                     <span>缺失</span>
                   </Badge>
                 )}
               </div>
 
               {/* 3DMigoto DLL */}
-              <div className="p-3.5 rounded-control bg-surface-2 border border-border flex items-center justify-between">
+              <div className="flex items-center justify-between rounded-control bg-black/[0.025] p-3.5 dark:bg-white/[0.03]">
                 <div>
                   <span className="text-[10px] font-mono text-text-muted uppercase">INJECTION DLL</span>
-                  <div className="text-xs font-mono font-bold text-text mt-0.5">
+                  <div className="mt-0.5 font-mono text-xs font-medium text-text">
                     d3d11.dll / dxgi.dll
                   </div>
                 </div>
                 {envStatus.d3d11Exists || envStatus.dxgiExists ? (
                   <Badge variant="primary">
-                    <CheckCircle2 className="w-3 h-3 text-primary" />
+                    <CheckCircle2 className="w-3 h-3 text-primary align-neg-125" />
                     <span>已挂载</span>
                   </Badge>
                 ) : envStatus.xxmiRuntimeExists ? (
                   <Badge variant="primary">
-                    <Layers className="w-3 h-3 text-primary" />
+                    <Layers className="w-3 h-3 text-primary align-neg-125" />
                     <span>XXMI独立</span>
                   </Badge>
                 ) : (
                   <Badge variant="default">
-                    <AlertTriangle className="w-3 h-3" />
+                    <AlertTriangle className="w-3 h-3 align-neg-125" />
                     <span>未挂载</span>
                   </Badge>
                 )}
               </div>
 
               {/* XXMI Runtime */}
-              <div className="p-3.5 rounded-control bg-surface-2 border border-border flex items-center justify-between">
+              <div className="flex items-center justify-between rounded-control bg-black/[0.025] p-3.5 dark:bg-white/[0.03]">
                 <div>
                   <span className="text-[10px] font-mono text-text-muted uppercase">XXMI RUNTIME</span>
-                  <div className="text-xs font-mono font-bold text-text mt-0.5 truncate max-w-[190px]">
+                  <div className="mt-0.5 max-w-[190px] truncate font-mono text-xs font-medium text-text">
                     {envStatus.xxmiRuntimePath ? envStatus.xxmiRuntimePath.split(/[/\\]/).pop() : '未检测到'}
                   </div>
                 </div>
                 {envStatus.xxmiRuntimeExists ? (
                   <Badge variant="primary">
-                    <CheckCircle2 className="w-3 h-3 text-primary" />
+                    <CheckCircle2 className="w-3 h-3 text-primary align-neg-125" />
                     <span>就绪</span>
                   </Badge>
                 ) : (
                   <Badge variant="default">
-                    <AlertTriangle className="w-3 h-3" />
+                    <AlertTriangle className="w-3 h-3 align-neg-125" />
                     <span>缺失</span>
                   </Badge>
                 )}
               </div>
 
               {/* Mods Folder Link */}
-              <div className="p-3.5 rounded-control bg-surface-2 border border-border flex items-center justify-between">
+              <div className="flex items-center justify-between rounded-control bg-black/[0.025] p-3.5 dark:bg-white/[0.03]">
                 <div>
                   <span className="text-[10px] font-mono text-text-muted uppercase">MODS FOLDER</span>
-                  <div className="text-xs font-mono font-bold text-text mt-0.5">
+                  <div className="mt-0.5 font-mono text-xs font-medium text-text">
                     {envStatus.modFolderExists ? '目录可达' : '路径不可达'}
                   </div>
                 </div>
                 {envStatus.modFolderExists ? (
                   <Badge variant="primary">
-                    <CheckCircle2 className="w-3 h-3 text-primary" />
+                    <CheckCircle2 className="w-3 h-3 text-primary align-neg-125" />
                     <span>正常</span>
                   </Badge>
                 ) : (
                   <Badge variant="danger">
-                    <AlertTriangle className="w-3 h-3 text-danger" />
+                    <AlertTriangle className="w-3 h-3 text-danger align-neg-125" />
                     <span>无效</span>
                   </Badge>
                 )}
@@ -1210,7 +1226,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           )}
 
           {/* Auto Deploy Action */}
-          <div className="pt-2 border-t border-border flex items-center justify-end">
+          <div className="flex items-center justify-end pt-2">
             <Button
               variant="secondary"
               size="sm"
@@ -1223,7 +1239,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
 
           {deployResult && (
-            <div className="p-3 rounded-control bg-surface-2 border border-border text-xs font-mono text-primary">
+            <div className="rounded-control bg-black/[0.025] p-3 font-mono text-xs text-primary dark:bg-white/[0.03]">
               {deployResult}
             </div>
           )}
@@ -1232,10 +1248,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* 2. Persist Bridge 状态记忆引擎 */}
         <Card className="p-5 space-y-4">
           <div className="flex items-center space-x-2.5">
-            <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-              <Cpu className="w-4 h-4" />
+            <div className="p-2 rounded-control bg-primary/10 text-primary">
+              <Cpu className="w-4 h-4 align-neg-125" />
             </div>
-            <h3 className="text-sm font-bold text-text">
+            <h3 className="text-sm font-semibold text-text">
               <HoverHint content="如遇参数混乱，可重置清空所有 Mod 的历史状态缓存" focusable>
                 Persist Bridge 状态记忆引擎
               </HoverHint>
@@ -1243,9 +1259,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
 
           <div className="space-y-4 pt-1">
-            <div className="flex items-center justify-between p-3.5 rounded-control bg-surface-2 border border-border">
+            <div className="flex items-center justify-between rounded-control bg-black/[0.025] p-3.5 dark:bg-white/[0.03]">
               <div>
-                <div className="text-xs font-bold text-text">
+                <div className="text-xs font-medium text-text">
                   <HoverHint content="开启后将自动为包含可变变量的 Mod 挂载持久化桥接，记忆您的自定义外观">
                     启用 Persist 状态持久化记忆
                   </HoverHint>
@@ -1257,9 +1273,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
             </div>
 
-            <div className="flex items-center justify-between p-3.5 rounded-control bg-surface-2 border border-border">
+            <div className="flex items-center justify-between rounded-control bg-black/[0.025] p-3.5 dark:bg-white/[0.03]">
               <div>
-                <div className="text-xs font-bold text-text">
+                <div className="text-xs font-medium text-text">
                   <HoverHint content="设定同时保留记忆的已停用 Mod 数量上限 (默认 12 款)">
                     最大缓存 Mod 状态记忆数量
                   </HoverHint>
@@ -1293,7 +1309,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             {clearResult && (
-              <div className="p-3 rounded-control bg-surface-2 border border-border text-xs font-mono text-primary">
+              <div className="rounded-control bg-black/[0.025] p-3 font-mono text-xs text-primary dark:bg-white/[0.03]">
                 {clearResult}
               </div>
             )}
@@ -1303,10 +1319,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* Mod 修复工具与 Hash 规则 */}
         <Card className="p-5 space-y-4">
           <div className="flex items-center space-x-2.5">
-            <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-              <Wrench className="w-4 h-4" />
+            <div className="p-2 rounded-control bg-primary/10 text-primary">
+              <Wrench className="w-4 h-4 align-neg-125" />
             </div>
-            <h3 className="text-sm font-bold text-text">
+            <h3 className="text-sm font-semibold text-text">
               Mod 修复工具与 Hash 规则引擎
             </h3>
           </div>
@@ -1314,10 +1330,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="space-y-4 pt-1">
             {/* 鸣潮内置 Hash 规则引擎状态 */}
             {(activeGame?.id === 'wuthering-waves' || activeGame?.id === 'wuwa' || fixStatus?.engine === 'builtin-wuwa') && (
-              <div className="p-4 rounded-control bg-surface-2 border border-border space-y-3">
+              <div className="space-y-3 rounded-control bg-black/[0.025] p-4 dark:bg-white/[0.03]">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-2">
-                    <span className="text-xs font-bold text-text">鸣潮内置 Hash 规则引擎</span>
+                    <span className="text-xs font-semibold text-text">鸣潮内置 Hash 规则引擎</span>
                     <Badge variant="primary">内置引擎</Badge>
                   </div>
                   <Button
@@ -1332,30 +1348,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs">
-                  <div className="p-2.5 rounded bg-surface border border-border/60">
+                  <div className="rounded bg-black/[0.02] p-2.5 dark:bg-white/[0.025]">
                     <div className="text-[10px] text-text-muted">规则版本 (Revision)</div>
-                    <div className="font-mono font-bold text-text mt-0.5">
+                    <div className="mt-0.5 font-mono font-medium tabular-nums-strict text-text">
                       {fixStatus?.ruleVersion ? `v${fixStatus.ruleVersion}` : 'v3.5'}
-                      <span className="text-primary text-[11px] ml-1">
+                      <span className="ml-1 text-[11px] tabular-nums-strict text-primary">
                         (Rev {fixStatus?.ruleRevision ?? 1})
                       </span>
                     </div>
                   </div>
-                  <div className="p-2.5 rounded bg-surface border border-border/60">
+                  <div className="rounded bg-black/[0.02] p-2.5 dark:bg-white/[0.025]">
                     <div className="text-[10px] text-text-muted">匹配游戏版本</div>
-                    <div className="font-mono font-bold text-text mt-0.5">
+                    <div className="mt-0.5 font-mono font-medium tabular-nums-strict text-text">
                       {fixStatus?.gameVersion || '全版本兼容'}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded bg-surface border border-border/60">
+                  <div className="rounded bg-black/[0.02] p-2.5 dark:bg-white/[0.025]">
                     <div className="text-[10px] text-text-muted">规则与映射统计</div>
-                    <div className="font-mono font-bold text-text mt-0.5">
+                    <div className="mt-0.5 font-mono font-medium tabular-nums-strict text-text">
                       {fixStatus?.ruleCount ?? 0} 条 / {fixStatus?.totalReplacements ?? 0} 映射
                     </div>
                   </div>
-                  <div className="p-2.5 rounded bg-surface border border-border/60">
+                  <div className="rounded bg-black/[0.02] p-2.5 dark:bg-white/[0.025]">
                     <div className="text-[10px] text-text-muted">数据源</div>
-                    <div className="font-mono font-bold text-text mt-0.5">
+                    <div className="mt-0.5 font-mono font-medium text-text">
                       {fixStatus?.ruleSource === 'cache'
                         ? '在线更新缓存'
                         : fixStatus?.ruleSource === 'cache-backup'
@@ -1368,10 +1384,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             )}
 
             {/* 外部独立修复程序配置与安装 */}
-            <div className="p-4 rounded-control bg-surface-2 border border-border space-y-3">
+            <div className="space-y-3 rounded-control bg-black/[0.025] p-4 dark:bg-white/[0.03]">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-xs font-bold text-text flex items-center space-x-2">
+                  <div className="flex items-center space-x-2 text-xs font-semibold text-text">
                     <HoverHint content="支持直接选取 .exe 文件、或选择包含修复工具的 zip / rar / 7z 压缩包及目录，程序将自动解包、校验并管理安装。">
                       <span>外部独立修复程序 ({activeGame?.name || '当前游戏'})</span>
                     </HoverHint>
@@ -1391,14 +1407,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   size="sm"
                   loading={selectingFixer}
                   onClick={handleSelectCustomFixer}
-                  icon={<Folder className="w-3.5 h-3.5 text-primary" />}
+                  icon={<Folder className="w-3.5 h-3.5 text-primary align-neg-125" />}
                 >
                   选择自定义程序
                 </Button>
               </div>
 
               {(fixStatus?.externalExeSha256 || fixStatus?.exeSha256) && (
-                <div className="p-2.5 rounded bg-surface border border-border/60 text-[11px] font-mono text-text-muted flex items-center justify-between">
+                <div className="flex items-center justify-between rounded bg-black/[0.02] p-2.5 font-mono text-[11px] text-text-muted dark:bg-white/[0.025]">
                   <span>SHA256 校验指纹:</span>
                   <span className="text-text select-all">
                     {fixStatus?.externalExeSha256 || fixStatus?.exeSha256}
@@ -1417,15 +1433,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="space-y-6">
             <Card className="p-5 space-y-3">
               <div className="flex items-center space-x-2.5">
-                <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-                  <Info className="w-4 h-4" />
+                <div className="p-2 rounded-control bg-primary/10 text-primary">
+                  <Info className="w-4 h-4 align-neg-125" />
                 </div>
-                <h3 className="text-sm font-bold text-text">应用信息</h3>
+                <h3 className="text-sm font-semibold text-text">应用信息</h3>
               </div>
 
-              <div className="flex items-center justify-between p-2.5 rounded bg-surface-2 border border-border/60 text-xs">
+              <div className="flex items-center justify-between rounded bg-black/[0.025] p-2.5 text-xs dark:bg-white/[0.03]">
                 <span className="text-text-muted">应用版本</span>
-                <span className="font-mono font-bold text-text select-all">
+                <span className="font-mono font-medium tabular-nums-strict text-text select-all">
                   {appVersion ? `v${appVersion}` : '读取中...'}
                 </span>
               </div>
@@ -1434,18 +1450,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <Card className="p-5 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center space-x-2.5">
-                  <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20">
-                    <Sparkles className="w-4 h-4" />
+                  <div className="p-2 rounded-control bg-primary/10 text-primary">
+                    <Sparkles className="w-4 h-4 align-neg-125" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-text">
+                    <h3 className="text-sm font-semibold text-text">
                       <HoverHint content="最近完成的功能、体验与问题修复" focusable>
                         更新内容
                       </HoverHint>
                     </h3>
                   </div>
                 </div>
-                <Badge variant="primary" size="sm">2026-12-02</Badge>
+                <Badge variant="primary" size="sm" className="tabular-nums-strict">2026-12-02</Badge>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
@@ -1455,13 +1471,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   return (
                     <section
                       key={note.kind}
-                      className="rounded-xl border border-border/70 bg-surface-2/50 p-3.5 space-y-3"
+                      className="space-y-3 rounded-xl bg-black/[0.025] p-3.5 dark:bg-white/[0.03]"
                     >
                       <div className="flex items-center space-x-2">
-                        <span className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${meta.iconClass}`}>
-                          <Icon className="w-3.5 h-3.5" />
+                        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${meta.iconClass}`}>
+                          <Icon className="w-3.5 h-3.5 align-neg-125" />
                         </span>
-                        <h4 className="text-xs font-bold text-text">{meta.label}</h4>
+                        <h4 className="text-xs font-semibold text-text">{meta.label}</h4>
                       </div>
 
                       <ul className="space-y-2">
@@ -1490,7 +1506,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         confirmText="确认清空"
         cancelText="取消"
       >
-        <p className="text-sm text-slate-300 leading-relaxed">
+        <p className="text-sm text-text-muted leading-relaxed text-pretty-native">
           确定要清空 Persist Bridge 缓存的状态文件吗？<br />
           清空后已停用 Mod 的历史设定记忆将被重置，再次启用时将恢复初始默认设置。
         </p>

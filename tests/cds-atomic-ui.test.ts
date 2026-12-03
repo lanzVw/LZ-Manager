@@ -1,8 +1,12 @@
 import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Button } from '../src/renderer/components/ui/Button'
 import { SegmentedControl } from '../src/renderer/components/ui/SegmentedControl'
+import { Switch } from '../src/renderer/components/ui/Switch'
+import { Input } from '../src/renderer/components/ui/Input'
 import {
   ThinkingQuietDots,
   StatusBeacon,
@@ -188,6 +192,126 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(html).toContain('align-neg-125 inline-flex')
       expect(html).toContain('calc(2px + 0 * (100% - 4px) / 2)')
       expect(html).not.toContain('leading-normal"></span>')
+    })
+
+    it('lg 尺寸的滑块内缩与 3px 轨道内边距保持一致', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(SegmentedControl, {
+          items: [
+            { id: 'appearance', label: '外观' },
+            { id: 'games', label: '游戏' },
+            { id: 'about', label: '关于' }
+          ],
+          value: 'games',
+          onChange: () => {},
+          size: 'lg'
+        })
+      )
+
+      expect(html).toContain('h-10 p-[3px] text-sm font-medium')
+      expect(html).toContain('top:3px;bottom:3px')
+      expect(html).toContain('calc(3px + 1 * (100% - 6px) / 3)')
+      expect(html).toContain('width:calc((100% - 6px) / 3)')
+      expect(html).not.toContain('calc(2px +')
+    })
+  })
+
+  describe('Switch 开关组件', () => {
+    it('未开启态使用清晰的中性滑轨、细边与明确的焦点环', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(Switch, {
+          checked: false,
+          onChange: () => {},
+          label: '启用功能'
+        })
+      )
+
+      expect(html).toContain('bg-black/[0.10]')
+      expect(html).toContain('border-black/[0.12]')
+      expect(html).toContain('dark:bg-white/[0.12]')
+      expect(html).toContain('dark:border-white/[0.14]')
+      expect(html).toContain('peer-focus-visible:ring-2')
+      expect(html).toContain('ease-[cubic-bezier(0.16,1,0.3,1)]')
+      expect(html).not.toContain('mt-[1px]')
+    })
+
+    it('开启态使用主色滑轨并让滑块在轨道内完整居中', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(Switch, {
+          checked: true,
+          onChange: () => {}
+        })
+      )
+
+      expect(html).toContain('flex h-5 w-9 items-center rounded-full border p-0.5')
+      expect(html).toContain('bg-primary border-primary')
+      expect(html).toContain('translate-x-3.5')
+    })
+  })
+
+  describe('Input 输入框组件', () => {
+    it('默认尺寸与 Select md 一致使用 h-8、rounded-md 与柔和焦点态', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(Input, {
+          value: '',
+          onChange: () => {},
+          placeholder: '输入路径'
+        })
+      )
+
+      expect(html).toContain('h-8')
+      expect(html).toContain('rounded-md')
+      expect(html).toContain('border-border/80')
+      expect(html).toContain('focus:ring-2')
+      expect(html).not.toContain('rounded-control')
+      expect(html).not.toContain('py-2')
+    })
+
+    it('ghost 变体继续保持无框透明底', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(Input, {
+          value: '',
+          onChange: () => {},
+          variant: 'ghost'
+        })
+      )
+
+      expect(html).toContain('bg-transparent')
+      expect(html).toContain('border-0')
+      expect(html).not.toContain('h-8')
+    })
+  })
+
+  describe('SettingsPage 系统设置页', () => {
+    const settingsSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/pages/SettingsPage.tsx'),
+      'utf8'
+    )
+
+    it('顶栏图标完成光学对齐，主 Tab 使用 lg 层级', () => {
+      expect(settingsSource).toContain(
+        '<Settings className="w-5 h-5 text-primary align-neg-125" />'
+      )
+      expect(settingsSource).toContain('text-lg font-semibold')
+      expect(settingsSource).toContain('size="lg"')
+    })
+
+    it('移除设置页双环、无效间距与浅色低对比文本', () => {
+      expect(settingsSource).not.toMatch(/ring-[12] ring-primary/)
+      expect(settingsSource).not.toContain('py-0.2')
+      expect(settingsSource).not.toContain('text-slate-300')
+      expect(settingsSource).not.toContain('border border-primary/20')
+      expect(settingsSource).not.toContain('bg-surface-2 border border-border')
+      expect(settingsSource).not.toContain('bg-surface border border-border/60')
+    })
+
+    it('使用单层发丝线、下沉表面、数字与图标光学对齐', () => {
+      expect(settingsSource).toContain('border-black/[0.06] bg-surface')
+      expect(settingsSource).toContain('bg-black/[0.025]')
+      expect(settingsSource).toContain('bg-black/[0.035]')
+      expect(settingsSource).toContain('tabular-nums-strict')
+      expect(settingsSource).toContain('align-neg-125')
+      expect(settingsSource).toContain('text-text-muted leading-relaxed')
     })
   })
 
