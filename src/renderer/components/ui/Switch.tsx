@@ -30,19 +30,19 @@ export const Switch: React.FC<SwitchProps> = ({
           checked={checked}
           onChange={(e) => !disabled && onChange(e.target.checked)}
           disabled={disabled}
-          className="sr-only"
+          className="peer sr-only"
         />
         <div
-          className={`w-9 h-5 rounded-full transition-colors duration-fast border ${
+          className={`flex h-5 w-9 items-center rounded-full border p-0.5 transition-colors duration-fast ease-[cubic-bezier(0.16,1,0.3,1)] peer-focus-visible:ring-2 peer-focus-visible:ring-primary/35 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface ${
             checked
               ? 'bg-primary border-primary'
-              : 'bg-surface-2 border-border'
+              : 'bg-black/[0.10] border-black/[0.12] dark:bg-white/[0.12] dark:border-white/[0.14]'
           }`}
         >
           <div
-            className={`w-4 h-4 rounded-full bg-white transition-transform duration-200 ease-[cubic-bezier(0.2,0.85,0.32,1.2)] shadow-cds-sm ${
-              checked ? 'translate-x-4' : 'translate-x-0.5'
-            } mt-[1px]`}
+            className={`h-4 w-4 rounded-full bg-white shadow-cds-sm transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+              checked ? 'translate-x-3.5' : 'translate-x-0'
+            }`}
           />
         </div>
       </div>
