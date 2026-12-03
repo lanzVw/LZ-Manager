@@ -420,6 +420,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
           onClose()
         }}
         maxWidth="max-w-4xl"
+        className="max-h-[calc(100vh-2rem)] overflow-y-auto"
         title={
           <span className="flex items-center space-x-2">
             <HardDrive className="w-4 h-4 text-primary" />
