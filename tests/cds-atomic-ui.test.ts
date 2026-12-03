@@ -13,6 +13,7 @@ import { Badge } from '../src/renderer/components/ui/Badge'
 import { Card } from '../src/renderer/components/ui/Card'
 import { Select } from '../src/renderer/components/ui/Select'
 import { DropdownMenu } from '../src/renderer/components/ui/DropdownMenu'
+import { PersistValueControl } from '../src/renderer/components/PersistValueControl'
 
 describe('CDS 原子组件与基础控件测试', () => {
   describe('Button 组件', () => {
@@ -187,6 +188,60 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(html).toContain('align-neg-125 inline-flex')
       expect(html).toContain('calc(2px + 0 * (100% - 4px) / 2)')
       expect(html).not.toContain('leading-normal"></span>')
+    })
+  })
+
+  describe('PersistValueControl 紧凑控件', () => {
+    const baseVariable = {
+      name: 'hairStyle',
+      canonicalName: 'hairStyle',
+      namespace: 'test\\namespace',
+      supported: true,
+      defaultValue: '0',
+      currentValue: '1',
+      iniFile: 'mod.ini'
+    }
+
+    it('紧凑枚举使用 CDS 分段轨道与浮起滑块', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(PersistValueControl, {
+          variable: {
+            ...baseVariable,
+            inputKind: 'enum',
+            allowedValues: ['0', '1', '2']
+          },
+          compact: true,
+          onChange: () => {}
+        })
+      )
+
+      expect(html).toContain('bg-segmented-track')
+      expect(html).toContain('bg-segmented-thumb')
+      expect(html).toContain('h-6')
+      expect(html).toContain('text-[11px]')
+      expect(html).toContain('font-medium')
+      expect(html).toContain('tabular-nums-strict')
+      expect(html).not.toContain('bg-primary')
+      expect(html).not.toContain('font-bold')
+    })
+
+    it('紧凑开关保留焦点环且不做粗暴缩放', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(PersistValueControl, {
+          variable: {
+            ...baseVariable,
+            inputKind: 'binary',
+            allowedValues: ['0', '1']
+          },
+          compact: true,
+          onChange: () => {}
+        })
+      )
+
+      expect(html).toContain('role="switch"')
+      expect(html).toContain('aria-checked="true"')
+      expect(html).toContain('focus-visible:ring-primary/25')
+      expect(html).not.toContain('scale-90')
     })
   })
 

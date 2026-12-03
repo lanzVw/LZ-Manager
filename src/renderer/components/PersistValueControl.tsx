@@ -63,7 +63,7 @@ export const PersistValueControl: React.FC<PersistValueControlProps> = ({
           title={isOn ? '关闭' : '开启'}
           onClick={() => onChange(isOn ? '0' : '1')}
           disabled={disabled}
-          className={`qaq-switch scale-90 origin-right disabled:opacity-50 disabled:cursor-wait ${isOn ? 'active' : ''}`}
+          className={`qaq-switch shrink-0 disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${isOn ? 'active' : ''}`}
         />
       )
     }
@@ -73,10 +73,10 @@ export const PersistValueControl: React.FC<PersistValueControlProps> = ({
         type="button"
         onClick={() => onChange(isOn ? '0' : '1')}
         disabled={disabled}
-        className={`flex items-center space-x-1.5 rounded-full font-semibold border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait px-3 py-1.5 text-xs ${
+        className={`flex items-center space-x-1.5 rounded-full font-medium border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 px-3 py-1.5 text-xs ${
           isOn
-            ? 'bg-primary text-primary-fg border-primary shadow-xs'
-            : 'bg-surface text-text border-border hover:bg-surface-2'
+            ? 'bg-primary/[0.10] dark:bg-primary/[0.16] border-primary/30 text-primary'
+            : 'bg-surface text-text border-black/[0.08] dark:border-white/[0.10] hover:bg-surface-2'
         }`}
       >
         {isOn ? (
@@ -112,14 +112,14 @@ export const PersistValueControl: React.FC<PersistValueControlProps> = ({
         <div
           role="radiogroup"
           aria-label={variable.alias || variable.name}
-          className="relative inline-grid h-[22px] p-[2px] rounded-full bg-surface-2/90 border border-border/80 shadow-[inset_0_1px_2px_rgba(15,23,42,0.06)] select-none"
+          className="relative inline-grid h-6 p-[2px] rounded-full bg-segmented-track select-none"
           style={{
             gridTemplateColumns: `repeat(${allowed.length}, minmax(30px, 1fr))`
           }}
         >
           {activeIndex >= 0 && (
             <div
-              className="absolute top-[2px] bottom-[2px] rounded-full bg-primary border border-primary/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_1px_3px_rgba(15,23,42,0.18)] transition-all duration-150 ease-[cubic-bezier(.32,.72,0,1)] pointer-events-none"
+              className="absolute top-[2px] bottom-[2px] rounded-full bg-segmented-thumb shadow-cds-sm dark:shadow-[0_1px_2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-[180ms] ease-[cubic-bezier(.32,.72,0,1)] pointer-events-none"
               style={{
                 left: `calc(2px + ${activeIndex} * (100% - 4px) / ${allowed.length})`,
                 width: `calc((100% - 4px) / ${allowed.length})`
@@ -139,10 +139,10 @@ export const PersistValueControl: React.FC<PersistValueControlProps> = ({
                 onClick={() => onChange(value)}
                 disabled={disabled}
                 title={`${label} (${value})`}
-                className={`relative z-10 h-full min-w-0 px-1.5 rounded-full text-[10px] leading-none tabular-nums-strict whitespace-nowrap transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 disabled:opacity-50 disabled:cursor-wait ${
+                className={`relative z-10 h-full min-w-0 px-1.5 rounded-full text-[11px] font-medium leading-none tabular-nums-strict whitespace-nowrap transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 disabled:opacity-50 disabled:cursor-wait ${
                   current
-                    ? 'text-primary-fg font-bold'
-                    : 'text-text-muted font-semibold hover:text-text'
+                    ? 'text-text'
+                    : 'text-text-muted hover:text-text'
                 }`}
               >
                 {label}
@@ -164,12 +164,12 @@ export const PersistValueControl: React.FC<PersistValueControlProps> = ({
               type="button"
               onClick={() => onChange(value)}
               disabled={disabled}
-              className={`rounded-full font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+              className={`rounded-full font-medium border transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-xs'
               } ${
                 current
-                  ? 'bg-primary text-primary-fg border-primary shadow-xs'
-                  : 'bg-surface text-text border-border hover:text-primary hover:border-primary/40'
+                  ? 'bg-primary/[0.10] dark:bg-primary/[0.16] border-primary/30 text-primary'
+                  : 'bg-surface text-text-muted border-black/[0.08] dark:border-white/[0.10] hover:bg-surface-2 hover:text-text'
               }`}
             >
               {compact ? label : `${label} (${value})`}
@@ -208,12 +208,12 @@ export const PersistValueControl: React.FC<PersistValueControlProps> = ({
         type="button"
         onClick={apply}
         disabled={!canApply}
-        className={`rounded-full font-semibold border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+        className={`rounded-full font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
           compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-xs'
         } ${
           canApply
-            ? 'bg-primary text-primary-fg border-primary'
-            : 'bg-surface text-text-muted border-border'
+            ? 'bg-primary/[0.10] dark:bg-primary/[0.16] border-primary/30 text-primary'
+            : 'bg-surface text-text-muted border-black/[0.08] dark:border-white/[0.10]'
         }`}
       >
         应用

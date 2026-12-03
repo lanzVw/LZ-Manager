@@ -2008,7 +2008,7 @@ export const OverlayApp: React.FC = () => {
                           e.stopPropagation()
                           handleToggleMod(mod)
                         }}
-                        className={`qaq-switch scale-90 origin-right ${mod.enabled ? 'active' : ''}`}
+                        className={`qaq-switch ${mod.enabled ? 'active' : ''}`}
                         title={mod.enabled ? '点击停用' : '点击启用'}
                       />
                     </div>
@@ -2064,7 +2064,7 @@ export const OverlayApp: React.FC = () => {
                           {mod.enabled ? '已启用' : '已停用'}
                         </span>
                         {mod.hasIni && (
-                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-surface border border-border/70 text-primary font-mono font-semibold">
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/[0.045] dark:bg-white/[0.07] text-primary font-mono font-semibold">
                             INI
                           </span>
                         )}
@@ -2240,7 +2240,7 @@ export const OverlayApp: React.FC = () => {
                         <div
                           key={`${h.name}-${h.keys.join('+')}-${idx}`}
                           onClick={() => handleTriggerHotkey(h)}
-                          className="p-2.5 rounded-xl bg-surface-2/50 hover:bg-surface hover:border-primary/40 border border-border/70 text-xs transition-all cursor-pointer active:scale-[0.99] select-none group shadow-2xs"
+                          className="p-2.5 rounded-xl bg-surface hover:bg-surface-2 border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-[0.99] select-none group"
                           title={
                             isGamepad
                               ? `${h.name} (手柄按键，请使用手柄触发)`
@@ -2256,12 +2256,12 @@ export const OverlayApp: React.FC = () => {
                                   {h.chineseName || h.name}
                                 </span>
                                 {h.chineseName && h.chineseName !== h.name && (
-                                  <span className="text-[9px] font-mono text-text-muted bg-surface/80 px-1 py-0.2 rounded border border-border/40 shrink-0">
+                                  <span className="text-[9px] font-mono text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded shrink-0">
                                     {h.name}
                                   </span>
                                 )}
                                 {typeLabel && (
-                                  <span className="text-[9px] font-semibold text-text-muted bg-surface/80 px-1 py-0.2 rounded-full border border-border/40 shrink-0">
+                                  <span className="text-[9px] font-semibold text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded-full shrink-0">
                                     {typeLabel}
                                   </span>
                                 )}
@@ -2282,8 +2282,8 @@ export const OverlayApp: React.FC = () => {
                                     </span>
                                   )}
                                   <kbd
-                                    className={`detail-kbd group-hover:border-primary/40 transition-colors ${
-                                      isModifierKey(k) ? 'opacity-60' : ''
+                                    className={`detail-kbd ${
+                                      isModifierKey(k) ? 'opacity-75' : ''
                                     }`}
                                   >
                                     {k}
@@ -2303,7 +2303,7 @@ export const OverlayApp: React.FC = () => {
               {/* 🎛️ Persist Bridge 服装/部件调控 (如果有) */}
               {activeModDetails?.persistInfo?.hasPersist && (
                 <div className="space-y-2 pt-2 border-t border-border/60">
-                  <div className="flex items-center space-x-1.5 text-xs font-bold text-text">
+                  <div className="flex items-center space-x-1.5 text-xs font-semibold text-text">
                     <SlidersHorizontal className="w-3.5 h-3.5 text-primary align-neg-125" />
                     <span>服装与部件参数调节</span>
                     {preparingPersistHotkeys && (
@@ -2316,20 +2316,20 @@ export const OverlayApp: React.FC = () => {
                       return (
                         <div
                           key={`${v.namespace || ''}\\${v.name}`}
-                          className="p-2.5 rounded-xl bg-surface-2/50 border border-border/70 flex items-center justify-between text-xs shadow-2xs"
+                          className="p-2.5 rounded-xl bg-surface border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm flex items-center justify-between text-xs"
                         >
                           <div>
                             <div className="flex items-center space-x-1.5">
-                              <span className="font-bold text-xs text-text">
+                              <span className="font-semibold text-xs text-text">
                                 {v.alias || v.name}
                               </span>
                               {v.alias && v.alias !== v.name && (
-                                <span className="font-mono text-[9px] text-text-muted bg-surface/70 px-1 rounded border border-border/40">
+                                <span className="font-mono text-[9px] text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded">
                                   ${v.name}
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-text-muted mt-0.5 block">当前值: {v.currentValue}</span>
+                            <span className="text-[10px] text-text-muted mt-0.5 block tabular-nums-strict">当前值: {v.currentValue}</span>
                           </div>
 
                           <PersistValueControl
@@ -2549,7 +2549,7 @@ export const OverlayApp: React.FC = () => {
                     <HoverHint content="系统全局监听">呼出/隐藏快捷键</HoverHint>
                   </div>
                 </div>
-                <kbd className="detail-kbd text-xs px-2.5 py-1">Ctrl + F</kbd>
+                <kbd className="detail-kbd">Ctrl + F</kbd>
               </div>
 
               {/* Persist Bridge 缓存清空 */}

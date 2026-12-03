@@ -207,20 +207,20 @@ export const HotkeyPanel: React.FC<HotkeyPanelProps> = ({
           filteredMods.map((modGroup) => (
             <div
               key={modGroup.modFullPath}
-              className="rounded-xl border border-border/70 bg-surface-2/40 p-2.5 space-y-2 shadow-2xs"
+              className="rounded-xl border border-black/[0.06] dark:border-white/[0.08] bg-surface p-2.5 space-y-2 shadow-cds-sm"
             >
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   {showingAll && (
-                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 shrink-0">
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/[0.10] text-primary shrink-0">
                       {modGroup.characterName}
                     </span>
                   )}
-                  <span className="text-xs font-bold text-text truncate" title={modGroup.modName}>
+                  <span className="text-xs font-semibold text-text truncate" title={modGroup.modName}>
                     {modGroup.modName}
                   </span>
                 </div>
-                <span className="text-[10px] font-mono text-text-muted shrink-0">
+                <span className="text-[10px] font-mono text-text-muted shrink-0 tabular-nums-strict">
                   {modGroup.hotkeys.length} 项
                 </span>
               </div>
@@ -236,7 +236,7 @@ export const HotkeyPanel: React.FC<HotkeyPanelProps> = ({
                     <div
                       key={`${h.name}-${h.keys.join('+')}-${idx}`}
                       onClick={() => onTriggerHotkey(h)}
-                      className="p-2 rounded-xl bg-surface hover:bg-surface-2 hover:border-primary/40 border border-border/70 text-xs transition-all cursor-pointer active:scale-[0.99] select-none group shadow-2xs"
+                      className="p-2 rounded-xl bg-surface hover:bg-surface-2 border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-[0.99] select-none group"
                       title={
                         isGamepad
                           ? `${h.name} (手柄按键，请使用手柄触发)`
@@ -252,12 +252,12 @@ export const HotkeyPanel: React.FC<HotkeyPanelProps> = ({
                               {h.chineseName || h.name}
                             </span>
                             {h.chineseName && h.chineseName !== h.name && (
-                              <span className="text-[9px] font-mono text-text-muted bg-surface-2/80 px-1 py-0.2 rounded border border-border/40 shrink-0">
+                              <span className="text-[9px] font-mono text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded shrink-0">
                                 {h.name}
                               </span>
                             )}
                             {typeLabel && (
-                              <span className="text-[9px] font-semibold text-text-muted bg-surface-2/80 px-1 py-0.2 rounded-full border border-border/40 shrink-0">
+                              <span className="text-[9px] font-semibold text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded-full shrink-0">
                                 {typeLabel}
                               </span>
                             )}
@@ -278,8 +278,8 @@ export const HotkeyPanel: React.FC<HotkeyPanelProps> = ({
                                 </span>
                               )}
                               <kbd
-                                className={`detail-kbd group-hover:border-primary/40 transition-colors ${
-                                  isModifierKey(k) ? 'opacity-60' : ''
+                                className={`detail-kbd ${
+                                  isModifierKey(k) ? 'opacity-75' : ''
                                 }`}
                               >
                                 {k}
