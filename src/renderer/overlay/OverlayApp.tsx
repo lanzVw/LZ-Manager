@@ -35,6 +35,7 @@ import {
 import { useTheme } from '../contexts/ThemeContext'
 import { Logo } from '../components/Logo'
 import { HoverHint } from '../components/ui/HoverHint'
+import { Input } from '../components/ui/Input'
 import { SegmentedControl } from '../components/ui/SegmentedControl'
 import { ScrollContainer } from '../components/ui/ScrollContainer'
 import { parseIniHotkeys, ParsedHotkey } from './iniParser'
@@ -1067,8 +1068,8 @@ export const OverlayApp: React.FC = () => {
       if (container && el) {
         const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2
         container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' })
-        el.classList.add('ring-4', 'ring-primary')
-        setTimeout(() => el.classList.remove('ring-4', 'ring-primary'), 1000)
+        el.classList.add('ring-1', 'ring-primary/50')
+        setTimeout(() => el.classList.remove('ring-1', 'ring-primary/50'), 1000)
       }
       showToast('已定位至当前生效 Mod')
     } else {
@@ -1483,7 +1484,7 @@ export const OverlayApp: React.FC = () => {
     >
       {/* 悬浮窗面板卡片主体 (CDS Popover Shell) */}
       <div
-        className="w-full h-full min-h-0 flex flex-col rounded-2xl border border-border/80 dark:border-white/10 shadow-popover overflow-hidden relative box-border"
+        className="w-full h-full min-h-0 flex flex-col rounded-2xl border border-black/[0.06] dark:border-white/[0.08] shadow-popover overflow-hidden relative box-border"
         style={{
           backgroundColor: `color-mix(in srgb, var(--surface) ${Math.round(opacity * 100)}%, transparent)`,
           backdropFilter: `blur(${Math.max(8, Math.round(opacity * 28))}px)`,
@@ -1499,17 +1500,17 @@ export const OverlayApp: React.FC = () => {
 
         {/* 1. 顶栏：CDS 风格紧凑控制 (Logo + 游戏名 | 缩放 ⚙️ 📌 🌗 🔄 ✕) */}
         <div
-          className="h-12 px-3.5 border-b border-border/60 flex items-center justify-between shrink-0 backdrop-blur-md drag-region"
+          className="h-12 px-3.5 border-b border-black/[0.06] dark:border-white/[0.07] flex items-center justify-between shrink-0 backdrop-blur-md drag-region"
           style={{
             backgroundColor: `color-mix(in srgb, var(--surface) ${Math.round(opacity * 70)}%, transparent)`
           }}
         >
           <div className="flex items-center space-x-2.5 no-drag min-w-0">
-            <div className="rounded-lg shadow-2xs overflow-hidden shrink-0 border border-border/40">
+            <div className="rounded-lg overflow-hidden shrink-0">
               <Logo size={20} />
             </div>
             <div className="flex items-center min-w-0">
-              <span className="font-title font-bold text-xs tracking-tight text-text truncate max-w-[160px]" title={activeGame?.name || 'Mod 切换'}>
+              <span className="font-title font-semibold text-xs tracking-tight text-text truncate max-w-[160px]" title={activeGame?.name || 'Mod 切换'}>
                 {activeGame?.name || 'Mod 切换'}
               </span>
             </div>
@@ -1518,11 +1519,11 @@ export const OverlayApp: React.FC = () => {
           {/* 右侧操作按钮组 */}
           <div className="flex items-center space-x-1.5 no-drag">
             {/* 窗口大小缩放 */}
-            <div className="flex items-center bg-surface-2/80 rounded-full border border-border/80 px-1 py-0.5 text-[10px] shadow-2xs">
+            <div className="flex items-center bg-black/[0.04] dark:bg-white/[0.06] rounded-full px-1 py-0.5 text-[10px]">
               <button
                 type="button"
                 onClick={() => handleScaleChange(-0.1)}
-                className="w-5 h-5 flex items-center justify-center rounded-full text-text-muted hover:text-text hover:bg-surface font-mono font-bold cursor-pointer transition-colors"
+                className="w-5 h-5 flex items-center justify-center rounded-full text-text-muted hover:text-text hover:bg-black/[0.06] dark:hover:bg-white/[0.09] font-mono font-semibold cursor-pointer transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                 title="缩小窗口大小 (A-)"
               >
                 -
@@ -1530,7 +1531,7 @@ export const OverlayApp: React.FC = () => {
               <button
                 type="button"
                 onClick={handleResetScale}
-                className="px-1 text-primary hover:underline font-mono font-bold cursor-pointer transition-colors tabular-nums-strict"
+                className="px-1 text-primary hover:underline font-mono font-semibold cursor-pointer transition-colors duration-fast tabular-nums-strict focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 rounded-sm"
                 title="重置窗口大小 (100%)"
               >
                 {Math.round(windowScale * 100)}%
@@ -1538,7 +1539,7 @@ export const OverlayApp: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleScaleChange(0.1)}
-                className="w-5 h-5 flex items-center justify-center rounded-full text-text-muted hover:text-text hover:bg-surface font-mono font-bold cursor-pointer transition-colors"
+                className="w-5 h-5 flex items-center justify-center rounded-full text-text-muted hover:text-text hover:bg-black/[0.06] dark:hover:bg-white/[0.09] font-mono font-semibold cursor-pointer transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                 title="放大窗口大小 (A+)"
               >
                 +
@@ -1556,10 +1557,10 @@ export const OverlayApp: React.FC = () => {
                   setIsCharDrawerOpen(false)
                 }
               }}
-              className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center border transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 ${
+              className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 isHotkeyPanelOpen
-                  ? 'bg-primary text-primary-fg border-primary shadow-cds-sm'
-                  : 'bg-surface-2/80 text-text-muted hover:text-text hover:bg-surface border-border/80'
+                  ? 'bg-primary text-primary-fg shadow-cds-sm'
+                  : 'bg-black/[0.04] text-text-muted hover:text-text hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10]'
               }`}
               title="当前角色热键速查"
             >
@@ -1576,10 +1577,10 @@ export const OverlayApp: React.FC = () => {
                   setIsHotkeyPanelOpen(false)
                 }
               }}
-              className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center border transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 ${
+              className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 isSettingsOpen
-                  ? 'bg-primary text-primary-fg border-primary shadow-cds-sm'
-                  : 'bg-surface-2/80 text-text-muted hover:text-text hover:bg-surface border-border/80'
+                  ? 'bg-primary text-primary-fg shadow-cds-sm'
+                  : 'bg-black/[0.04] text-text-muted hover:text-text hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10]'
               }`}
               title="悬浮窗设置"
             >
@@ -1590,10 +1591,10 @@ export const OverlayApp: React.FC = () => {
             <button
               type="button"
               onClick={handleTogglePinned}
-              className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center border transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 ${
+              className={`w-7 h-7 aspect-square rounded-lg flex items-center justify-center transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 isPinned
-                  ? 'bg-primary/15 text-primary border-primary/40 shadow-2xs font-bold'
-                  : 'bg-surface-2/80 text-text-muted hover:text-text hover:bg-surface border-border/80'
+                  ? 'bg-primary/12 text-primary font-semibold'
+                  : 'bg-black/[0.04] text-text-muted hover:text-text hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10]'
               }`}
               title={isPinned ? '取消置顶' : '置顶窗口'}
             >
@@ -1604,7 +1605,7 @@ export const OverlayApp: React.FC = () => {
             <button
               type="button"
               onClick={toggleTheme}
-              className="w-7 h-7 aspect-square rounded-lg bg-surface-2/80 hover:bg-surface border border-border/80 text-text-muted hover:text-primary transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 flex items-center justify-center"
+              className="w-7 h-7 aspect-square rounded-lg bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-primary transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
               title={theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
             >
               {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400 align-neg-125" /> : <Moon className="w-3.5 h-3.5 text-primary align-neg-125" />}
@@ -1615,7 +1616,7 @@ export const OverlayApp: React.FC = () => {
               type="button"
               onClick={handleReloadF10}
               disabled={reloading}
-              className="w-7 h-7 aspect-square rounded-lg bg-surface-2/80 hover:bg-surface border border-border/80 text-text-muted hover:text-primary transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 flex items-center justify-center disabled:opacity-40"
+              className="w-7 h-7 aspect-square rounded-lg bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-primary transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 flex items-center justify-center disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
               title="向游戏发送热刷新信号 (F10)"
             >
               <RotateCw className={`w-3.5 h-3.5 align-neg-125 ${reloading ? 'animate-spin' : ''}`} />
@@ -1625,7 +1626,7 @@ export const OverlayApp: React.FC = () => {
             <button
               type="button"
               onClick={() => window.lz.hideOverlay()}
-              className="w-7 h-7 aspect-square rounded-lg bg-surface-2/80 hover:bg-danger hover:border-danger text-text-muted hover:text-white transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 flex items-center justify-center"
+              className="w-7 h-7 aspect-square rounded-lg bg-black/[0.04] hover:bg-danger dark:bg-white/[0.06] text-text-muted hover:text-white transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
               title="隐藏悬浮窗 (Esc)"
             >
               <X className="w-3.5 h-3.5 align-neg-125" />
@@ -1636,7 +1637,7 @@ export const OverlayApp: React.FC = () => {
         {/* 2. 角色头像轨道 */}
         <div
           onWheel={handleCharStripWheel}
-          className="px-2.5 py-1.5 border-b border-border/50 flex items-center gap-1.5 shrink-0 select-none"
+          className="px-2.5 py-1.5 border-b border-black/[0.06] dark:border-white/[0.07] flex items-center gap-1.5 shrink-0 select-none"
           style={{
             backgroundColor: `color-mix(in srgb, var(--surface) ${Math.round(opacity * 50)}%, transparent)`
           }}
@@ -1652,7 +1653,9 @@ export const OverlayApp: React.FC = () => {
           >
             <span
               className={`w-10 h-10 max-[420px]:w-8 max-[420px]:h-8 p-[2px] rounded-[14px] max-[420px]:rounded-[11px] transition-colors duration-150 ${
-                isCharDrawerOpen ? 'bg-primary shadow-cds-sm' : 'bg-border/50 group-hover:bg-primary/40'
+                isCharDrawerOpen
+                  ? 'bg-primary shadow-cds-sm'
+                  : 'bg-black/[0.08] dark:bg-white/[0.12] group-hover:bg-primary/40'
               }`}
             >
               <span
@@ -1764,7 +1767,7 @@ export const OverlayApp: React.FC = () => {
               aria-hidden={!charScrollEdges.left}
               aria-label="向左滚动角色列表"
               tabIndex={charScrollEdges.left ? 0 : -1}
-              className={`absolute left-0 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full border border-border/70 bg-surface/95 text-text-muted hover:text-primary shadow-cds-sm flex items-center justify-center cursor-pointer transition-all duration-200 ease-out motion-reduce:transition-none ${
+              className={`absolute left-0 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full border border-black/[0.06] dark:border-white/[0.08] bg-surface/95 text-text-muted hover:text-primary shadow-cds-sm flex items-center justify-center cursor-pointer transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
                 charScrollEdges.left
                   ? 'opacity-100 scale-100'
                   : 'pointer-events-none opacity-0 scale-90'
@@ -1781,7 +1784,7 @@ export const OverlayApp: React.FC = () => {
               aria-hidden={!charScrollEdges.right}
               aria-label="向右滚动角色列表"
               tabIndex={charScrollEdges.right ? 0 : -1}
-              className={`absolute right-0 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full border border-border/70 bg-surface/95 text-text-muted hover:text-primary shadow-cds-sm flex items-center justify-center cursor-pointer transition-all duration-200 ease-out motion-reduce:transition-none ${
+              className={`absolute right-0 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full border border-black/[0.06] dark:border-white/[0.08] bg-surface/95 text-text-muted hover:text-primary shadow-cds-sm flex items-center justify-center cursor-pointer transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
                 charScrollEdges.right
                   ? 'opacity-100 scale-100'
                   : 'pointer-events-none opacity-0 scale-90'
@@ -1800,10 +1803,10 @@ export const OverlayApp: React.FC = () => {
                 setFilterPinnedOnly(!filterPinnedOnly)
                 showToast(filterPinnedOnly ? '已显示全部 Mod' : '仅查看已置顶 Mod')
               }}
-              className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 ${
+              className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 filterPinnedOnly
-                  ? 'bg-primary/20 text-primary border-primary/40 shadow-cds-sm font-bold'
-                  : 'bg-surface-2/80 text-text-muted hover:text-primary border-border/80 hover:bg-surface'
+                  ? 'bg-primary/12 text-primary font-semibold'
+                  : 'bg-black/[0.04] text-text-muted hover:text-primary hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10]'
               }`}
               title="只显示已置顶 Mod"
             >
@@ -1816,10 +1819,10 @@ export const OverlayApp: React.FC = () => {
                 setFilterOnlyWithMods(!filterOnlyWithMods)
                 showToast(filterOnlyWithMods ? '显示所有角色' : '仅显示已安装 Mod 的角色')
               }}
-              className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 transition-all duration-100 cursor-pointer shadow-2xs active:scale-95 ${
+              className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 filterOnlyWithMods
-                  ? 'bg-primary/20 text-primary border-primary/40 font-bold'
-                  : 'bg-surface-2/80 text-text-muted hover:text-primary border-border/80 hover:bg-surface'
+                  ? 'bg-primary/12 text-primary font-semibold'
+                  : 'bg-black/[0.04] text-text-muted hover:text-primary hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10]'
               }`}
               title="只显示已安装 Mod 的角色"
             >
@@ -1829,7 +1832,7 @@ export const OverlayApp: React.FC = () => {
         </div>
 
         {/* 3. 过滤与实用工具条 (SegmentedControl + 排序 + 互斥 + 视图) */}
-        <div className="px-3 py-1.5 border-b border-border/50 bg-surface-2/40 flex items-center justify-between gap-2 text-xs shrink-0 select-none overflow-x-auto scrollbar-none">
+        <div className="px-3 py-1.5 border-b border-black/[0.06] dark:border-white/[0.07] bg-black/[0.02] dark:bg-white/[0.02] flex items-center justify-between gap-2 text-xs shrink-0 select-none overflow-x-auto scrollbar-none">
           {/* 状态过滤胶囊滑块 + 排序 */}
           <div className="flex items-center space-x-1.5 shrink-0">
             <SegmentedControl
@@ -1848,7 +1851,7 @@ export const OverlayApp: React.FC = () => {
             <button
               type="button"
               onClick={cycleSortMode}
-              className="flex items-center space-x-1 px-2.5 py-1 rounded-full bg-surface-2/80 hover:bg-surface text-[11px] font-medium text-text-muted hover:text-text border border-border/70 cursor-pointer transition shadow-2xs ml-0.5 shrink-0"
+              className="flex items-center space-x-1 px-2.5 py-1 rounded-full bg-segmented-track hover:bg-black/[0.07] dark:hover:bg-white/[0.10] text-[11px] font-medium text-text-muted hover:text-text cursor-pointer transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ml-0.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
               title={`当前排序: ${
                 modSortMode === 'default' ? '默认 (已启用优先)' : modSortMode === 'time' ? '最新修改优先' : '名称拼音排序'
               } (点击循环切换)`}
@@ -1861,10 +1864,10 @@ export const OverlayApp: React.FC = () => {
             <button
               type="button"
               onClick={toggleReverseOrder}
-              className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] cursor-pointer transition shadow-2xs border shrink-0 ${
+              className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] cursor-pointer transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 isReverseOrder
-                  ? 'bg-primary/20 text-primary border-primary/40 font-bold'
-                  : 'bg-surface-2/80 text-text-muted hover:text-text border-border/70 hover:bg-surface'
+                  ? 'bg-primary/12 text-primary font-semibold'
+                  : 'bg-segmented-track text-text-muted hover:text-text hover:bg-black/[0.07] dark:hover:bg-white/[0.10]'
               }`}
               title={isReverseOrder ? '当前: 倒序 (点击切为正序)' : '当前: 正序 (点击切为倒序)'}
             >
@@ -1878,7 +1881,7 @@ export const OverlayApp: React.FC = () => {
             <button
               type="button"
               onClick={handleLocateEnabled}
-              className="flex items-center space-x-1 px-2.5 py-1 rounded-full bg-surface-2/80 hover:bg-surface border border-border/70 text-[11px] font-medium text-text-muted hover:text-primary transition shadow-2xs cursor-pointer active:scale-95 shrink-0"
+              className="flex items-center space-x-1 px-2.5 py-1 rounded-full bg-segmented-track hover:bg-black/[0.07] dark:hover:bg-white/[0.10] text-[11px] font-medium text-text-muted hover:text-primary transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
               title="定位当前生效 Mod"
             >
               <Crosshair className="w-3 h-3 text-primary align-neg-125" />
@@ -1889,10 +1892,10 @@ export const OverlayApp: React.FC = () => {
             <button
               type="button"
               onClick={handleToggleExclusiveMode}
-              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition shadow-2xs cursor-pointer active:scale-95 shrink-0 ${
+              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                 exclusiveMode
-                  ? 'bg-primary/10 text-primary border-primary/40 font-bold'
-                  : 'bg-surface-2/80 text-text-muted border-border/70 hover:text-text hover:bg-surface'
+                  ? 'bg-primary/12 text-primary font-semibold'
+                  : 'bg-segmented-track text-text-muted hover:text-text hover:bg-black/[0.07] dark:hover:bg-white/[0.10]'
               }`}
               title="点击切换单选互斥模式"
             >
@@ -1913,11 +1916,11 @@ export const OverlayApp: React.FC = () => {
             />
 
             {/* 🔼 / 🔽 上下翻页快捷按钮 */}
-            <div className="flex items-center space-x-0.5 border-l border-border/50 pl-1 shrink-0">
+            <div className="flex items-center space-x-0.5 pl-1 shrink-0">
               <button
                 type="button"
                 onClick={() => modListContainerRef.current?.scrollBy({ top: -300, behavior: 'smooth' })}
-                className="w-6 h-6 rounded flex items-center justify-center text-text-muted hover:text-primary hover:bg-surface-2 transition-colors cursor-pointer"
+                className="w-6 h-6 rounded flex items-center justify-center text-text-muted hover:text-primary hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-fast cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                 title="向上翻页 (PageUp)"
               >
                 <ChevronUp className="w-3.5 h-3.5 align-neg-125" />
@@ -1925,7 +1928,7 @@ export const OverlayApp: React.FC = () => {
               <button
                 type="button"
                 onClick={() => modListContainerRef.current?.scrollBy({ top: 300, behavior: 'smooth' })}
-                className="w-6 h-6 rounded flex items-center justify-center text-text-muted hover:text-primary hover:bg-surface-2 transition-colors cursor-pointer"
+                className="w-6 h-6 rounded flex items-center justify-center text-text-muted hover:text-primary hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-fast cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                 title="向下翻页 (PageDown)"
               >
                 <ChevronDown className="w-3.5 h-3.5 align-neg-125" />
@@ -1962,11 +1965,17 @@ export const OverlayApp: React.FC = () => {
                     id={`mod-card-${idx}`}
                     key={mod.id || mod.name}
                     onClick={() => handleOpenDetail(mod)}
-                    className={`group relative rounded-xl border flex flex-col justify-between overflow-hidden transition-all duration-150 cursor-pointer ${
-                      mod.enabled
-                        ? 'bg-surface border-primary ring-2 ring-primary/30 shadow-cds-sm'
-                        : 'bg-surface/80 border-border/80 hover:border-primary/50 hover:-translate-y-0.5 shadow-2xs'
-                    } ${isFocused ? 'scale-[1.01]' : ''} ${modEnterItemClass}`}
+                    className={`group relative rounded-xl border flex flex-col justify-between overflow-hidden transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer ${
+                      isFocused
+                        ? `border-primary/50 shadow-cds-md scale-[1.01] ${
+                            mod.enabled
+                              ? 'bg-primary/[0.03] dark:bg-primary/[0.08]'
+                              : 'bg-surface/85'
+                          }`
+                        : mod.enabled
+                          ? 'border-primary/40 bg-primary/[0.03] shadow-cds-md dark:bg-primary/[0.08]'
+                          : 'border-black/[0.06] bg-surface/85 shadow-cds-sm hover:border-black/[0.12] hover:-translate-y-0.5 dark:border-white/[0.08] dark:hover:border-white/[0.16]'
+                    } ${modEnterItemClass}`}
                     style={{ '--overlay-mod-enter-delay': `${getModEnterDelayMs(idx)}ms` } as React.CSSProperties}
                   >
                     {/* 4:3 封面大图 */}
@@ -1985,17 +1994,17 @@ export const OverlayApp: React.FC = () => {
                       {/* 置顶徽标 (左上角) */}
                       {isPinned && (
                         <div className="absolute top-1.5 left-1.5 p-1 rounded-full bg-primary text-primary-fg shadow-xs">
-                          <Pin className="w-2.5 h-2.5 fill-current" />
+                          <Pin className="w-2.5 h-2.5 fill-current align-neg-125" />
                         </div>
                       )}
 
                     </div>
 
                     {/* 卡片底栏 (Mod 名字 + Switch) */}
-                    <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-surface/95 border-t border-border/50">
+                    <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-surface/95">
                       <h4
                         className={`text-xs font-semibold truncate flex-1 leading-snug transition-colors ${
-                          mod.enabled ? 'text-primary font-bold' : 'text-text'
+                          mod.enabled ? 'text-primary' : 'text-text'
                         }`}
                         title={mod.name}
                       >
@@ -2031,14 +2040,20 @@ export const OverlayApp: React.FC = () => {
                     id={`mod-card-${idx}`}
                     key={mod.id || mod.name}
                     onClick={() => handleOpenDetail(mod)}
-                    className={`rounded-xl border p-2.5 flex items-center justify-between space-x-2.5 transition-all duration-150 cursor-pointer ${
-                      mod.enabled
-                        ? 'bg-surface border-primary ring-2 ring-primary/25 shadow-cds-sm'
-                        : 'bg-surface/80 border-border/80 hover:border-primary/40 hover:bg-surface'
-                    } ${isFocused ? 'ring-2 ring-primary scale-[1.01]' : ''} ${modEnterItemClass}`}
+                    className={`rounded-xl border p-2.5 flex items-center justify-between space-x-2.5 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer ${
+                      isFocused
+                        ? `border-primary/50 shadow-cds-md scale-[1.01] ${
+                            mod.enabled
+                              ? 'bg-primary/[0.03] dark:bg-primary/[0.08]'
+                              : 'bg-surface/85'
+                          }`
+                        : mod.enabled
+                          ? 'border-primary/40 bg-primary/[0.03] shadow-cds-md dark:bg-primary/[0.08]'
+                          : 'border-black/[0.06] bg-surface/85 shadow-cds-sm hover:border-black/[0.12] hover:bg-surface dark:border-white/[0.08] dark:hover:border-white/[0.16]'
+                    } ${modEnterItemClass}`}
                     style={{ '--overlay-mod-enter-delay': `${getModEnterDelayMs(idx)}ms` } as React.CSSProperties}
                   >
-                    <div className="w-11 h-11 rounded-lg bg-surface-2/60 overflow-hidden shrink-0 flex items-center justify-center border border-border/60">
+                    <div className="w-11 h-11 rounded-lg bg-surface-2/60 overflow-hidden shrink-0 flex items-center justify-center">
                       {mod.coverPath ? (
                         <img
                           src={`file://${mod.coverPath}`}
@@ -2053,13 +2068,15 @@ export const OverlayApp: React.FC = () => {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center space-x-1.5">
                         {isPinned && <Pin className="w-3 h-3 text-primary fill-current shrink-0 align-neg-125" />}
-                        <h4 className={`text-xs font-semibold truncate ${mod.enabled ? 'text-primary font-bold' : 'text-text'}`}>
+                        <h4 className={`text-xs font-semibold truncate ${mod.enabled ? 'text-primary' : 'text-text'}`}>
                           {mod.name}
                         </h4>
                       </div>
                       <div className="flex items-center space-x-2 mt-1">
                         <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                          mod.enabled ? 'bg-primary/10 text-primary' : 'bg-surface-2 text-text-muted'
+                          mod.enabled
+                            ? 'bg-primary/10 text-primary'
+                            : 'bg-black/[0.045] text-text-muted dark:bg-white/[0.07]'
                         }`}>
                           {mod.enabled ? '已启用' : '已停用'}
                         </span>
@@ -2087,7 +2104,7 @@ export const OverlayApp: React.FC = () => {
 
         {/* 5. 底部栏 (预设方案胶囊行 + 快捷提示 + 计数) */}
         <div
-          className="border-t border-border/60 backdrop-blur-md p-2.5 space-y-1.5 shrink-0"
+          className="border-t border-black/[0.06] dark:border-white/[0.07] backdrop-blur-md p-2.5 space-y-1.5 shrink-0"
           style={{
             backgroundColor: `color-mix(in srgb, var(--surface) ${Math.round(opacity * 75)}%, transparent)`
           }}
@@ -2095,7 +2112,7 @@ export const OverlayApp: React.FC = () => {
           {/* 预设方案胶囊行 */}
           {presets.length > 0 && (
             <div className="flex items-center space-x-1.5 overflow-x-auto pb-0.5 scrollbar-none">
-              <span className="text-[11px] font-bold text-text-muted shrink-0 flex items-center space-x-1 mr-1">
+              <span className="text-[11px] font-semibold text-text-muted shrink-0 flex items-center space-x-1 mr-1">
                 <Bookmark className="w-3 h-3 text-primary align-neg-125" />
                 <span>预设:</span>
               </span>
@@ -2111,10 +2128,10 @@ export const OverlayApp: React.FC = () => {
                     key={p.id}
                     type="button"
                     onClick={() => handleApplyPreset(p.id)}
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 border transition-all cursor-pointer shadow-2xs ${
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                       isActive
-                        ? 'bg-primary text-primary-fg border-primary shadow-cds-sm font-bold'
-                        : 'bg-surface hover:bg-surface-2 text-text-muted hover:text-text border-border/70'
+                        ? 'bg-primary text-primary-fg shadow-cds-sm font-semibold'
+                        : 'bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text'
                     }`}
                   >
                     {p.name}
@@ -2135,7 +2152,7 @@ export const OverlayApp: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex items-center space-x-2 font-mono font-bold shrink-0 tabular-nums-strict">
+            <div className="flex items-center space-x-2 font-mono font-medium shrink-0 tabular-nums-strict">
               <span>
                 {selectedCharIndex + 1} / {displayCharacters.length || 1}
               </span>
@@ -2147,9 +2164,9 @@ export const OverlayApp: React.FC = () => {
         {activeDetailMod && (
           <div className="absolute inset-0 z-40 bg-surface/98 backdrop-blur-2xl flex flex-col animate-in fade-in slide-in-from-left duration-fast overflow-hidden">
             {/* Header: Mod 名字 + 缩小 / 放大 / 关闭 */}
-            <div className="h-12 px-3.5 border-b border-border/60 flex items-center justify-between shrink-0 bg-surface/80 backdrop-blur-md">
+            <div className="h-12 px-3.5 border-b border-black/[0.06] dark:border-white/[0.07] flex items-center justify-between shrink-0 bg-surface/80 backdrop-blur-md">
               <div className="flex items-center space-x-2 flex-1 min-w-0 mr-2">
-                <span className="font-title text-sm font-bold text-text truncate">
+                <span className="font-title text-sm font-semibold text-text truncate">
                   {activeDetailMod.name}
                 </span>
               </div>
@@ -2158,7 +2175,7 @@ export const OverlayApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleScaleChange(-0.1)}
-                  className="w-7 h-7 rounded-lg border border-border/80 bg-surface-2/80 hover:bg-surface text-text-muted hover:text-text flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 transition"
+                  className="w-7 h-7 rounded-lg bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text flex items-center justify-center cursor-pointer active:scale-95 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                   title="缩小"
                 >
                   <Minus className="w-3.5 h-3.5 align-neg-125" />
@@ -2166,7 +2183,7 @@ export const OverlayApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleScaleChange(0.1)}
-                  className="w-7 h-7 rounded-lg border border-border/80 bg-surface-2/80 hover:bg-surface text-text-muted hover:text-text flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 transition"
+                  className="w-7 h-7 rounded-lg bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text flex items-center justify-center cursor-pointer active:scale-95 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                   title="放大"
                 >
                   <Plus className="w-3.5 h-3.5 align-neg-125" />
@@ -2174,7 +2191,7 @@ export const OverlayApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActiveDetailMod(null)}
-                  className="w-7 h-7 rounded-lg border border-border/80 bg-surface-2/80 hover:bg-danger text-text-muted hover:text-white flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 transition"
+                  className="w-7 h-7 rounded-lg bg-black/[0.04] hover:bg-danger dark:bg-white/[0.06] text-text-muted hover:text-white flex items-center justify-center cursor-pointer active:scale-95 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                   title="关闭"
                 >
                   <X className="w-3.5 h-3.5 align-neg-125" />
@@ -2185,7 +2202,7 @@ export const OverlayApp: React.FC = () => {
             {/* Body: 预览大图 + 置顶此 Mod + 快捷键表格 + 部件调节 */}
             <ScrollContainer className="flex-1 min-h-0 p-3.5 space-y-3.5 overflow-y-auto">
               {/* 预览大图 */}
-              <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-surface-2/60 border border-border/70 flex items-center justify-center shadow-2xs">
+              <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-black/[0.025] dark:bg-white/[0.03] flex items-center justify-center">
                 {activeDetailMod.coverPath ? (
                   <img
                     src={`file://${activeDetailMod.coverPath}`}
@@ -2202,10 +2219,10 @@ export const OverlayApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleTogglePin(activeDetailMod.fullPath)}
-                  className={`py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center justify-center space-x-1.5 shadow-2xs active:scale-95 ${
+                  className={`py-2 rounded-xl text-xs font-semibold transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer flex items-center justify-center space-x-1.5 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                     pinnedMods[activeDetailMod.fullPath]
-                      ? 'bg-primary text-primary-fg border-primary shadow-cds-sm font-bold'
-                      : 'bg-surface-2/70 hover:bg-surface text-text-muted hover:text-text border-border/80'
+                      ? 'bg-primary text-primary-fg shadow-cds-sm'
+                      : 'bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text'
                   }`}
                 >
                   <Pin className={`w-3.5 h-3.5 align-neg-125 ${pinnedMods[activeDetailMod.fullPath] ? 'fill-current' : ''}`} />
@@ -2215,7 +2232,7 @@ export const OverlayApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowMoveModal(true)}
-                  className="py-2 rounded-xl text-xs font-semibold border border-border/80 bg-surface-2/70 hover:bg-surface text-text-muted hover:text-text transition-all cursor-pointer flex items-center justify-center space-x-1.5 shadow-2xs active:scale-95"
+                  className="py-2 rounded-xl text-xs font-semibold bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer flex items-center justify-center space-x-1.5 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                   title="将该模组移动到其他角色分类"
                 >
                   <FolderInput className="w-3.5 h-3.5 text-primary align-neg-125" />
@@ -2226,7 +2243,7 @@ export const OverlayApp: React.FC = () => {
               {/* ⌨️ 快捷键分区 */}
               {parsedHotkeys.length > 0 && (
                 <div className="space-y-2 pt-1">
-                  <div className="text-xs font-bold text-text flex items-center space-x-1.5">
+                  <div className="text-xs font-semibold text-text flex items-center space-x-1.5">
                     <Sliders className="w-3.5 h-3.5 text-primary align-neg-125" />
                     <span>快捷键</span>
                   </div>
@@ -2302,7 +2319,7 @@ export const OverlayApp: React.FC = () => {
 
               {/* 🎛️ Persist Bridge 服装/部件调控 (如果有) */}
               {activeModDetails?.persistInfo?.hasPersist && (
-                <div className="space-y-2 pt-2 border-t border-border/60">
+                <div className="space-y-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.07]">
                   <div className="flex items-center space-x-1.5 text-xs font-semibold text-text">
                     <SlidersHorizontal className="w-3.5 h-3.5 text-primary align-neg-125" />
                     <span>服装与部件参数调节</span>
@@ -2352,15 +2369,15 @@ export const OverlayApp: React.FC = () => {
         {/* ================= 侧滑抽屉 2: 全部角色网格浏览 (对应 ☰) ================= */}
         {isCharDrawerOpen && (
           <div className="absolute inset-0 z-40 bg-surface/98 backdrop-blur-2xl flex flex-col animate-in fade-in slide-in-from-left duration-fast overflow-hidden">
-            <div className="h-12 px-3.5 border-b border-border/60 flex items-center justify-between shrink-0 bg-surface/80 backdrop-blur-md">
+            <div className="h-12 px-3.5 border-b border-black/[0.06] dark:border-white/[0.07] flex items-center justify-between shrink-0 bg-surface/80 backdrop-blur-md">
               <div className="flex items-center space-x-2">
                 <Menu className="w-3.5 h-3.5 text-primary align-neg-125" />
-                <h3 className="text-xs font-bold text-text">角色全览 ({sortedCharacters.length})</h3>
+                <h3 className="text-xs font-semibold text-text">角色全览 ({sortedCharacters.length})</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCharDrawerOpen(false)}
-                className="w-7 h-7 rounded-lg border border-border/80 bg-surface-2/80 hover:bg-surface text-text-muted hover:text-text flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 transition"
+                className="w-7 h-7 rounded-lg bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text flex items-center justify-center cursor-pointer active:scale-95 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                 title="关闭"
               >
                 <X className="w-3.5 h-3.5 align-neg-125" />
@@ -2368,17 +2385,14 @@ export const OverlayApp: React.FC = () => {
             </div>
 
             {/* 搜索框 */}
-            <div className="p-3 border-b border-border/50 bg-surface-2/30">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-text-muted" />
-                <input
-                  type="text"
-                  placeholder="搜索角色名..."
-                  value={charSearchQuery}
-                  onChange={(e) => setCharSearchQuery(e.target.value)}
-                  className="w-full bg-surface-2/80 border border-border/80 focus:border-primary focus:ring-2 focus:ring-primary/20 rounded-xl pl-9 pr-3.5 py-1.5 text-xs text-text focus:outline-none transition shadow-2xs"
-                />
-              </div>
+            <div className="p-3 border-b border-black/[0.06] dark:border-white/[0.07] bg-black/[0.02] dark:bg-white/[0.02]">
+              <Input
+                type="text"
+                placeholder="搜索角色名..."
+                value={charSearchQuery}
+                onChange={(e) => setCharSearchQuery(e.target.value)}
+                prefixIcon={<Search className="w-3.5 h-3.5" />}
+              />
             </div>
 
             {/* 3 列角色头像气泡网格 */}
@@ -2406,10 +2420,10 @@ export const OverlayApp: React.FC = () => {
                       aria-pressed={isSelected}
                       aria-label={`${name}，已启用 ${enabledCount} / 共 ${mods.length} 个 Mod`}
                       title={`${name} · 已启用 ${enabledCount}/${mods.length}`}
-                      className={`flex flex-col items-center p-2.5 rounded-xl border transition-all duration-150 text-center cursor-pointer shadow-2xs ${
+                      className={`flex flex-col items-center p-2.5 rounded-xl border transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] text-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
                         isSelected
-                          ? 'bg-primary/10 border-primary shadow-cds-sm font-bold'
-                          : 'bg-surface hover:bg-surface-2 border-border/70 hover:border-primary/40'
+                          ? 'border-primary/30 bg-primary/[0.03] shadow-cds-md dark:bg-primary/[0.08]'
+                          : 'border-black/[0.06] bg-surface shadow-cds-sm hover:-translate-y-0.5 hover:border-black/[0.12] dark:border-white/[0.08] dark:hover:border-white/[0.16]'
                       }`}
                     >
                       <CharacterAvatar
@@ -2422,7 +2436,7 @@ export const OverlayApp: React.FC = () => {
                         eager={isSelected}
                         className="mb-2"
                       />
-                      <span className="font-title text-xs font-bold text-text truncate max-w-full">
+                      <span className="font-title text-xs font-semibold text-text truncate max-w-full">
                         {name}
                       </span>
                     </button>
@@ -2435,15 +2449,15 @@ export const OverlayApp: React.FC = () => {
         {/* ================= 侧滑抽屉 3: 设置面板 (对应 ⚙️) ================= */}
         {isSettingsOpen && (
           <div className="absolute inset-0 z-40 bg-surface/98 backdrop-blur-2xl flex flex-col animate-in fade-in slide-in-from-left duration-fast overflow-hidden">
-            <div className="h-12 px-3.5 border-b border-border/60 flex items-center justify-between shrink-0 bg-surface/80 backdrop-blur-md">
+            <div className="h-12 px-3.5 border-b border-black/[0.06] dark:border-white/[0.07] flex items-center justify-between shrink-0 bg-surface/80 backdrop-blur-md">
               <div className="flex items-center space-x-2">
                 <Settings className="w-3.5 h-3.5 text-primary align-neg-125" />
-                <h3 className="text-xs font-bold text-text">悬浮窗设置</h3>
+                <h3 className="text-xs font-semibold text-text">悬浮窗设置</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(false)}
-                className="w-7 h-7 rounded-lg border border-border/80 bg-surface-2/80 hover:bg-surface text-text-muted hover:text-text flex items-center justify-center cursor-pointer shadow-2xs active:scale-95 transition"
+                className="w-7 h-7 rounded-lg bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text-muted hover:text-text flex items-center justify-center cursor-pointer active:scale-95 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                 title="关闭"
               >
                 <X className="w-3.5 h-3.5 align-neg-125" />
@@ -2452,8 +2466,8 @@ export const OverlayApp: React.FC = () => {
 
             <ScrollContainer className="flex-1 min-h-0 p-4 space-y-3.5 text-xs">
               {/* 背景透明度调节 */}
-              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-border/70 space-y-2 shadow-2xs">
-                <div className="font-bold text-text text-xs">背景不透明度</div>
+              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] space-y-2 shadow-cds-sm">
+                <div className="font-semibold text-text text-xs">背景不透明度</div>
                 <div className="flex items-center space-x-3">
                   <span className="text-[11px] text-text-muted">透明</span>
                   <input
@@ -2464,16 +2478,16 @@ export const OverlayApp: React.FC = () => {
                     onChange={(e) => handleOpacityChange(parseInt(e.target.value) / 100)}
                     className="flex-1 accent-primary cursor-pointer"
                   />
-                  <span className="font-mono font-bold text-primary w-10 text-right tabular-nums-strict">
+                  <span className="font-mono font-semibold text-primary w-10 text-right tabular-nums-strict">
                     {Math.round(opacity * 100)}%
                   </span>
                 </div>
               </div>
 
               {/* 单选互斥保护模式 */}
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-surface-2/40 border border-border/70 shadow-2xs">
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm">
                 <div>
-                  <div className="font-bold text-text text-xs">
+                  <div className="font-semibold text-text text-xs">
                     <HoverHint content="启用同角色新 Mod 时自动停用其他 Mod">单选互斥保护</HoverHint>
                   </div>
                 </div>
@@ -2485,9 +2499,9 @@ export const OverlayApp: React.FC = () => {
               </div>
 
               {/* 仅在游戏界面显示 (智能跟随) */}
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-surface-2/40 border border-border/70 shadow-2xs">
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm">
                 <div>
-                  <div className="font-bold text-text text-xs">
+                  <div className="font-semibold text-text text-xs">
                     <HoverHint content="切出游戏时自动隐藏，切回游戏自动恢复">仅在游戏界面显示</HoverHint>
                   </div>
                 </div>
@@ -2543,9 +2557,9 @@ export const OverlayApp: React.FC = () => {
               </div>
 
               {/* 唤出热键提示 */}
-              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-border/70 flex items-center justify-between shadow-2xs">
+              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between shadow-cds-sm">
                 <div>
-                  <div className="font-bold text-text text-xs">
+                  <div className="font-semibold text-text text-xs">
                     <HoverHint content="系统全局监听">呼出/隐藏快捷键</HoverHint>
                   </div>
                 </div>
@@ -2553,15 +2567,15 @@ export const OverlayApp: React.FC = () => {
               </div>
 
               {/* Persist Bridge 缓存清空 */}
-              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-border/70 space-y-2 shadow-2xs">
-                <div className="font-bold text-text text-xs">维护与重置</div>
+              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] space-y-2 shadow-cds-sm">
+                <div className="font-semibold text-text text-xs">维护与重置</div>
                 <button
                   type="button"
                   onClick={async () => {
                     await window.lz.clearPersistCache?.()
                     showToast('已清空 Persist Bridge 缓存')
                   }}
-                  className="w-full py-2 rounded-lg bg-surface border border-border/80 hover:bg-surface-2 text-text font-semibold text-xs cursor-pointer shadow-2xs transition active:scale-[0.99]"
+                  className="w-full h-8 rounded-md bg-black/[0.04] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-text font-medium text-xs cursor-pointer transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25"
                 >
                   清空 Persist Bridge 缓存
                 </button>
@@ -2570,7 +2584,7 @@ export const OverlayApp: React.FC = () => {
               {/* 品牌标识 */}
               <div className="pt-2 flex items-center justify-center gap-1.5 opacity-60">
                 <Logo size={16} />
-                <span className="font-title text-[10px] font-bold tracking-wider text-text-muted">
+                <span className="font-title text-[10px] font-semibold tracking-wider text-text-muted">
                   LZ Manager
                 </span>
               </div>

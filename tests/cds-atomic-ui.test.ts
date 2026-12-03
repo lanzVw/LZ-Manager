@@ -18,6 +18,8 @@ import { Card } from '../src/renderer/components/ui/Card'
 import { Select } from '../src/renderer/components/ui/Select'
 import { DropdownMenu } from '../src/renderer/components/ui/DropdownMenu'
 import { PersistValueControl } from '../src/renderer/components/PersistValueControl'
+import { CharacterAvatar } from '../src/renderer/overlay/CharacterAvatar'
+import { HotkeyPanel } from '../src/renderer/overlay/HotkeyPanel'
 
 describe('CDS 原子组件与基础控件测试', () => {
   describe('Button 组件', () => {
@@ -530,6 +532,121 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(html).toContain('rounded-md')
       expect(html).toContain('align-neg-125')
       expect(html).toContain('更多')
+    })
+  })
+
+  describe('悬浮窗 CDS 规范', () => {
+    const avatarSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/overlay/CharacterAvatar.tsx'),
+      'utf8'
+    )
+    const hotkeyPanelSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/overlay/HotkeyPanel.tsx'),
+      'utf8'
+    )
+    const overlayAppSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/overlay/OverlayApp.tsx'),
+      'utf8'
+    )
+    const overlaySources = [avatarSource, hotkeyPanelSource, overlayAppSource].join('\n')
+
+    it('CharacterAvatar 使用过阻尼缓动、柔和中性外环与轻量计数胶囊', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(CharacterAvatar, {
+          name: '安比',
+          enabledCount: 2,
+          totalCount: 3,
+          emphasizeSelected: true
+        })
+      )
+
+      expect(html).toContain('ease-[cubic-bezier(0.16,1,0.3,1)]')
+      expect(html).not.toContain('ease-[cubic-bezier(0.34,1.56,0.64,1)]')
+      expect(html).toContain('bg-black/[0.08]')
+      expect(html).toContain('dark:bg-white/[0.12]')
+      expect(html).toContain('font-title font-semibold')
+      expect(html).toContain('bg-surface/95 shadow-cds-sm font-mono font-semibold')
+      expect(html).toContain('tabular-nums-strict')
+      expect(html).not.toContain('border border-surface')
+      expect(html).not.toContain('bg-border/50')
+    })
+
+    it('HotkeyPanel 顶栏、全范围横幅与搜索框使用共享 CDS 表面', () => {
+      const html = renderToStaticMarkup(
+        React.createElement(HotkeyPanel, {
+          isOpen: true,
+          onClose: () => {},
+          characterName: '安比',
+          activeGameId: 'zzz',
+          modsSignature: 'test-signature',
+          onTriggerHotkey: () => {}
+        })
+      )
+
+      expect(html).toContain('text-xs font-semibold text-text truncate')
+      expect(html).toContain('placeholder="搜索 Mod 名称、功能或按键..."')
+      expect(html).toContain('h-8 rounded-md')
+      expect(html).not.toContain('top-2.5')
+      expect(hotkeyPanelSource).not.toContain('border border-border/80')
+      expect(hotkeyPanelSource).not.toContain('bg-surface-2/80')
+      expect(hotkeyPanelSource).not.toContain('shadow-2xs')
+      expect(hotkeyPanelSource).toContain('prefixIcon={<Search className="w-3.5 h-3.5" />}')
+      expect(hotkeyPanelSource).toContain(
+        'rounded-lg bg-primary/[0.08] text-[11px] text-primary'
+      )
+      expect(hotkeyPanelSource).toContain('text-primary font-medium')
+      expect(hotkeyPanelSource).toContain('tabular-nums-strict')
+      expect(hotkeyPanelSource).not.toContain('border border-primary/25')
+    })
+
+    it('OverlayApp 消除双环高亮并统一发丝线、柔和表面与阻尼缓动', () => {
+      expect(overlaySources).not.toContain('ease-[cubic-bezier(0.34,1.56,0.64,1)]')
+      expect(overlaySources).not.toMatch(/ring-[24] ring-primary/)
+      expect(overlaySources).not.toContain('ring-4')
+      expect(overlaySources).not.toContain('bg-border/50')
+      expect(overlaySources).not.toContain('border-border/80')
+      expect(overlaySources).not.toContain('bg-surface-2/80')
+      expect(overlaySources).not.toContain('shadow-2xs')
+      expect(overlaySources).not.toContain('font-bold')
+      expect(overlayAppSource).toContain("el.classList.add('ring-1', 'ring-primary/50')")
+      expect(overlayAppSource).toContain(
+        "setTimeout(() => el.classList.remove('ring-1', 'ring-primary/50'), 1000)"
+      )
+    })
+
+    it('Mod 卡片使用单层语义边框与主界面 Card 对齐', () => {
+      expect(overlayAppSource).toContain(
+        'border-primary/40 bg-primary/[0.03] shadow-cds-md dark:bg-primary/[0.08]'
+      )
+      expect(overlayAppSource).toContain(
+        'border-black/[0.06] bg-surface/85 shadow-cds-sm hover:border-black/[0.12]'
+      )
+      expect(overlayAppSource).toContain(
+        'border-primary/50 shadow-cds-md scale-[1.01]'
+      )
+      expect(overlayAppSource).not.toContain('border-t border-border/50')
+      expect(overlayAppSource).not.toContain('border border-border/60')
+      expect(overlayAppSource).toContain(
+        'bg-black/[0.045] text-text-muted dark:bg-white/[0.07]'
+      )
+    })
+
+    it('搜索框、抽屉标题与设置卡片复用统一 CDS 层级', () => {
+      expect(
+        (hotkeyPanelSource.match(/<Input/g) || []).length +
+          (overlayAppSource.match(/<Input/g) || []).length
+      ).toBe(2)
+      expect(overlaySources.match(/prefixIcon=\{<Search className="w-3\.5 h-3\.5" \/>\}/g))
+        .toHaveLength(2)
+      expect(overlayAppSource).toContain('text-xs font-semibold text-text">角色全览')
+      expect(overlayAppSource).toContain('text-xs font-semibold text-text">悬浮窗设置')
+      expect(overlayAppSource).toContain('border-primary/30 bg-primary/[0.03] shadow-cds-md')
+      expect(overlayAppSource).toContain('bg-primary/12 text-primary')
+      expect(
+        overlayAppSource.match(
+          /rounded-xl bg-surface-2\/40 border border-black\/\[0\.06\] dark:border-white\/\[0\.08\][^"]*shadow-cds-sm/g
+        )
+      ).toHaveLength(6)
     })
   })
 })
