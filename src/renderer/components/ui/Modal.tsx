@@ -136,14 +136,14 @@ export const Modal: React.FC<ModalProps> = ({
         aria-label={typeof title === 'string' ? title : undefined}
         aria-describedby={titleHint ? titleHintId : undefined}
         tabIndex={-1}
-        className={`bg-surface border border-border/80 rounded-2xl shadow-popover w-full ${maxWidth} p-6 space-y-4 animate-in zoom-in-95 duration-150 text-text select-none outline-none ${className || ''}`}
+        className={`bg-surface border border-black/[0.06] dark:border-white/[0.08] rounded-2xl shadow-popover w-full ${maxWidth} p-6 space-y-4 animate-in zoom-in-95 duration-150 text-text select-none outline-none ${className || ''}`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-border/80 pb-3">
+        <div className="flex items-center justify-between border-b border-black/[0.06] dark:border-white/[0.08] pb-3">
           <div className="flex items-center space-x-2.5">
             {getIcon()}
             {title && (
-              <h3 className="text-sm font-bold text-text text-balance-native">
+              <h3 className="text-sm font-semibold text-text text-balance-native">
                 {titleHint ? (
                   <HoverHint content={titleHint} descriptionId={titleHintId}>
                     {title}
@@ -159,7 +159,7 @@ export const Modal: React.FC<ModalProps> = ({
             onClick={handleCloseRequest}
             disabled={loading}
             aria-label="关闭"
-            className="p-1.5 rounded-md text-text-muted hover:text-text hover:bg-surface-2 transition-all duration-[80ms] ease-[cubic-bezier(.16,1,.3,1)] active:scale-[0.96] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center"
+            className="p-1.5 rounded-md text-text-muted hover:text-text hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-all duration-[80ms] ease-[cubic-bezier(.16,1,.3,1)] active:scale-[0.96] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center"
           >
             <X className="w-4 h-4 shrink-0 align-neg-125" />
           </button>
@@ -175,7 +175,7 @@ export const Modal: React.FC<ModalProps> = ({
 
         {/* Footer */}
         {(onConfirm || cancelText || footerStart) && (
-          <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/80">
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
             <div className="min-w-0">{footerStart}</div>
             <div className="flex items-center space-x-2 shrink-0">
               {cancelText && (

@@ -241,27 +241,33 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
       <div
         key={`${entry.fullPath}${keySuffix}`}
         onClick={() => handleSelectEntry(entry)}
-        className={`rounded-xl border p-3 transition-all flex items-start justify-between gap-3 ${
+        className={`rounded-xl p-3 transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] flex items-start justify-between gap-3 ${
           disabledRow
-            ? 'bg-surface-2/40 border-border/50 opacity-55 cursor-not-allowed'
-            : 'bg-surface hover:bg-surface-2 border-border/80 hover:border-primary/40 cursor-pointer group'
+            ? 'bg-black/[0.02] dark:bg-white/[0.025] opacity-55 cursor-not-allowed'
+            : 'border border-black/[0.06] bg-surface shadow-cds-sm hover:border-black/[0.12] hover:bg-surface-2/60 dark:border-white/[0.08] dark:hover:border-white/[0.16] cursor-pointer group'
         }`}
       >
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="primary" size="sm">
+            <span className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
               {entry.characterName}
-            </Badge>
-            <span className="text-xs font-bold text-text group-hover:text-primary transition-colors truncate max-w-[260px]">
+            </span>
+            <span className="text-xs font-semibold text-text group-hover:text-primary transition-colors truncate max-w-[260px]">
               {entry.modName}
             </span>
-            <Badge variant={entry.enabled ? 'success' : 'default'} size="sm">
+            <span
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                entry.enabled
+                  ? 'bg-success/10 text-success'
+                  : 'bg-black/[0.045] text-text-muted dark:bg-white/[0.07]'
+              }`}
+            >
               {entry.enabled ? '已启用' : '已停用'}
-            </Badge>
+            </span>
             {entry.isBaseMod && (
-              <Badge variant="accent" size="sm">
+              <span className="inline-flex items-center rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
                 基底 Mod
-              </Badge>
+              </span>
             )}
             {entry.flags.duplicate && entry.modId && (
               <Badge variant="clay" size="sm">
@@ -284,9 +290,9 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
               </Badge>
             )}
             {isDeleted && (
-              <Badge variant="default" size="sm">
+              <span className="inline-flex items-center rounded-full bg-black/[0.045] px-2 py-0.5 text-[10px] font-medium text-text-muted dark:bg-white/[0.07]">
                 已移入回收站
-              </Badge>
+              </span>
             )}
             {isPathMissing && (
               <Badge variant="clay" size="sm">
@@ -295,9 +301,9 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-muted font-mono">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-muted font-mono tabular-nums-strict">
             <span>
-              体积: <strong className="text-text">{formatStorageBytes(entry.sizeBytes)}</strong>
+              体积: <span className="font-semibold text-text">{formatStorageBytes(entry.sizeBytes)}</span>
             </span>
             <span>文件: {entry.fileCount}</span>
             <span>INI: {entry.iniCount}</span>
@@ -306,7 +312,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
 
           {entry.flags.emptyShell && (
             <div className="text-[11px] text-danger/90 flex items-center gap-1.5">
-              <FileWarning className="w-3.5 h-3.5 shrink-0" />
+              <FileWarning className="w-3.5 h-3.5 shrink-0 align-neg-125" />
               <span>目录内未找到任何 .ini 文件且非基底 Mod（建议先打开目录确认后再处理）</span>
             </div>
           )}
@@ -352,7 +358,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
               >
                 回收站
               </Button>
-              <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-primary group-hover:translate-x-0.5 transition-all" />
+              <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-primary group-hover:translate-x-0.5 transition-all align-neg-125" />
             </>
           )}
         </div>
@@ -365,7 +371,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
       return (
         <div className="py-10 flex flex-col items-center justify-center text-center space-y-2">
           <CheckCircle2 className="w-8 h-8 text-emerald-500" />
-          <div className="text-xs font-bold text-text">未发现同 modId 重复安装</div>
+          <div className="text-xs font-semibold text-text">未发现同 modId 重复安装</div>
           <p className="text-[11px] text-text-muted">仅基于有效的 GameBanana modId 判重，本地手工 Mod 不会误报。</p>
         </div>
       )
@@ -378,11 +384,11 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
           return (
             <div
               key={group.modId}
-              className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2"
+              className="rounded-xl border border-amber-500/20 bg-amber-500/[0.07] p-3 space-y-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-text">
-                  <Copy className="w-3.5 h-3.5 text-amber-500" />
+                <div className="flex items-center gap-2 text-xs font-semibold text-text">
+                  <Copy className="w-3.5 h-3.5 text-amber-500 align-neg-125" />
                   <span>modId #{group.modId}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -423,7 +429,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
         className="max-h-[calc(100vh-2rem)] overflow-y-auto"
         title={
           <span className="flex items-center space-x-2">
-            <HardDrive className="w-4 h-4 text-primary" />
+            <HardDrive className="w-4 h-4 text-primary align-neg-125" />
             <span>Mod 存储体检</span>
           </span>
         }
@@ -431,7 +437,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
         cancelText="关闭"
         footerStart={
           report ? (
-            <span className="text-[11px] text-text-muted font-mono">
+            <span className="text-[11px] text-text-muted font-mono tabular-nums-strict">
               上次扫描: {new Date(report.scannedAt).toLocaleTimeString()}
             </span>
           ) : null
@@ -439,20 +445,26 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
       >
         <div className="space-y-3">
           {/* 顶部总览与重新扫描 */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-surface-2/60 border border-border/80">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="primary" size="md">
-                总占用: <strong>{formatStorageBytes(report?.totalSize ?? 0)}</strong>
-              </Badge>
-              <Badge variant="default" size="md">
-                Mod: <strong className="text-text">{report?.modCount ?? 0}</strong>
-              </Badge>
-              <Badge variant="success" size="md">
-                已启用: <strong>{report?.enabledModCount ?? 0}</strong>
-              </Badge>
-              <Badge variant="default" size="md">
-                文件数: <strong className="text-text">{report?.totalFiles ?? 0}</strong>
-              </Badge>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-black/[0.025] p-3 dark:bg-white/[0.03]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-baseline gap-1 rounded-lg bg-primary/10 px-2.5 py-1 text-[11px] text-primary">
+                总占用:
+                <span className="font-semibold tabular-nums-strict">
+                  {formatStorageBytes(report?.totalSize ?? 0)}
+                </span>
+              </span>
+              <span className="inline-flex items-baseline gap-1 rounded-lg bg-black/[0.035] px-2.5 py-1 text-[11px] text-text-muted dark:bg-white/[0.05]">
+                Mod:
+                <span className="font-semibold tabular-nums-strict text-text">{report?.modCount ?? 0}</span>
+              </span>
+              <span className="inline-flex items-baseline gap-1 rounded-lg bg-success/10 px-2.5 py-1 text-[11px] text-success">
+                已启用:
+                <span className="font-semibold tabular-nums-strict">{report?.enabledModCount ?? 0}</span>
+              </span>
+              <span className="inline-flex items-baseline gap-1 rounded-lg bg-black/[0.035] px-2.5 py-1 text-[11px] text-text-muted dark:bg-white/[0.05]">
+                文件数:
+                <span className="font-semibold tabular-nums-strict text-text">{report?.totalFiles ?? 0}</span>
+              </span>
             </div>
 
             <Button
@@ -469,7 +481,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
 
           {/* 列表变化过期提示 */}
           {isStale && !scanning && (
-            <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl border border-amber-500/20 bg-amber-500/[0.07] text-amber-700 dark:text-amber-300 text-xs">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
                 <span className="truncate">
@@ -484,9 +496,9 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
 
           {/* 按角色汇总占用 */}
           {report && report.characterTotals.length > 0 && (
-            <div className="rounded-xl border border-border/70 bg-surface-2/40 px-3 py-2 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-text">
+            <div className="rounded-xl bg-black/[0.025] px-3 py-2 space-y-1.5 dark:bg-white/[0.03]">
+              <div className="flex items-center justify-between text-[11px] tabular-nums-strict">
+                <span className="font-semibold text-text">
                   角色占用汇总 ({report.characterTotals.length} 个角色)
                 </span>
                 <button
@@ -502,7 +514,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
                   {report.characterTotals.map((ct) => (
                     <span
                       key={ct.characterName}
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] bg-surface border border-border/70 text-text"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/[0.04] text-[11px] text-text tabular-nums-strict dark:bg-white/[0.06]"
                     >
                       <span className="font-semibold">{ct.characterName}</span>
                       <span className="text-text-muted font-mono">
@@ -517,7 +529,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
 
           {/* 异常警告 */}
           {report && report.warnings.length > 0 && (
-            <div className="rounded-xl bg-surface-2/70 border border-border/80 px-3.5 py-2 text-xs">
+            <div className="rounded-xl bg-black/[0.025] px-3.5 py-2 text-xs dark:bg-white/[0.03]">
               <button
                 type="button"
                 onClick={() => setShowWarnings((prev) => !prev)}
@@ -575,7 +587,7 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
             ) : report && filteredList.length === 0 ? (
               <div className="py-10 flex flex-col items-center justify-center text-center space-y-2">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500" />
-                <div className="text-xs font-bold text-text">
+                <div className="text-xs font-semibold text-text">
                   {filterTab === 'emptyShell'
                     ? '未发现可疑空壳目录'
                     : filterTab === 'longPath'

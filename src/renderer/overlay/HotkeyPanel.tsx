@@ -234,7 +234,7 @@ export const HotkeyPanel: React.FC<HotkeyPanelProps> = ({
                     <div
                       key={`${h.name}-${h.keys.join('+')}-${idx}`}
                       onClick={() => onTriggerHotkey(h)}
-                      className="p-2 rounded-xl bg-surface hover:bg-surface-2 border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-[0.99] select-none group"
+                      className="p-2 rounded-lg bg-black/[0.025] hover:bg-black/[0.055] dark:bg-white/[0.03] dark:hover:bg-white/[0.06] transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-[0.99] select-none group"
                       title={
                         isGamepad
                           ? `${h.name} (手柄按键，请使用手柄触发)`
@@ -255,7 +255,7 @@ export const HotkeyPanel: React.FC<HotkeyPanelProps> = ({
                               </span>
                             )}
                             {typeLabel && (
-                              <span className="text-[9px] font-semibold text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded-full shrink-0">
+                              <span className="text-[9px] font-medium text-text-muted bg-black/[0.045] dark:bg-white/[0.07] px-1 py-0.5 rounded-full shrink-0">
                                 {typeLabel}
                               </span>
                             )}
