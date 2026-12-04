@@ -810,4 +810,17 @@ describe('CDS 原子组件与基础控件测试', () => {
       ).toHaveLength(6)
     })
   })
+
+  describe('Header 顶栏组件尺寸一致性', () => {
+    const headerSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/components/Header.tsx'),
+      'utf8'
+    )
+
+    it('游戏选择框与中间导航、右侧按钮统一使用 32px (md) 规格', () => {
+      expect(headerSource).toMatch(/size="md"\s+className="w-40 xl:w-44 font-semibold"/)
+      expect(headerSource).toContain('popupClassName="w-52"')
+      expect(headerSource).not.toContain('size="sm"')
+    })
+  })
 })

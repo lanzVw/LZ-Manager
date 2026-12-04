@@ -181,7 +181,7 @@ export const Header: React.FC<HeaderProps> = ({
                 )
               }
             })}
-            size="sm"
+            size="md"
             className="w-40 xl:w-44 font-semibold"
             popupClassName="w-52"
           />
