@@ -103,7 +103,7 @@ const TAB_METADATA: Record<
     title: '界面外观与窗口交互',
     description:
       '定制客户端视觉调色板与窗口生命周期行为。支持一键快速切换浅色与黑夜模式，自定义关闭行为以保持游戏内热键秒级响应。',
-    icon: <Palette className="w-24 h-24 stroke-[1.2]" />,
+    icon: <Palette className="w-11 h-11 stroke-[1.25]" />,
     guides: [
       {
         title: '任务栏最小化模式',
@@ -127,7 +127,7 @@ const TAB_METADATA: Record<
     title: '游戏库与目录映射',
     description:
       '配置当前目标游戏的本体程序位置、Mods 存放目录及 3DMigoto 专属启动注入模式；管理主界面顶栏展示的游戏列表。',
-    icon: <Folder className="w-24 h-24 stroke-[1.2]" />,
+    icon: <Folder className="w-11 h-11 stroke-[1.25]" />,
     guides: [
       {
         title: '游戏本体程序 (Game Executable)',
@@ -151,7 +151,7 @@ const TAB_METADATA: Record<
     title: '3DMigoto 环境与修复引擎',
     description:
       'DirectX 运行库注入健康度诊断、Mod 数值持久化状态记忆桥，以及应对游戏版本更新的 Hash 修复规则引擎。',
-    icon: <Wrench className="w-24 h-24 stroke-[1.2]" />,
+    icon: <Wrench className="w-11 h-11 stroke-[1.25]" />,
     guides: [
       {
         title: 'DirectX 注入环境 (DLL)',
@@ -175,7 +175,7 @@ const TAB_METADATA: Record<
     title: '关于 LZ Manager',
     description:
       '面向 Windows 的 3DMigoto / XXMI Mod 管理器，支持绝区零、鸣潮、崩坏：星穹铁道、明日方舟：终末地与原神。',
-    icon: <Info className="w-24 h-24 stroke-[1.2]" />,
+    icon: <Info className="w-11 h-11 stroke-[1.25]" />,
     guides: []
   }
 }
@@ -561,11 +561,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
         {/* Claude 风格 Context Banner (顶部概览与可展开详细指南) */}
         <div className="relative overflow-hidden rounded-2xl border border-black/[0.06] bg-surface p-5 shadow-cds-sm transition-all duration-200 dark:border-white/[0.08]">
-          {/* 背景水印图标 */}
-          <div className="absolute -right-3 -bottom-3 text-primary/[0.05] dark:text-primary/[0.07] pointer-events-none select-none">
-            {activeMeta.icon}
-          </div>
-
           <div className="relative z-10 space-y-2">
             <div className="flex items-center justify-between gap-3">
               <h3 className="min-w-0 text-base font-semibold text-text tracking-tight text-balance-native">
@@ -574,21 +569,31 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </HoverHint>
               </h3>
 
-              {activeMeta.guides.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowGuide(!showGuide)}
-                  className="shrink-0 inline-flex items-center space-x-1.5 rounded-lg bg-black/[0.035] px-3 py-1.5 text-xs font-medium text-text-muted transition duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-black/[0.055] hover:text-text active:scale-95 cursor-pointer select-none dark:bg-white/[0.045] dark:hover:bg-white/[0.07]"
+              <div className="flex shrink-0 items-center gap-3">
+                {/* 缩小水印尺寸并移入操作区左侧，避免负边距与单行高度导致四边裁切 */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none -my-3 text-primary/[0.08] dark:text-primary/[0.11]"
                 >
-                  <BookOpen className="w-3.5 h-3.5 align-neg-125 text-primary" />
-                  <span>{showGuide ? '收起功能指南' : '功能指南与说明'}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 align-neg-125 transition-transform duration-200 ${
-                      showGuide ? 'rotate-180 text-primary' : ''
-                    }`}
-                  />
-                </button>
-              )}
+                  {activeMeta.icon}
+                </div>
+
+                {activeMeta.guides.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGuide(!showGuide)}
+                    className="shrink-0 inline-flex items-center space-x-1.5 rounded-lg bg-black/[0.035] px-3 py-1.5 text-xs font-medium text-text-muted transition duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-black/[0.055] hover:text-text active:scale-95 cursor-pointer select-none dark:bg-white/[0.045] dark:hover:bg-white/[0.07]"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 align-neg-125 text-primary" />
+                    <span>{showGuide ? '收起功能指南' : '功能指南与说明'}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 align-neg-125 transition-transform duration-200 ${
+                        showGuide ? 'rotate-180 text-primary' : ''
+                      }`}
+                    />
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* 可展开详细说明抽屉 */}
