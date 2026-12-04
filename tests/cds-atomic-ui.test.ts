@@ -315,6 +315,13 @@ describe('CDS 原子组件与基础控件测试', () => {
       expect(settingsSource).toContain('align-neg-125')
       expect(settingsSource).toContain('text-text-muted leading-relaxed')
     })
+
+    it('顶部横幅水印图标完整显示不裁切且不遮挡按钮', () => {
+      expect(settingsSource).not.toContain('w-24 h-24')
+      expect(settingsSource).not.toContain('-right-3 -bottom-3')
+      expect((settingsSource.match(/w-11 h-11 stroke-\[1\.25\]/g) || []).length).toBe(4)
+      expect(settingsSource).toContain('-my-3 text-primary/[0.08] dark:text-primary/[0.11]')
+    })
   })
 
   describe('PersistValueControl 紧凑控件', () => {
