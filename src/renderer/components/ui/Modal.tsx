@@ -125,7 +125,7 @@ export const Modal: React.FC<ModalProps> = ({
   return (
     <div
       onClick={handleOverlayClick}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 dark:bg-black/65 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+      className="no-drag fixed inset-0 z-50 flex items-center justify-center bg-black/45 dark:bg-black/65 backdrop-blur-sm p-4 animate-in fade-in duration-150"
     >
       <div
         ref={contentRef}
@@ -159,7 +159,7 @@ export const Modal: React.FC<ModalProps> = ({
             onClick={handleCloseRequest}
             disabled={loading}
             aria-label="关闭"
-            className="p-1.5 rounded-md text-text-muted hover:text-text hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-all duration-[80ms] ease-[cubic-bezier(.16,1,.3,1)] active:scale-[0.96] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center"
+            className="h-10 w-10 shrink-0 rounded-md text-text-muted hover:text-text hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-all duration-[80ms] ease-[cubic-bezier(.16,1,.3,1)] active:scale-[0.96] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center"
           >
             <X className="w-4 h-4 shrink-0 align-neg-125" />
           </button>
