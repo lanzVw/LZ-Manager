@@ -46,11 +46,11 @@ import {
   applyModRenames,
   applyRenameToItem,
   buildToggleRenames,
-  remapPinnedMods,
   remapModDetailsPaths,
   samePath,
   setModEnabledByFullPath
 } from '../utils/mods-patch'
+import { PINNED_MODS_KEY, readModPins, toggleModPin, migrateModPins } from '../utils/pinned-state'
 import { MoveModModal } from '../components/MoveModModal'
 import { PersistValueControl } from '../components/PersistValueControl'
 import { CharacterAvatar } from './CharacterAvatar'
@@ -197,22 +197,12 @@ export const OverlayApp: React.FC = () => {
   const [parsedHotkeys, setParsedHotkeys] = useState<ParsedHotkey[]>([])
   const [preparingPersistHotkeys, setPreparingPersistHotkeys] = useState<boolean>(false)
   const [showMoveModal, setShowMoveModal] = useState<boolean>(false)
-  const [pinnedMods, setPinnedMods] = useState<Record<string, boolean>>(() => {
-    try {
-      const saved = localStorage.getItem('lz-overlay-pinned-mods')
-      if (saved) return JSON.parse(saved)
-
-      // 旧版本用收藏实现排序，升级后迁移一次，避免已有条目丢失
-      const legacy = localStorage.getItem('lz-marked-mods')
-      if (!legacy) return {}
-      const migrated = JSON.parse(legacy)
-      localStorage.setItem('lz-overlay-pinned-mods', JSON.stringify(migrated))
-      localStorage.removeItem('lz-marked-mods')
-      return migrated
-    } catch {
-      return {}
-    }
-  })
+  const [pinnedMods, setPinnedMods] = useState<Record<string, boolean>>(readModPins)
+  useEffect(() => {
+    const sync = (event: StorageEvent) => { if (!event.key || event.key === PINNED_MODS_KEY) setPinnedMods(readModPins()) }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
 
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const lastGamepadInputTime = useRef<number>(0)
@@ -991,13 +981,7 @@ export const OverlayApp: React.FC = () => {
 
     const renames = buildToggleRenames(mod.fullPath, res, nextState)
     setModsData((prev) => applyModRenames(prev, renames))
-    setPinnedMods((prev) => {
-      const next = remapPinnedMods(prev, renames)
-      if (next !== prev) {
-        try { localStorage.setItem('lz-overlay-pinned-mods', JSON.stringify(next)) } catch (_) {}
-      }
-      return next
-    })
+    setPinnedMods(migrateModPins(renames))
     setActiveDetailMod((prev: any) => {
       if (!prev) return prev
       const rename = renames.find((item) => samePath(item.oldFullPath, prev.fullPath))
@@ -1302,18 +1286,7 @@ export const OverlayApp: React.FC = () => {
   // 置顶此 Mod
   const handleTogglePin = (modFullPath: string) => {
     const willPin = !pinnedMods[modFullPath]
-    setPinnedMods((prev) => {
-      const next = { ...prev }
-      if (next[modFullPath]) {
-        delete next[modFullPath]
-      } else {
-        next[modFullPath] = true
-      }
-      try {
-        localStorage.setItem('lz-overlay-pinned-mods', JSON.stringify(next))
-      } catch (_) {}
-      return next
-    })
+    setPinnedMods(toggleModPin(modFullPath))
     showToast(willPin ? '已置顶' : '已取消置顶')
   }
 

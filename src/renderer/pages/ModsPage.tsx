@@ -20,7 +20,7 @@ import {
   ArrowUpCircle,
   Keyboard,
   HardDrive,
-  RotateCcw
+  RotateCcw, Pin, Wrench, ExternalLink
 } from 'lucide-react'
 import { CharacterConflictReport, ModConflictSummary, AppearanceSection, ToggleModResult } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
@@ -42,6 +42,10 @@ import { MoveModModal } from '../components/MoveModModal'
 import { HotkeyConflictModal } from '../components/HotkeyConflictModal'
 import { StorageHealthModal } from '../components/StorageHealthModal'
 import { ModCard } from '../components/mods/ModCard'
+import { FixResultModal } from '../components/mods/FixResultModal'
+import { ContextMenu, type ContextMenuItem } from '../components/ui/ContextMenu'
+import { PINNED_MODS_KEY, PINNED_CHARACTERS_KEY, readModPins, readCharacterPins, toggleModPin, toggleCharacterPin, migrateModPins, removeModPin, sortPinned } from '../utils/pinned-state'
+import { buildToggleRenames } from '../utils/mods-patch'
 
 // 列表页的视图状态：进入 Mod 详情页时本组件会被卸载，只有提升到 App 才能在返回时原样还原
 export interface ModsViewState {
@@ -79,6 +83,7 @@ interface ModsPageProps {
   onToggleMod: (charName: string, modName: string, enabled: boolean) => Promise<ToggleModResult>
   onSelectMod: (modFullPath: string) => void
   onNavigateTab?: (tab: string) => void
+  onNavigateCharacterMarket?: (name: string) => void
   activeGame?: any
   viewState: ModsViewState
   onViewStateChange: (patch: Partial<ModsViewState>) => void
@@ -148,6 +153,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
   onToggleMod,
   onSelectMod,
   onNavigateTab,
+  onNavigateCharacterMarket,
   activeGame,
   viewState,
   onViewStateChange,
@@ -219,6 +225,28 @@ export const ModsPage: React.FC<ModsPageProps> = ({
   const [conflictsMap, setConflictsMap] = useState<Record<string, CharacterConflictReport>>({})
   const [checkingUpdates, setCheckingUpdates] = useState<boolean>(false)
   const toast = useToast()
+  const [pinnedMods, setPinnedMods] = useState(readModPins)
+  const [pinnedCharacters, setPinnedCharacters] = useState(readCharacterPins)
+  const [context, setContext] = useState<{ x: number; y: number; kind: 'mod' | 'character'; item: any } | null>(null)
+  const [renameTarget, setRenameTarget] = useState<any>(null)
+  const [renameName, setRenameName] = useState('')
+  const [trashTarget, setTrashTarget] = useState<any>(null)
+  const [fixResult, setFixResult] = useState<any>(null)
+  const [busy, setBusy] = useState(false)
+  const closeContext = useCallback(() => setContext(null), [])
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (!event.key || event.key === PINNED_MODS_KEY) setPinnedMods(readModPins())
+      if (!event.key || event.key === PINNED_CHARACTERS_KEY) setPinnedCharacters(readCharacterPins())
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
+  const openContext = (event: React.MouseEvent, kind: 'mod' | 'character', item: any) => {
+    event.preventDefault(); event.stopPropagation()
+    setContext({ x: event.clientX, y: event.clientY, kind, item })
+  }
+
   const [characterAccentRgb, setCharacterAccentRgb] = useState<string>(
     theme === 'dark' ? DEFAULT_DARK_PRIMARY_RGB : DEFAULT_PRIMARY_RGB
   )
@@ -561,8 +589,8 @@ export const ModsPage: React.FC<ModsPageProps> = ({
       })
     }
 
-    return list
-  }, [characters, searchChar, charFilter, charSort])
+    return sortPinned(list, (c) => Boolean(pinnedCharacters[activeGame?.id]?.[c.name]))
+  }, [characters, searchChar, charFilter, charSort, pinnedCharacters, activeGame?.id])
 
   // 可更新模组统计：只统计当前数据里仍存在的 Mod，避免已删除/改名的条目继续占计数
   const updatesCount = useMemo(() => {
@@ -657,8 +685,8 @@ export const ModsPage: React.FC<ModsPageProps> = ({
       list.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
     }
 
-    return list
-  }, [modsData, selectedChar, searchMod, conflictFilterOnly, brokenFilterOnly, effectiveUpdateFilterOnly, updatesMap, conflictsMap, selectedSectionId, modSort])
+    return sortPinned(list, (m) => Boolean(pinnedMods[m.fullPath]))
+  }, [modsData, selectedChar, searchMod, conflictFilterOnly, brokenFilterOnly, effectiveUpdateFilterOnly, updatesMap, conflictsMap, selectedSectionId, modSort, pinnedMods])
 
   // 失效模组统计
   const brokenModsCount = useMemo(() => {
@@ -764,7 +792,9 @@ export const ModsPage: React.FC<ModsPageProps> = ({
 
     try {
       for (const item of brokenToDisable) {
-        await onToggleMod(item.charName, item.modName, false)
+        const mod = (modsData[item.charName] || []).find((m) => m.name === item.modName)
+        const result = await onToggleMod(item.charName, item.modName, false)
+        if (mod && result?.success) setPinnedMods(migrateModPins(buildToggleRenames(mod.fullPath, result, false)))
       }
       toast.success(`已停用 ${brokenToDisable.length} 个失效模组`, '已恢复为停用状态，防止进游戏报错')
     } catch (err: any) {
@@ -776,11 +806,13 @@ export const ModsPage: React.FC<ModsPageProps> = ({
     const id = `${charName}::${modName}`
     setTogglingId(id)
     try {
-      await onToggleMod(charName, modName, !currentState)
+      const mod = (modsData[charName] || []).find((m) => m.name === modName)
+      const result = await onToggleMod(charName, modName, !currentState)
+      if (mod && result?.success) setPinnedMods(migrateModPins(buildToggleRenames(mod.fullPath, result, !currentState)))
     } finally {
       setTogglingId(null)
     }
-  }, [onToggleMod])
+  }, [onToggleMod, modsData])
 
   // 以下回调经 useCallback 稳定引用，供 React.memo 的 ModCard 使用
   const handleCardSelect = useCallback((modFullPath: string) => {
@@ -803,6 +835,65 @@ export const ModsPage: React.FC<ModsPageProps> = ({
   const totalModsInAll = useMemo(() => {
     return characters.reduce((acc, c) => acc + c.total, 0)
   }, [characters])
+
+
+  const refreshMaintenance = () => { onRefresh(); loadConflicts() }
+  const performRename = async (restore = false) => {
+    if (!renameTarget || busy) return
+    const next = renameName.trim()
+    if (!restore && !next) { toast.error('名称不能为空'); return }
+    if (!restore && next === renameTarget.name) { setRenameTarget(null); return }
+    setBusy(true)
+    try {
+      const result = restore ? await window.lz.restoreOriginalModName(renameTarget.fullPath) : await window.lz.renameMod(renameTarget.fullPath, next)
+      if (!result?.success) { toast.error('重命名失败', result?.error || '未知错误'); return }
+      if (result.newPath) setPinnedMods(migrateModPins([{ oldFullPath: renameTarget.fullPath, newFullPath: result.newPath, enabled: renameTarget.enabled }]))
+      toast.success(restore ? '已恢复原名' : '重命名成功')
+      setRenameTarget(null); refreshMaintenance()
+    } catch (error: any) { toast.error('重命名失败', error?.message) } finally { setBusy(false) }
+  }
+  const contextGroups = (): ContextMenuItem[][] => {
+    if (!context) return []
+    const item = context.item
+    const icon = (node: React.ReactNode) => node
+    if (context.kind === 'character') return [[
+      { label: pinnedCharacters[activeGame?.id]?.[item.name] ? '取消置顶' : '置顶角色', icon: icon(<Pin size={14} />), onSelect: () => { if (activeGame?.id) setPinnedCharacters(toggleCharacterPin(activeGame.id, item.name)) } },
+      { label: '打开角色模组目录', icon: icon(<FolderOpen size={14} />), onSelect: async () => { try { const r = await window.lz.openCharacterFolder(item.name); if (!r?.success) toast.error('打开目录失败', r?.error || '目录不可用') } catch (e: any) { toast.error('打开目录失败', e.message) } } },
+      { label: '去 Mod 市场查找', icon: icon(<Globe size={14} />), onSelect: () => onNavigateCharacterMarket?.(item.name) },
+      { label: '停用该角色全部 Mod', disabled: item.enabled === 0, icon: icon(<XCircle size={14} />), onSelect: async () => {
+        let ok = 0, failed = 0
+        for (const mod of (modsData[item.name] || []).filter((m) => m.enabled)) {
+          try { const r = await onToggleMod(item.name, mod.name, false); if (r?.success) { ok++; setPinnedMods(migrateModPins(buildToggleRenames(mod.fullPath, r, false))) } else failed++ } catch (_) { failed++ }
+        }
+        if (failed) toast.warning(`已停用 ${ok} 个模组`, `${failed} 个停用失败或取消`)
+        else toast.success(`已停用 ${ok} 个模组`)
+        refreshMaintenance()
+      } }
+    ]]
+    const source = typeof item.sourceUrl === 'string' && /^https?:\/\/(?:www\.)?gamebanana\.com(?:[/:?#]|$)/i.test(item.sourceUrl) ? item.sourceUrl : ''
+    const online: ContextMenuItem[] = []
+    if (item.modId) online.push({ label: '检查此 Mod 更新', icon: icon(<RefreshCw size={14} />), onSelect: async () => {
+      try {
+        const meta = await window.lz.getModsBatchDetails([item.fullPath])
+        const info = meta?.[item.fullPath]
+        const result = await window.lz.checkModUpdate({ modId: item.modId, localDate: item.mtime || info?.lastUpdated, localVersion: info?.version })
+        if (!result || result.success === false || result.error) { toast.error('检查更新失败', result?.error || '未取得检查结果'); return }
+        setUpdatesMap((prev) => ({ ...prev, [item.fullPath]: result }))
+        if (result.hasUpdate) toast.success('发现新版本', result.remoteVersion || '作者发布了更新')
+        else toast.info('当前已是最新')
+      } catch (e: any) { toast.error('检查更新失败', e.message) }
+    } })
+    if (source || item.modId) online.push({ label: '在浏览器打开原帖', icon: icon(<ExternalLink size={14} />), onSelect: () => { void window.lz.openExternalUrl(source || `https://gamebanana.com/mods/${item.modId}`) } })
+    return [[
+      { label: pinnedMods[item.fullPath] ? '取消置顶' : '置顶模组', icon: icon(<Pin size={14} />), onSelect: () => setPinnedMods(toggleModPin(item.fullPath)) },
+      { label: '打开模组目录', icon: icon(<FolderOpen size={14} />), onSelect: () => { void window.lz.openModFolder(item.fullPath) } },
+      { label: '重命名', icon: icon(<Edit2 size={14} />), onSelect: () => { setRenameName(item.name); setRenameTarget(item) } }
+    ], [
+      { label: '执行 Mod 修复', disabled: !item.hasIni, icon: icon(<Wrench size={14} />), onSelect: async () => { try { const result = await window.flairx.fixRunMod({ modFullPath: item.fullPath, characterName: item.charName, modName: item.name, gameId: activeGame?.id }); setFixResult(result || { success: false, error: '未取得修复结果' }); refreshMaintenance() } catch (e: any) { toast.error('修复失败', e.message) } } },
+      { label: '重置 INI', icon: icon(<RotateCcw size={14} />), onSelect: async () => { try { const r = await window.flairx.resetModIni({ modFullPath: item.fullPath, characterName: item.charName, modName: item.name }); if (r?.success) { toast.success('重置完成', `已还原 ${r.restoredCount} 个 INI 文件`); refreshMaintenance() } else toast.error('重置失败', r?.error || '未知错误') } catch (e: any) { toast.error('重置失败', e.message) } } },
+      { label: item.modBroken ? '取消失效标记' : '标记为失效', icon: icon(<AlertOctagon size={14} />), onSelect: async () => { try { const r = await window.lz.setModBrokenStatus(item.fullPath, !item.modBroken); if (r?.success) { toast.success(item.modBroken ? '已取消失效标记' : '已标记为失效'); refreshMaintenance() } else toast.error('操作失败') } catch (e: any) { toast.error('操作失败', e.message) } } }
+    ], online, [{ label: '移入回收站', icon: icon(<Trash2 size={14} />), danger: true, onSelect: () => setTrashTarget(item) }]]
+  }
 
   // 外观分区卡片共享样式：柔和表面层级 + 单层发丝边，避免锐利外框
   const getSectionCardClass = (isSelected: boolean) =>
@@ -960,6 +1051,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     key={c.name}
                     type="button"
                     onClick={() => setSelectedChar(c.name)}
+                    onContextMenu={(e) => openContext(e, 'character', c)}
                     className={`w-full h-11 flex items-center justify-between px-2.5 rounded-control text-xs font-semibold transition-all duration-fast group border border-transparent text-left cursor-pointer ${
                       isSelected
                         ? 'bg-primary/[0.09] dark:bg-primary/[0.15] text-primary'
@@ -978,7 +1070,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                       <span className={`truncate tracking-wide font-title font-bold text-xs ${
                         !hasMods && !isSelected ? 'text-text-muted' : ''
                       }`}>
-                        {c.name}
+                        {c.name} {pinnedCharacters[activeGame?.id]?.[c.name] && <Pin className="inline w-3 h-3 align-neg-125 text-primary" aria-label="已置顶" />}
                       </span>
                     </div>
 
@@ -1015,6 +1107,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                     key={c.name}
                     type="button"
                     onClick={() => setSelectedChar(c.name)}
+                    onContextMenu={(e) => openContext(e, 'character', c)}
                     className={`group relative flex flex-col p-1.5 rounded-control border transition-all text-left cursor-pointer overflow-hidden ${
                       isSelected
                         ? 'bg-primary/[0.09] dark:bg-primary/[0.15] border-primary/30'
@@ -1044,7 +1137,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
 
                     <div className="mt-1 px-0.5 flex items-center justify-between">
                       <span className={`text-xs font-title font-bold truncate ${isSelected ? 'text-primary' : 'text-text'}`}>
-                        {c.name}
+                        {c.name} {pinnedCharacters[activeGame?.id]?.[c.name] && <Pin className="inline w-3 h-3 align-neg-125 text-primary" aria-label="已置顶" />}
                       </span>
                       {isSelected && (
                         <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0 ml-1" />
@@ -1536,6 +1629,8 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                 <ModCard
                   key={`${mod.charName}::${mod.name}`}
                   mod={mod}
+                  pinned={Boolean(pinnedMods[mod.fullPath])}
+                  onContextMenu={(e) => openContext(e, 'mod', mod)}
                   isToggling={togglingId === `${mod.charName}::${mod.name}`}
                   conflict={getModConflict(mod.charName, mod.name)}
                   updateItem={updatesMap[mod.fullPath]}
@@ -1552,6 +1647,17 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         </ScrollContainer>
       </main>
 
+      {context && <ContextMenu position={context} groups={contextGroups()} onClose={closeContext} />}
+      <Modal isOpen={Boolean(renameTarget)} onClose={() => setRenameTarget(null)} title="重命名模组" confirmText="保存" cancelText="取消" onConfirm={() => void performRename()} loading={busy}>
+        <Input value={renameName} onChange={(e) => setRenameName(e.target.value)} autoFocus onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void performRename() }} />
+        {renameTarget?.originalName && renameTarget.originalName !== renameTarget.name && <div className="mt-3 text-xs text-text-muted">原名：{renameTarget.originalName} <button type="button" className="text-primary hover:underline cursor-pointer" onClick={() => void performRename(true)}>恢复原名</button></div>}
+      </Modal>
+      <Modal isOpen={Boolean(trashTarget)} onClose={() => setTrashTarget(null)} title="移入回收站" variant="danger" confirmText="移入回收站" cancelText="取消" loading={busy} onConfirm={async () => {
+        if (!trashTarget || busy) return
+        setBusy(true)
+        try { const r = await window.lz.trashMod(trashTarget.fullPath); if (r?.success) { setPinnedMods(removeModPin(trashTarget.fullPath)); toast.success('已移入回收站'); setTrashTarget(null); refreshMaintenance() } else toast.error('移入回收站失败', r?.error || '未知错误') } catch (e: any) { toast.error('移入回收站失败', e.message) } finally { setBusy(false) }
+      }}>确定将「{trashTarget?.name}」移入回收站吗？</Modal>
+      <FixResultModal isOpen={Boolean(fixResult)} result={fixResult} scopeLabel="当前模组" onClose={() => setFixResult(null)} />
       {/* 新建外观分区模态框 */}
 
       <Modal
@@ -1663,7 +1769,8 @@ export const ModsPage: React.FC<ModsPageProps> = ({
           modFullPath={moveTargetMod.fullPath}
           currentCharacter={moveTargetMod.charName}
           activeGameId={activeGame?.id}
-          onSuccess={() => {
+          onSuccess={(newPath) => {
+            if (newPath) setPinnedMods(migrateModPins([{ oldFullPath: moveTargetMod.fullPath, newFullPath: newPath, enabled: moveTargetMod.enabled }]))
             onRefresh()
             loadConflicts()
           }}

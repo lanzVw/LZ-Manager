@@ -6,6 +6,7 @@ import {
   FolderInput,
   Image as ImageIcon,
   Layers,
+  Pin,
   XCircle,
   Zap
 } from 'lucide-react'
@@ -22,6 +23,8 @@ export interface ModCardProps {
   updateItem: any
   selectedChar: string
   sections: AppearanceSection[]
+  pinned?: boolean
+  onContextMenu?: (event: React.MouseEvent) => void
   onSelect: (modFullPath: string) => void
   onToggle: (charName: string, modName: string, currentState: boolean) => void
   onMoveSection: (mod: any, nextSectionId: string) => void
@@ -36,6 +39,8 @@ const ModCardBase: React.FC<ModCardProps> = ({
   updateItem,
   selectedChar,
   sections,
+  pinned,
+  onContextMenu,
   onSelect,
   onToggle,
   onMoveSection,
@@ -59,6 +64,7 @@ const ModCardBase: React.FC<ModCardProps> = ({
       hoverable
       selected={mod.enabled}
       onClick={() => onSelect(mod.fullPath)}
+      onContextMenu={onContextMenu}
       className={`overflow-hidden flex flex-col group ${
         isBroken
           ? 'border-danger/50'
@@ -148,6 +154,7 @@ const ModCardBase: React.FC<ModCardProps> = ({
             className="text-xs font-semibold text-text line-clamp-2 leading-relaxed group-hover:text-primary transition-colors"
             title={mod.name}
           >
+            {pinned && <Pin className="inline w-3 h-3 mr-1 align-neg-125 text-primary" aria-label="已置顶" />}
             {mod.name}
           </h3>
           {isBroken && mod.brokenReason && (

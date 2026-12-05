@@ -81,3 +81,9 @@ export const resolveCharacterLabel = (
   )
   return first ? first.trim() : fallback
 }
+
+export const findMarketCharacter = (characters: any[], name: string): any | undefined => {
+  const lookup = buildCharacterLabelLookup(characters)
+  const canonical = lookup.byName.get(normalizeLabelKey(name))
+  return canonical ? characters.find((c) => c.name === canonical) : undefined
+}

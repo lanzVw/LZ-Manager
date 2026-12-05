@@ -11,6 +11,8 @@ import { Modal } from './components/ui/Modal'
 import { Badge } from './components/ui/Badge'
 import { UploadCloud } from 'lucide-react'
 import { useToast } from './components/ui/Toast'
+import { migrateModPins } from './utils/pinned-state'
+import { buildToggleRenames } from './utils/mods-patch'
 import { omitUpdateEntry } from './utils/modUpdateFilter'
 import type { ModsUpdatesMap } from './utils/modUpdateFilter'
 import type { BaseModDependent, ToggleModResult } from '../core/types'
@@ -25,6 +27,7 @@ export default function App() {
   const [loadingMods, setLoadingMods] = useState<boolean>(false)
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false)
   const [importTarget, setImportTarget] = useState<{ archivePath: string; inspection: any } | null>(null)
+  const [marketInitialCharacter, setMarketInitialCharacter] = useState<string | null>(null)
   const [marketInitialModId, setMarketInitialModId] = useState<number | null>(null)
   const [marketInitialSearch, setMarketInitialSearch] = useState<string>('')
   const [marketInitialScope, setMarketInitialScope] = useState<'all' | 'author'>('all')
@@ -309,6 +312,8 @@ export default function App() {
       }
 
       if (res?.success) {
+        const mod = (modsData[charName] || []).find((item) => item.name === modName)
+        if (mod) migrateModPins(buildToggleRenames(mod.fullPath, res, enabled))
         await scanMods()
         // 启用/停用会改目录名，详情页不能继续拿着旧路径；只有当前选中的正是它时才跟随
         if (res.newFullPath && selectedModPath) {
@@ -416,12 +421,14 @@ export default function App() {
               onRenamed={async (newPath: string) => {
                 // 目录已改名，旧路径失效：把导航指向新路径并留在详情页，
                 // 同时刷新列表数据，避免返回角色库时看到旧名字
+                if (selectedModPath) migrateModPins([{ oldFullPath: selectedModPath, newFullPath: newPath, enabled: true }])
                 setSelectedModPath(newPath)
                 await scanMods()
               }}
               onToggleActive={handleToggleMod}
               onNavigateToMarket={(modId, searchKeyword, searchScope) => {
                 setSelectedModPath(null)
+                setMarketInitialCharacter(null)
                 setMarketInitialModId(modId || null)
                 setMarketInitialSearch(searchKeyword || '')
                 setMarketInitialScope(searchKeyword ? searchScope ?? 'all' : 'all')
@@ -436,6 +443,7 @@ export default function App() {
               onToggleMod={handleToggleMod}
               onSelectMod={handleOpenModDetail}
               onNavigateTab={(tab) => setActiveTab(tab)}
+              onNavigateCharacterMarket={(name) => { setMarketInitialCharacter(name); setMarketInitialModId(null); setMarketInitialSearch(''); setMarketInitialScope('all'); setActiveTab('gamebanana') }}
               activeGame={activeGame}
               viewState={modsView}
               onViewStateChange={handleModsViewChange}
@@ -448,10 +456,12 @@ export default function App() {
           <GameBananaPage
             activeGame={activeGame}
             onInstallSuccess={handleModInstalled}
+            initialCharacterName={marketInitialCharacter}
             initialModId={marketInitialModId}
             initialSearchTerm={marketInitialSearch}
             initialSearchScope={marketInitialScope}
             onClearInitialNav={() => {
+              setMarketInitialCharacter(null)
               setMarketInitialModId(null)
               setMarketInitialSearch('')
               setMarketInitialScope('all')

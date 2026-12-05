@@ -281,11 +281,18 @@ export class ModEngine {
             let modBroken = false
             let brokenReason: string | undefined = undefined
             let explicitBaseMod = false
+            let modId: number | undefined
+            let sourceUrl: string | undefined
+            let originalName: string | undefined
 
             try {
               const metaPath = path.join(fullModPath, 'mod.json')
               if (fs.existsSync(metaPath)) {
                 const metaData = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+                if (Number.isSafeInteger(Number(metaData?.modId)) && Number(metaData.modId) > 0) modId = Number(metaData.modId)
+                const url = metaData?.sourceUrl || metaData?.url || metaData?.profileUrl || metaData?.gamebananaUrl
+                if (typeof url === 'string' && url.trim()) sourceUrl = url.trim()
+                if (typeof metaData?.originalName === 'string' && metaData.originalName.trim()) originalName = metaData.originalName
                 if (metaData?.appearanceSectionId) {
                   appearanceSectionId = metaData.appearanceSectionId
                 }
@@ -321,6 +328,9 @@ export class ModEngine {
               previewImages,
               fullPath: fullModPath,
               hasIni,
+              ...(modId ? { modId } : {}),
+              ...(sourceUrl ? { sourceUrl } : {}),
+              ...(originalName ? { originalName } : {}),
               mtime,
               appearanceSectionId,
               modBroken,

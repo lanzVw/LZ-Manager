@@ -62,6 +62,9 @@ export interface ModItem {
   previewImages: string[]
   fullPath: string
   hasIni: boolean
+  modId?: number
+  sourceUrl?: string
+  originalName?: string
   mtime: number
   appearanceSectionId?: string
   modBroken?: boolean

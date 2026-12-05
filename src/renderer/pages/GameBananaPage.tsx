@@ -42,7 +42,7 @@ import {
   isGameBananaFileInstalled
 } from '../utils/gamebanana-install'
 import { formatDate } from '../utils/gamebanana-format'
-import { buildCharacterLabelLookup, resolveCharacterLabel } from '../utils/gamebanana-character-label'
+import { buildCharacterLabelLookup, resolveCharacterLabel, findMarketCharacter } from '../utils/gamebanana-character-label'
 import { parseAuthorQuery, resolveSearchQuery, stripAuthorPrefix } from '../utils/gamebanana-search'
 import type { SearchScope } from '../utils/gamebanana-search'
 import {
@@ -59,6 +59,7 @@ import {
 interface GameBananaPageProps {
   activeGame: any
   onInstallSuccess?: (installedPath?: string) => void
+  initialCharacterName?: string | null
   initialModId?: number | null
   initialSearchTerm?: string
   initialSearchScope?: SearchScope
@@ -121,6 +122,7 @@ const pickPreviewUrl2x = (mod: any): string => {
 export const GameBananaPage: React.FC<GameBananaPageProps> = ({
   activeGame,
   onInstallSuccess,
+  initialCharacterName,
   initialModId,
   initialSearchTerm,
   initialSearchScope,
@@ -218,24 +220,46 @@ export const GameBananaPage: React.FC<GameBananaPageProps> = ({
     }
   }, [])
 
-  // 加载当前游戏的角色分类字典
-  useEffect(() => {
-    if (!activeGame) return
-    window.flairx.getGameBananaCharacters(activeGame.id).then((chars: any[]) => {
-      setCharacters(chars || [])
-      setSelectedCharId('all')
-    }).catch((err) => {
-      // 角色字典加载失败不应静默：至少把错误落到控制台便于定位
-      console.error('加载角色列表失败:', err)
-    })
-  }, [activeGame])
-
   // 搜索防抖：关键字停稳 400ms 后才写入 debouncedQuery，避免每次按键都重建请求
   const [debouncedQuery, setDebouncedQuery] = useState<string>(initialSearch)
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(searchTerm), 400)
     return () => clearTimeout(timer)
   }, [searchTerm])
+
+  const initialCharacterRef = useRef(initialCharacterName)
+  const clearInitialNavRef = useRef(onClearInitialNav)
+  clearInitialNavRef.current = onClearInitialNav
+
+  // 加载当前游戏的角色分类字典
+  useEffect(() => {
+    if (!activeGame) return
+    window.flairx.getGameBananaCharacters(activeGame.id).then((chars: any[]) => {
+      setCharacters(chars || [])
+      const initialCharacter = initialCharacterRef.current
+      const match = initialCharacter ? findMarketCharacter(chars || [], initialCharacter) : undefined
+      setMarketMode('characters')
+      setSelectedCharId(match ? String(match.id) : 'all')
+      if (initialCharacter && (!match || !match.gbCatId)) {
+        const keyword = match?.enName || initialCharacter
+        setSearchScope('all')
+        setSearchTerm(keyword)
+        setDebouncedQuery(keyword)
+      }
+      if (initialCharacter) { initialCharacterRef.current = null; clearInitialNavRef.current?.() }
+    }).catch((err) => {
+      // 角色字典加载失败不应静默：至少把错误落到控制台便于定位
+      console.error('加载角色列表失败:', err)
+      if (initialCharacterRef.current) {
+        const keyword = initialCharacterRef.current
+        setSearchScope('all')
+        setSearchTerm(keyword)
+        setDebouncedQuery(keyword)
+        initialCharacterRef.current = null
+        clearInitialNavRef.current?.()
+      }
+    })
+  }, [activeGame])
   const searchSeqRef = useRef<number>(0)
   const detailSeqRef = useRef<number>(0)
 
