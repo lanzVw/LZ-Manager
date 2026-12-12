@@ -22,7 +22,8 @@ LZ Manager 是一个面向 Windows 的 3DMigoto / XXMI Mod 管理器（Electron 
 - `src/main/` — Electron 主进程：`index.ts` 为入口并集中注册全部 IPC；`overlay-manager.ts`、`game-focus-service.ts`、`tray-manager.ts`、`controller-service.ts` 为独立服务类
 - `src/preload/index.ts` — 唯一的 IPC 桥，同时挂到 `window.lz` 与 `window.flairx`
 - `src/renderer/` — React 前端；`pages/` 主界面五个页面，`overlay/` 游戏内悬浮窗（同一 bundle，靠 URL hash 分流）
-- `resources/` — 随包携带的运行时资源（`binaries/` 7za/UnRAR/焦点助手、`fix/` 修复器 exe 与鸣潮修复规则（自 QAQ 管理器随包，含 GPL 许可文件）、`games/<id>/character-skins/catalog.json`、图标、字体）；打包后从 `process.resourcesPath` 读取
+- `resources/` — 随包携带的运行时资源（`binaries/` 7za/UnRAR/焦点辅助脚本、`fix/` 鸣潮修复规则与许可文件、`games/<id>/character-skins/catalog.json`、图标、字体）；打包后从 `process.resourcesPath` 读取
+- 修复器 exe 与 `binaries/QaqmKeyHelper.exe` 体积大，不纳入 Git；本地放回后仍会被 `extraResources` 打包，缺少 `QaqmKeyHelper.exe` 时热键派发降级到 `press_hotkey.ps1` / `press_f10.ps1`
 - `tests/` — vitest 用例，覆盖核心引擎（conflict-detector / iniParser / text-encoding / wuwa-fix-engine / ini-backup / restore-persist-bak / hotkey-dispatch / game-visibility）
 - `docs/` — 维护类文档；`scripts/` — 资源同步脚本
 
@@ -76,7 +77,7 @@ npm start
 ```
 
 - `npm run dev` 会并发起 Vite dev server + 三个 watch 构建 + Electron，仅开发时使用；`dev:renderer` 单独起 5173 端口
-- `npm run dist`（electron-builder 打 NSIS 安装包，读 `electron-builder.yml`）已在本机验证通过：产物在 `release/<version>/`，安装包为 `LZ-Manager-Setup-<version>.exe`，另有免安装的 `win-unpacked/`。当前体积约 183 MB，主要来自随包 `resources/`（修复器与 `dxcompiler.dll`）。该配置的 `publish: null` 表示 electron-builder 不自动上传，GitHub Release 资产需单独上传；当前没有代码签名证书，安装时 Windows 会提示「未知发布者」
+- `npm run dist`（electron-builder 打 NSIS 安装包，读 `electron-builder.yml`）已在本机验证通过：产物在 `release/<version>/`，安装包为 `LZ-Manager-Setup-<version>.exe`，另有免安装的 `win-unpacked/`。当前体积约 183 MB，主要来自随包 `resources/`（本地放置的修复器/QaqmKeyHelper.exe 与 `dxcompiler.dll`）。该配置的 `publish: null` 表示 electron-builder 不自动上传，GitHub Release 资产需单独上传；当前没有代码签名证书，安装时 Windows 会提示「未知发布者」
 
 ## 版本号与发版
 

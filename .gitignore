@@ -9,6 +9,10 @@ Thumbs.db
 .codebase-memory/
 /cache/
 
+# 体积大且可从上游单独获取的二进制，本地保留用于打包，不纳入 Git
+resources/fix/**/*.exe
+resources/binaries/QaqmKeyHelper.exe
+
 # scripts/ 下的 Python 同步脚本运行时产生的编译缓存
 __pycache__/
 *.pyc
