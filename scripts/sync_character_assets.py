@@ -239,12 +239,15 @@ def has_cover(char_dir):
     return False
 
 
-def save_cover_png(img, out_dir):
-    """官方头像原样保存为 PNG，同时产出渲染层可识别的多个文件名。"""
+def save_cover_images(img, out_dir):
+    """官方头像保存为 WebP，并清理旧的 PNG 副本。"""
     os.makedirs(out_dir, exist_ok=True)
+    for fname in ("_cover.webp", "avatar.webp", "gbicon.webp"):
+        img.save(os.path.join(out_dir, fname), "WEBP", quality=82, method=6)
     for fname in ("_cover.png", "avatar.png", "gbicon.png"):
-        img.save(os.path.join(out_dir, fname), "PNG", optimize=True)
-    img.save(os.path.join(out_dir, "_cover.webp"), "WEBP", quality=92, method=6)
+        legacy = os.path.join(out_dir, fname)
+        if os.path.exists(legacy):
+            os.remove(legacy)
 
 
 def sync_zzz_avatars(check_only=False):
@@ -289,7 +292,7 @@ def sync_zzz_avatars(check_only=False):
             img = Image.open(io.BytesIO(raw)).convert("RGBA")
             if img.size != ZZZ_COVER_SIZE:
                 img = img.resize(ZZZ_COVER_SIZE, Image.LANCZOS)
-            save_cover_png(img, os.path.join(IMAGES_DIR, "zzz", zh))
+            save_cover_images(img, os.path.join(IMAGES_DIR, "zzz", zh))
             print(f"[zzz] ✅ {zh}  {img.size}")
         except Exception as e:  # noqa: BLE001
             print(f"[zzz] ❌ {zh}: {type(e).__name__}: {e}")
@@ -380,7 +383,7 @@ def sync_endfield_avatars(check_only=False):
             img = Image.open(io.BytesIO(raw)).convert("RGBA")
             if img.size != ENDFIELD_COVER_SIZE:
                 img = img.resize(ENDFIELD_COVER_SIZE, Image.LANCZOS)
-            save_cover_png(img, os.path.join(IMAGES_DIR, "endfield", o["zh_norm"]))
+            save_cover_images(img, os.path.join(IMAGES_DIR, "endfield", o["zh_norm"]))
             print(f"[endfield] ✅ {o['zh_norm']}  {img.size}")
         except Exception as e:  # noqa: BLE001
             print(f"[endfield] ❌ {o['zh']}: {type(e).__name__}: {e}")

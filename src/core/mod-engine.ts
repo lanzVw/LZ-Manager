@@ -382,17 +382,19 @@ export class ModEngine {
       '_cover.webp',
       '_cover.png',
       '_cover.jpg',
-      'cover.png',
       'cover.webp',
+      'cover.png',
       'cover.jpg',
-      'avatar.png',
       'avatar.webp',
+      'avatar.png',
       'avatar.jpg',
       'portrait.webp',
       'portrait.png',
       '_portrait.webp',
       '_portrait.png',
+      'gbicon.webp',
       'gbicon.png',
+      'icon.webp',
       'icon.png'
     ]
 
@@ -1376,7 +1378,13 @@ export class ModEngine {
       '_cover.jpg',
       'cover.png',
       'cover.webp',
-      'avatar.png'
+      'avatar.webp',
+      'avatar.png',
+      'avatar.jpg',
+      'gbicon.webp',
+      'gbicon.png',
+      'icon.webp',
+      'icon.png'
     ]
     if (fs.existsSync(charPath)) {
       for (const ext of portraitExts) {

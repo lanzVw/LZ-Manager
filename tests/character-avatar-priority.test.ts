@@ -98,4 +98,16 @@ describe('角色头像优先级', () => {
 
     expect(avatars[charName]).toContain('resources')
   })
+
+  it('官方 gbicon.webp 可作为头像兜底', () => {
+    const charName = 'WebP角色'
+    const iconPath = path.join(officialRoot, 'zzz', charName, 'gbicon.webp')
+    fs.mkdirSync(path.dirname(iconPath), { recursive: true })
+    fs.writeFileSync(iconPath, '')
+
+    const engine = new ModEngine(modsRoot)
+    const avatars = engine.getCharacterAvatars('zzz')
+
+    expect(avatars[charName]).toBe(iconPath)
+  })
 })
