@@ -34,6 +34,7 @@ import {
   GAME_FOREGROUND_PID_MAX_AGE_SELF_MS
 } from '../core/hotkey-dispatch'
 import type { PresetApplyMode, PresetChangeReason } from '../core/types'
+import type { ModExclusivityMode } from '../core/types'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -120,7 +121,7 @@ const persistBridgeManager = new PersistBridgeManager()
 const persistHotkeyBridge = new PersistHotkeyBridge()
 const modEngine = new ModEngine(
   activeGame ? activeGame.modFolderPath : '',
-  configStore.getConfig().enableOptionAExclusive ?? true
+  configStore.getConfig().exclusivityMode ?? 'section'
 )
 const initialEnvRoot = getEnvRootForGame(activeGame)
 modEngine.setPersistBridge(
@@ -437,6 +438,17 @@ function broadcastPresetsChanged(reason: PresetChangeReason) {
   } catch (_) {}
 }
 
+function broadcastConfigChanged() {
+  const config = configStore.getConfig()
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('config:changed', config)
+  } catch (_) {}
+  try {
+    const overlayWin = overlayManager.getWindow()
+    if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('config:changed', config)
+  } catch (_) {}
+}
+
 overlayManager.setOnAutoSwitchGame((matchedGame: any) => {
   if (matchedGame && matchedGame.id) {
     applyActiveGame(matchedGame.id, 'auto-focus')
@@ -583,7 +595,7 @@ function setupIpc() {
   // 白名单校验：config patch 由渲染层传入，必须限制可写的键，
   // 防止被注入的渲染进程把 gamePath/modFolderPath 改成任意程序路径再借 game:launch 启动
   const APP_CONFIG_KEYS = new Set([
-    'activeGameId', 'characterUsage', 'serverUrl', 'enableOptionAExclusive',
+    'activeGameId', 'characterUsage', 'serverUrl', 'enableOptionAExclusive', 'exclusivityMode',
     'overlayHotkey', 'persistBridgeEnabled', 'persistBridgeCacheSize', 'closeAction',
     'closePromptRemembered',
     'theme', 'palette', 'characterSectionsByGame'
@@ -605,12 +617,19 @@ function setupIpc() {
     if ('overlayHotkey' in out && (typeof out.overlayHotkey !== 'string' || out.overlayHotkey.length > 64)) delete out.overlayHotkey
     if ('launchArgs' in out && typeof out.launchArgs !== 'string') delete out.launchArgs
     if ('hidden' in out && typeof out.hidden !== 'boolean') delete out.hidden
+    if ('enableOptionAExclusive' in out && typeof out.enableOptionAExclusive !== 'boolean') delete out.enableOptionAExclusive
+    if ('exclusivityMode' in out && !['section', 'character', 'off'].includes(out.exclusivityMode)) delete out.exclusivityMode
     return out
   }
 
   ipcMain.handle('config:get', () => configStore.getConfig())
   ipcMain.handle('config:updateApp', (_, patch: any) => {
     const safe = sanitizePatch(patch, APP_CONFIG_KEYS)
+    if (safe.exclusivityMode !== undefined) {
+      safe.enableOptionAExclusive = safe.exclusivityMode !== 'off'
+    } else if (safe.enableOptionAExclusive !== undefined) {
+      safe.exclusivityMode = safe.enableOptionAExclusive ? 'section' : 'off'
+    }
     configStore.updateAppConfig(safe)
     if (safe.persistBridgeEnabled !== undefined) {
       modEngine.setPersistBridgeEnabled(safe.persistBridgeEnabled)
@@ -618,9 +637,10 @@ function setupIpc() {
     if (safe.persistBridgeCacheSize !== undefined) {
       modEngine.setPersistBridgeCacheSize(safe.persistBridgeCacheSize)
     }
-    if (safe.enableOptionAExclusive !== undefined) {
-      modEngine.setOptionAExclusive(safe.enableOptionAExclusive)
+    if (safe.exclusivityMode !== undefined) {
+      modEngine.setExclusivityMode(safe.exclusivityMode as ModExclusivityMode)
     }
+    broadcastConfigChanged()
     return { success: true, config: configStore.getConfig() }
   })
   ipcMain.handle('config:setActiveGame', (_, gameId: string) => {
@@ -2019,6 +2039,8 @@ function setupIpc() {
   })
 
   ipcMain.handle('appearance:setModSection', (_, modFullPath: string, sectionId: string) => {
+    const g = configStore.getActiveGame()
+    if (g) modEngine.setModFolderPath(g.modFolderPath)
     const ok = modEngine.setModAppearanceSection(modFullPath, sectionId)
     return { success: ok }
   })

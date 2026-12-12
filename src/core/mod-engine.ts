@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { ModItem, ModDetailedInfo, AppearanceSection, BaseModInfo, BaseModStatus, BaseModDependent, BaseModDisableGuard, ShaderCacheState, ShaderCacheStats, D3dxCacheRules, SetShaderCacheResult, ClearShaderCacheResult, ToggleModResult, ToggleModSiblingRename } from './types'
+import { ModItem, ModDetailedInfo, AppearanceSection, BaseModInfo, BaseModStatus, BaseModDependent, BaseModDisableGuard, ShaderCacheState, ShaderCacheStats, D3dxCacheRules, SetShaderCacheResult, ClearShaderCacheResult, ToggleModResult, ToggleModSiblingRename, ModExclusivityMode } from './types'
 import { PersistBridgeManager } from './persist-bridge'
 import { normalizeCharacterName } from './characters-data'
 import { readTextAuto, writeTextWithEncoding } from './text-encoding'
@@ -98,15 +98,17 @@ const LEGACY_PREVIEW_DIR = '.lz_previews'
 
 export class ModEngine {
   private modFolderPath: string
-  private isOptionAExclusive: boolean
+  private exclusivityMode: ModExclusivityMode
   private persistBridgeManager: PersistBridgeManager | null = null
   private envRoot: string = ''
   private persistBridgeEnabled: boolean = true
   private persistBridgeCacheSize: number = 12
 
-  constructor(modFolderPath: string, isOptionAExclusive: boolean = true) {
+  constructor(modFolderPath: string, exclusivityMode: boolean | ModExclusivityMode = 'section') {
     this.modFolderPath = modFolderPath
-    this.isOptionAExclusive = isOptionAExclusive
+    this.exclusivityMode = typeof exclusivityMode === 'boolean'
+      ? exclusivityMode ? 'section' : 'off'
+      : exclusivityMode
   }
 
   public setModFolderPath(p: string) {
@@ -114,7 +116,37 @@ export class ModEngine {
   }
 
   public setOptionAExclusive(val: boolean) {
-    this.isOptionAExclusive = val
+    this.exclusivityMode = val
+      ? this.exclusivityMode === 'character' ? 'character' : 'section'
+      : 'off'
+  }
+
+  public setExclusivityMode(mode: ModExclusivityMode) {
+    this.exclusivityMode = mode
+  }
+
+  public getExclusivityMode(): ModExclusivityMode {
+    return this.exclusivityMode
+  }
+
+  private readModAppearanceSectionId(modDir: string): string {
+    try {
+      const tagsPath = path.join(modDir, 'tags.json')
+      if (fs.existsSync(tagsPath)) {
+        const tags = JSON.parse(fs.readFileSync(tagsPath, 'utf8'))
+        const sectionId = tags?.qaqm?.appearanceSectionId
+        if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+      }
+    } catch (_) {}
+    try {
+      const metaPath = path.join(modDir, 'mod.json')
+      if (fs.existsSync(metaPath)) {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+        const sectionId = meta?.appearanceSectionId
+        if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+      }
+    } catch (_) {}
+    return 'base'
   }
 
   public setPersistBridge(manager: PersistBridgeManager, envRoot: string, enabled: boolean = true, cacheSize: number = 12) {
@@ -277,7 +309,7 @@ export class ModEngine {
               mtime = fs.statSync(fullModPath).mtimeMs
             } catch (_) {}
 
-            let appearanceSectionId = 'base'
+            const appearanceSectionId = this.readModAppearanceSectionId(fullModPath)
             let modBroken = false
             let brokenReason: string | undefined = undefined
             let explicitBaseMod = false
@@ -293,25 +325,12 @@ export class ModEngine {
                 const url = metaData?.sourceUrl || metaData?.url || metaData?.profileUrl || metaData?.gamebananaUrl
                 if (typeof url === 'string' && url.trim()) sourceUrl = url.trim()
                 if (typeof metaData?.originalName === 'string' && metaData.originalName.trim()) originalName = metaData.originalName
-                if (metaData?.appearanceSectionId) {
-                  appearanceSectionId = metaData.appearanceSectionId
-                }
                 if (metaData?.modBroken) {
                   modBroken = true
                   brokenReason = metaData.brokenReason || ''
                 }
                 if (metaData?.baseMod === true) {
                   explicitBaseMod = true
-                }
-              }
-            } catch (_) {}
-
-            try {
-              const tagsPath = path.join(fullModPath, 'tags.json')
-              if (fs.existsSync(tagsPath)) {
-                const tagsData = JSON.parse(fs.readFileSync(tagsPath, 'utf8'))
-                if (tagsData?.qaqm?.appearanceSectionId) {
-                  appearanceSectionId = tagsData.qaqm.appearanceSectionId
                 }
               }
             } catch (_) {}
@@ -586,8 +605,11 @@ export class ModEngine {
 
     // 启用且单选互斥：在目标已成功启用之后再停用其他 Mod（部分失败仅告警，不回滚已完成的启用）
     const disabledSiblings: ToggleModSiblingRename[] = []
-    if (enable && this.isOptionAExclusive) {
+    if (enable && this.exclusivityMode !== 'off') {
       try {
+        const targetSectionId = this.exclusivityMode === 'section'
+          ? this.readModAppearanceSectionId(dstPath)
+          : undefined
         const entries = fs.readdirSync(charPath, { withFileTypes: true })
         for (const entry of entries) {
           if (!entry.isDirectory()) continue
@@ -598,6 +620,9 @@ export class ModEngine {
             // 基底 Mod 不能被单选互斥静默关掉：它会连坐所有依赖其 namespace 的角色 Mod
             if (this.detectBaseMod(oldPath)) {
               console.warn(`Skip disabling base mod ${fName}: other mods may depend on it`)
+              continue
+            }
+            if (targetSectionId !== undefined && this.readModAppearanceSectionId(oldPath) !== targetSectionId) {
               continue
             }
             // 目标 DISABLED_ 名已存在（历史残留）时跳过，避免 rename 失败或互相覆盖
@@ -1095,19 +1120,7 @@ export class ModEngine {
       }
     }
 
-    let appearanceSectionId = 'base'
-    try {
-      const tagsPath = path.join(modFullPath, 'tags.json')
-      if (fs.existsSync(tagsPath)) {
-        const tagsData = JSON.parse(fs.readFileSync(tagsPath, 'utf8'))
-        if (tagsData?.qaqm?.appearanceSectionId) {
-          appearanceSectionId = tagsData.qaqm.appearanceSectionId
-        }
-      }
-      if (appearanceSectionId === 'base' && metadata?.appearanceSectionId) {
-        appearanceSectionId = metadata.appearanceSectionId
-      }
-    } catch (_) {}
+    const appearanceSectionId = this.readModAppearanceSectionId(modFullPath)
 
     const resolvedCheckTime = this.formatTimestamp(metadata.checkTime || metadata.dateChecked || metadata.createdAt || mtime || Date.now())
     const resolvedLastUpdated = this.formatTimestamp(mtime || metadata.lastUpdated || metadata.dateUpdated || metadata.updatedAt || Date.now())
@@ -1441,26 +1454,27 @@ export class ModEngine {
    * 同时写回 mod.json 和 tags.json 确保 100% 兼容 QAQManager
    */
   public setModAppearanceSection(modFullPath: string, sectionId: string): boolean {
-    if (!fs.existsSync(modFullPath)) return false
+    const safeModPath = this.resolveInsideModRoot(modFullPath)
+    if (!safeModPath || !fs.existsSync(safeModPath) || typeof sectionId !== 'string' || !sectionId.trim()) return false
     try {
       // 1. 写回 mod.json
-      const metaPath = path.join(modFullPath, 'mod.json')
+      const metaPath = path.join(safeModPath, 'mod.json')
       let meta: any = {}
       if (fs.existsSync(metaPath)) {
         try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) } catch (_) {}
       }
-      meta.appearanceSectionId = sectionId
+      meta.appearanceSectionId = sectionId.trim()
       meta.updatedAt = new Date().toISOString()
       fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
 
       // 2. 写回 tags.json (QAQ 格式)
-      const tagsPath = path.join(modFullPath, 'tags.json')
+      const tagsPath = path.join(safeModPath, 'tags.json')
       let tagsObj: any = {}
       if (fs.existsSync(tagsPath)) {
         try { tagsObj = JSON.parse(fs.readFileSync(tagsPath, 'utf8')) } catch (_) {}
       }
       if (!tagsObj.qaqm) tagsObj.qaqm = {}
-      tagsObj.qaqm.appearanceSectionId = sectionId
+      tagsObj.qaqm.appearanceSectionId = sectionId.trim()
       tagsObj.qaqm.appearanceAssignedAt = new Date().toISOString()
       tagsObj.qaqm.classificationSource = 'user'
       fs.writeFileSync(tagsPath, JSON.stringify(tagsObj, null, 2), 'utf8')
@@ -1483,22 +1497,7 @@ export class ModEngine {
       for (const d of dirs) {
         if (!d.isDirectory()) continue
         const full = path.join(charPath, d.name)
-        const tagsPath = path.join(full, 'tags.json')
-        const metaPath = path.join(full, 'mod.json')
-        let matched = false
-        if (fs.existsSync(tagsPath)) {
-          try {
-            const t = JSON.parse(fs.readFileSync(tagsPath, 'utf8'))
-            if (t?.qaqm?.appearanceSectionId === sectionId) matched = true
-          } catch (_) {}
-        }
-        if (!matched && fs.existsSync(metaPath)) {
-          try {
-            const m = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-            if (m?.appearanceSectionId === sectionId) matched = true
-          } catch (_) {}
-        }
-        if (matched) {
+        if (this.readModAppearanceSectionId(full) === sectionId) {
           this.setModAppearanceSection(full, 'base')
         }
       }

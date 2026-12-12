@@ -164,6 +164,18 @@ export default function App() {
     }
   }, [loadConfig])
 
+  // 同步悬浮窗等外部入口对应用配置（如互斥策略）的修改
+  useEffect(() => {
+    const unsub = window.flairx.onConfigChanged?.((nextConfig: any) => {
+      if (nextConfig) {
+        setConfig(nextConfig)
+      }
+    })
+    return () => {
+      unsub?.()
+    }
+  }, [])
+
   // 监听来自系统托盘或主进程的页面导航跳转（如托盘菜单点击「系统设置...」）
   useEffect(() => {
     const unsub = window.flairx.onNavigate?.((tab: string) => {

@@ -29,6 +29,7 @@ import {
   Info
 } from 'lucide-react'
 import { EnvironmentStatus } from '../../core/types'
+import type { ModExclusivityMode } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
@@ -288,6 +289,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [persistBridgeCacheSize, setPersistBridgeCacheSize] = useState<number>(
     typeof config?.persistBridgeCacheSize === 'number' ? config.persistBridgeCacheSize : 12
   )
+  const [exclusivityMode, setExclusivityMode] = useState<ModExclusivityMode>(
+    config?.exclusivityMode || (config?.enableOptionAExclusive === false ? 'off' : 'section')
+  )
   const [clearingCache, setClearingCache] = useState<boolean>(false)
   const [clearResult, setClearResult] = useState<string | null>(null)
   const [showClearCacheModal, setShowClearCacheModal] = useState<boolean>(false)
@@ -385,6 +389,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const cfg = config || (await window.lz.getConfig())
       if (cfg) {
         setAppConfig(cfg)
+        setExclusivityMode(cfg.exclusivityMode || (cfg.enableOptionAExclusive === false ? 'off' : 'section'))
         setPersistBridgeEnabled(cfg.persistBridgeEnabled ?? true)
         setPersistBridgeCacheSize(
           typeof cfg.persistBridgeCacheSize === 'number' ? cfg.persistBridgeCacheSize : 12
@@ -404,6 +409,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setLaunchArgs(activeGame?.launchArgs || '')
     if (config) {
       setAppConfig(config)
+      setExclusivityMode(config.exclusivityMode || (config.enableOptionAExclusive === false ? 'off' : 'section'))
       setClosePromptRemembered(config.closePromptRemembered ?? false)
     }
     loadEnvironmentStatus()
@@ -411,6 +417,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     loadFixStatus()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeGame, config])
+
+  const handleExclusivityModeChange = async (mode: ModExclusivityMode) => {
+    setExclusivityMode(mode)
+    try {
+      if (onUpdateAppConfig) await onUpdateAppConfig({ exclusivityMode: mode })
+      else await window.lz.updateAppConfig({ exclusivityMode: mode })
+    } catch (err: any) {
+      setExclusivityMode(config?.exclusivityMode || 'section')
+      toast.error('设置失败', err?.message || '互斥策略未能保存')
+    }
+  }
 
   // 切换单款游戏的显示/隐藏状态
   const handleToggleGameVisibility = async (targetGame: any, nextVisible: boolean) => {
@@ -774,6 +791,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             </button>
           </div>
+        </Card>
+
+        <Card className="p-5 space-y-4">
+          <div className="flex items-center space-x-2.5">
+            <div className="p-2 rounded-control bg-primary/10 text-primary">
+              <Layers className="w-4 h-4 align-neg-125" />
+            </div>
+            <h3 className="text-sm font-semibold text-text">Mod 启用互斥策略</h3>
+          </div>
+          <Select
+            value={exclusivityMode}
+            onChange={(value) => handleExclusivityModeChange(value as ModExclusivityMode)}
+            options={[
+              { value: 'section', label: '按外观分区互斥（推荐）' },
+              { value: 'character', label: '同角色整组互斥' },
+              { value: 'off', label: '多选并存' }
+            ]}
+            className="w-full"
+          />
+          <p className="text-xs leading-relaxed text-text-muted">
+            分区互斥允许原皮与不同付费皮肤各启用一款 Mod；同一分区内启用新 Mod 会停用旧 Mod。不同分区若共用脸部或头发 Hash，且未使用 <code>$active</code> 条件隔离，游戏内仍可能串皮。
+          </p>
         </Card>
 
         {/* 4. 窗口关闭与任务栏交互控制 */}

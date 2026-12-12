@@ -20,6 +20,7 @@ export interface AppConfig {
   games: GameConfig[]
   characterUsage: Record<string, number>
   serverUrl?: string
+  exclusivityMode?: ModExclusivityMode
   enableOptionAExclusive?: boolean // 角色单选互斥
   overlayHotkey?: string // 默认 Ctrl+F
   persistBridgeEnabled?: boolean // 保留 Mod 设定数值 (Persist Bridge)
@@ -28,6 +29,8 @@ export interface AppConfig {
   closePromptRemembered?: boolean // 是否已记住关闭选择并不再弹窗提示
   palette?: 'default' | 'clay'
 }
+
+export type ModExclusivityMode = 'section' | 'character' | 'off'
 
 export interface AppearanceSection {
   id: string // "base" 或 "custom:uuid"
@@ -192,6 +195,11 @@ export interface ResourceCollision {
   modB: string
   fileA: string
   fileB: string
+  sectionIdA?: string
+  sectionIdB?: string
+  isCrossSection?: boolean
+  hasActiveGateA?: boolean
+  hasActiveGateB?: boolean
 }
 
 export interface ModConflictSummary {

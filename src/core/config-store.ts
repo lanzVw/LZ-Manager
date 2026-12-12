@@ -195,13 +195,17 @@ export class ConfigStore {
           const activeGameId = validActive
             ? data.activeGameId
             : (visibleGames.length > 0 ? visibleGames[0].id : (games.length > 0 ? games[0].id : 'zzz'))
+          const exclusivityMode = ['section', 'character', 'off'].includes(data.exclusivityMode)
+            ? data.exclusivityMode
+            : data.enableOptionAExclusive === false ? 'off' : 'section'
 
           return {
             activeGameId,
             games,
             characterUsage: data.characterUsage || {},
             serverUrl: data.serverUrl || 'https://qaqm.top',
-            enableOptionAExclusive: data.enableOptionAExclusive ?? true,
+            exclusivityMode,
+            enableOptionAExclusive: exclusivityMode !== 'off',
             overlayHotkey: data.overlayHotkey || 'Ctrl+F',
             persistBridgeEnabled: data.persistBridgeEnabled ?? true,
             persistBridgeCacheSize: typeof data.persistBridgeCacheSize === 'number' ? data.persistBridgeCacheSize : 12,
@@ -218,6 +222,7 @@ export class ConfigStore {
       games: this.getDefaultGames(),
       characterUsage: {},
       serverUrl: 'https://qaqm.top',
+      exclusivityMode: 'section',
       enableOptionAExclusive: true,
       overlayHotkey: 'Ctrl+F',
       persistBridgeEnabled: true,

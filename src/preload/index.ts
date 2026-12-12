@@ -330,6 +330,11 @@ const flairxApi = {
     ipcRenderer.on('game:changed', listener)
     return () => ipcRenderer.removeListener('game:changed', listener)
   },
+  onConfigChanged: (callback: (config: AppConfig) => void) => {
+    const listener = (_: any, config: AppConfig) => callback(config)
+    ipcRenderer.on('config:changed', listener)
+    return () => ipcRenderer.removeListener('config:changed', listener)
+  },
   onOverlayShown: (callback: () => void) => {
     const listener = () => callback()
     ipcRenderer.on('overlay:shown', listener)

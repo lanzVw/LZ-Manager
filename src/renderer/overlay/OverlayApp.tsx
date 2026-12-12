@@ -40,7 +40,7 @@ import { SegmentedControl } from '../components/ui/SegmentedControl'
 import { ScrollContainer } from '../components/ui/ScrollContainer'
 import { parseIniHotkeys, ParsedHotkey } from './iniParser'
 import { getHotkeyDescription, getHotkeyTypeLabel, isModifierKey } from './hotkeyPresentation'
-import { ModDetailedInfo, ModPersistVariable, ToggleModResult } from '../../core/types'
+import { ModDetailedInfo, ModPersistVariable, ToggleModResult, ModExclusivityMode } from '../../core/types'
 import { planPresetApply } from '../../core/preset-plan'
 import {
   applyModRenames,
@@ -185,7 +185,7 @@ export const OverlayApp: React.FC = () => {
   }
   const [filterPinnedOnly, setFilterPinnedOnly] = useState<boolean>(false)
   const [filterOnlyWithMods, setFilterOnlyWithMods] = useState<boolean>(true)
-  const [exclusiveMode, setExclusiveMode] = useState<boolean>(true)
+  const [exclusivityMode, setExclusivityMode] = useState<ModExclusivityMode>('section')
 
   // 抽屉状态 (全部角色网格、Mod 详情面板、设置面板、热键速查)
   const [isCharDrawerOpen, setIsCharDrawerOpen] = useState<boolean>(false)
@@ -341,7 +341,7 @@ export const OverlayApp: React.FC = () => {
       const cfg = await window.lz.getConfig()
       if (seq !== loadSeqRef.current) return
       setConfig(cfg)
-      setExclusiveMode(cfg.enableOptionAExclusive ?? true)
+      setExclusivityMode(cfg.exclusivityMode || (cfg.enableOptionAExclusive === false ? 'off' : 'section'))
       const targetId = forcedGameId || cfg.activeGameId
       const visibleGames = (cfg.games || []).filter((g: any) => !g.hidden)
       const current =
@@ -467,11 +467,16 @@ export const OverlayApp: React.FC = () => {
         console.error('Failed to refresh overlay mods after preset change:', err)
       }
     })
+    const unsubConfig = window.lz.onConfigChanged?.((nextConfig: any) => {
+      setConfig((current: any) => ({ ...current, ...nextConfig }))
+      setExclusivityMode(nextConfig.exclusivityMode || (nextConfig.enableOptionAExclusive === false ? 'off' : 'section'))
+    })
 
     return () => {
       unsubGame?.()
       unsubShow?.()
       unsubPresets?.()
+      unsubConfig?.()
     }
   }, [loadData, refreshPresets, selectCharacter])
 
@@ -871,21 +876,24 @@ export const OverlayApp: React.FC = () => {
     showToast(next ? '已开启：仅在游戏前台显示' : '已关闭：可在任何窗口呼出')
   }
 
-  // 单选互斥是主进程配置，不是悬浮窗本地开关：写回 enableOptionAExclusive 后
-  // config:updateApp 会同步 ModEngine.setOptionAExclusive，两个入口行为才一致
-  const handleToggleExclusiveMode = async () => {
-    const next = !exclusiveMode
-    setExclusiveMode(next)
+  const handleChangeExclusivityMode = async (mode?: ModExclusivityMode) => {
+    const modes: ModExclusivityMode[] = ['section', 'character', 'off']
+    const next = mode || modes[(modes.indexOf(exclusivityMode) + 1) % modes.length]
+    setExclusivityMode(next)
     try {
-      const res = await window.lz.updateAppConfig({ enableOptionAExclusive: next })
+      const res = await window.lz.updateAppConfig({ exclusivityMode: next })
       if (!res?.success) throw new Error('updateAppConfig failed')
-      showToast(next ? '已切换为：单选互斥保护模式' : '已切换为：多选并存模式')
+      showToast(`已切换为：${next === 'section' ? '按外观分区互斥' : next === 'character' ? '同角色整组互斥' : '多选并存'}`)
     } catch (err) {
       console.error('Failed to update exclusive mode:', err)
-      setExclusiveMode(!next)
-      showToast('单选互斥设置失败')
+      setExclusivityMode(exclusivityMode)
+      showToast('互斥策略设置失败')
     }
   }
+
+  const exclusivityModeLabel = exclusivityMode === 'section'
+    ? '分区互斥'
+    : exclusivityMode === 'character' ? '整角色互斥' : '多选并存'
 
   // 📌 切换窗口置顶并同步到主进程（失败时回滚本地状态并提示）
   const handleTogglePinned = async () => {
@@ -1864,16 +1872,16 @@ export const OverlayApp: React.FC = () => {
             {/* 🔘 单选互斥 */}
             <button
               type="button"
-              onClick={handleToggleExclusiveMode}
+              onClick={() => handleChangeExclusivityMode()}
               className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer active:scale-95 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${
-                exclusiveMode
+                exclusivityMode !== 'off'
                   ? 'bg-primary/12 text-primary font-semibold'
                   : 'bg-segmented-track text-text-muted hover:text-text hover:bg-black/[0.07] dark:hover:bg-white/[0.10]'
               }`}
-              title="点击切换单选互斥模式"
+              title="点击循环切换互斥策略"
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${exclusiveMode ? 'bg-primary' : 'bg-text-muted/60'}`} />
-              <span>单选互斥</span>
+              <span className={`w-1.5 h-1.5 rounded-full ${exclusivityMode !== 'off' ? 'bg-primary' : 'bg-text-muted/60'}`} />
+              <span>{exclusivityModeLabel}</span>
             </button>
 
             {/* ⊞ 画廊 / ☰ 列表视图切换 */}
@@ -2457,18 +2465,27 @@ export const OverlayApp: React.FC = () => {
                 </div>
               </div>
 
-              {/* 单选互斥保护模式 */}
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm">
-                <div>
-                  <div className="font-semibold text-text text-xs">
-                    <HoverHint content="启用同角色新 Mod 时自动停用其他 Mod">单选互斥保护</HoverHint>
-                  </div>
+              <div className="p-3.5 rounded-xl bg-surface-2/40 border border-black/[0.06] dark:border-white/[0.08] shadow-cds-sm space-y-2.5">
+                <div className="font-semibold text-text text-xs">Mod 启用互斥策略</div>
+                <div role="radiogroup" aria-label="Mod 启用互斥策略" className="grid grid-cols-1 gap-1 p-1 rounded-lg bg-segmented-track">
+                  {([
+                    ['section', '按外观分区互斥'],
+                    ['character', '同角色整组互斥'],
+                    ['off', '多选并存']
+                  ] as Array<[ModExclusivityMode, string]>).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={exclusivityMode === mode}
+                      onClick={() => handleChangeExclusivityMode(mode)}
+                      className={`rounded-control px-2.5 py-2 text-left text-[11px] font-medium transition-colors ${exclusivityMode === mode ? 'bg-surface text-primary shadow-cds-sm' : 'text-text-muted hover:text-text'}`}
+                    >
+                      {label}{mode === 'section' ? '（推荐）' : ''}
+                    </button>
+                  ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={handleToggleExclusiveMode}
-                  className={`qaq-switch ${exclusiveMode ? 'active' : ''}`}
-                />
+                <p className="text-[10px] leading-relaxed text-text-muted">原皮与不同付费皮肤可分别启用；共用脸部或头发 Hash 且没有 <code>$active</code> 隔离时，游戏内仍可能串皮。</p>
               </div>
 
               {/* 仅在游戏界面显示 (智能跟随) */}

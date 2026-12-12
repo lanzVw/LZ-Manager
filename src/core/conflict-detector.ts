@@ -10,6 +10,11 @@ export interface ResourceCollision {
   modB: string
   fileA: string
   fileB: string
+  sectionIdA?: string
+  sectionIdB?: string
+  isCrossSection?: boolean
+  hasActiveGateA?: boolean
+  hasActiveGateB?: boolean
 }
 
 export interface ModConflictSummary {
@@ -34,6 +39,7 @@ interface ParsedHashItem {
   section: string
   iniFile: string
   modName: string
+  hasActiveGate: boolean
 }
 
 export class ConflictDetector {
@@ -76,6 +82,7 @@ export class ConflictDetector {
         }
       }
       const lines = content.split(/\r?\n/)
+      const hasActiveGate = /\$active\b|\bif\s+\$active\b/i.test(content)
 
       let currentSection = ''
 
@@ -112,7 +119,8 @@ export class ConflictDetector {
                 type,
                 section: currentSection || 'global',
                 iniFile: path.basename(iniPath),
-                modName
+                modName,
+                hasActiveGate
               })
             }
           }
@@ -124,7 +132,8 @@ export class ConflictDetector {
               type: 'index_buffer',
               section: currentSection || 'global',
               iniFile: path.basename(iniPath),
-              modName
+              modName,
+              hasActiveGate
             })
           }
           // 3. vb = 12345678 (Vertex Buffer)
@@ -135,7 +144,8 @@ export class ConflictDetector {
               type: 'vertex_buffer',
               section: currentSection || 'global',
               iniFile: path.basename(iniPath),
-              modName
+              modName,
+              hasActiveGate
             })
           }
         }
@@ -206,11 +216,14 @@ export class ConflictDetector {
 
     // 提取每个启用 Mod 的 Hash
     const modHashes: Record<string, ParsedHashItem[]> = {}
+    const modSections: Record<string, string> = {}
+    const modActiveGates: Record<string, boolean> = {}
     const hashIndex: Map<string, ParsedHashItem[]> = new Map()
 
     for (const modName of enabledModNames) {
       await this.yieldToLoop()
       const modDir = path.join(charPath, modName)
+      modSections[modName] = this.readAppearanceSectionId(modDir)
       const iniFiles = this.findIniFiles(modDir)
       const allItems: ParsedHashItem[] = []
 
@@ -220,6 +233,7 @@ export class ConflictDetector {
       }
 
       modHashes[modName] = allItems
+      modActiveGates[modName] = allItems.some((item) => item.hasActiveGate)
 
       for (const item of allItems) {
         const existing = hashIndex.get(item.hash) || []
@@ -258,7 +272,12 @@ export class ConflictDetector {
               modA,
               modB,
               fileA: itemA.iniFile,
-              fileB: itemB.iniFile
+              fileB: itemB.iniFile,
+              sectionIdA: modSections[modA] || 'base',
+              sectionIdB: modSections[modB] || 'base',
+              isCrossSection: (modSections[modA] || 'base') !== (modSections[modB] || 'base'),
+              hasActiveGateA: modActiveGates[modA] || false,
+              hasActiveGateB: modActiveGates[modB] || false
             })
           }
         }
@@ -320,5 +339,19 @@ export class ConflictDetector {
   /** 让出事件循环，避免大库检测期间 IPC/窗口消息全部冻结 */
   private yieldToLoop(): Promise<void> {
     return new Promise((resolve) => setImmediate(resolve))
+  }
+
+  private readAppearanceSectionId(modDir: string): string {
+    try {
+      const tags = JSON.parse(fs.readFileSync(path.join(modDir, 'tags.json'), 'utf8'))
+      const sectionId = tags?.qaqm?.appearanceSectionId
+      if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+    } catch (_) {}
+    try {
+      const metadata = JSON.parse(fs.readFileSync(path.join(modDir, 'mod.json'), 'utf8'))
+      const sectionId = metadata?.appearanceSectionId
+      if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+    } catch (_) {}
+    return 'base'
   }
 }
