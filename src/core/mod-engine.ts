@@ -7,6 +7,7 @@ import { normalizeCharacterName } from './characters-data'
 import { readTextAuto, writeTextWithEncoding } from './text-encoding'
 import { parseIniNamespace, parseShaderCacheValue, parseD3dxCacheRules, containsNamespaceReference, evaluateBaseModHealth } from './base-mod'
 import { getHttpFetch } from './http-client'
+import { LEGACY_PERSIST_BACKUP_SUFFIX, LZ_PERSIST_BACKUP_SUFFIX } from './ini-backup'
 
 /** 内容哈希，用于市场截图去重（同一张图可能既在根目录又出现在市场接口里） */
 function hashBuffer(buf: Buffer): string {
@@ -87,6 +88,34 @@ function looksLikeTexture(filePath: string, fileName: string): boolean {
   return width === height && width >= 1024 && isPowerOfTwo(width)
 }
 
+function isRecord(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * qaqm 是旧版 QAQManager 的权威字段；只有它缺失时才读取新字段 lz。
+ */
+function readCompatTagSectionId(tags: any): string {
+  for (const key of ['qaqm', 'lz']) {
+    const sectionId = tags?.[key]?.appearanceSectionId
+    if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+  }
+  return ''
+}
+
+/**
+ * 新写出的 tags.json 同时维护两段，但旧 qaqm 段里的用户字段必须原样优先保留。
+ */
+function writeCompatTagMetadata(tags: any, patch: Record<string, any>): void {
+  const canonical = {
+    ...(isRecord(tags?.lz) ? tags.lz : {}),
+    ...(isRecord(tags?.qaqm) ? tags.qaqm : {}),
+    ...patch
+  }
+  tags.qaqm = canonical
+  tags.lz = { ...canonical }
+}
+
 /**
  * 市场图片统一存放的子目录名。
  * 与 gamebanana-service.ts 的 IMAGES_DIR_NAME 必须保持一致。
@@ -134,8 +163,8 @@ export class ModEngine {
       const tagsPath = path.join(modDir, 'tags.json')
       if (fs.existsSync(tagsPath)) {
         const tags = JSON.parse(fs.readFileSync(tagsPath, 'utf8'))
-        const sectionId = tags?.qaqm?.appearanceSectionId
-        if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+        const sectionId = readCompatTagSectionId(tags)
+        if (sectionId) return sectionId
       }
     } catch (_) {}
     try {
@@ -250,7 +279,7 @@ export class ModEngine {
   }
 
   /**
-   * 还原 Mod 目录下的 *.qaqm-persistbak 备份文件为初始 ini 版本
+   * 还原 Mod 目录下的旧版 *.qaqm-persistbak 与新后缀 *.lz-persistbak 备份文件
    */
   public restorePersistBakFiles(modDir: string): number {
     const safeDir = this.resolveInsideModRoot(modDir)
@@ -398,27 +427,26 @@ export class ModEngine {
       'icon.png'
     ]
 
-    // QAQM 系统全局资源池路径候选（不再硬编码开发机盘符路径）
-    const qaqmCandidates = [
-      path.resolve(process.cwd(), '../QAQManagerV4/resources/images'),
-      path.resolve(__dirname, '../../../QAQManagerV4/resources/images'),
-      path.resolve(__dirname, '../../QAQManagerV4/resources/images'),
+    // 系统全局资源池只使用项目或随包 resources，不再探测旧版安装目录
+    const resourcesPath = process.resourcesPath || ''
+    const imageBaseCandidates = [
+      ...(resourcesPath ? [path.join(resourcesPath, 'resources', 'images')] : []),
+      ...(resourcesPath ? [path.join(resourcesPath, 'images')] : []),
       path.resolve(process.cwd(), 'resources/images'),
       path.resolve(process.cwd(), 'LZ Manager/resources/images'),
       path.resolve(__dirname, '../../resources/images'),
-      path.resolve(__dirname, '../../../resources/images'),
-      path.join(process.resourcesPath || '', 'images')
+      path.resolve(__dirname, '../../../resources/images')
     ]
-    let foundQaqmBase = ''
-    for (const q of qaqmCandidates) {
+    let foundImagesBase = ''
+    for (const q of imageBaseCandidates) {
       if (fs.existsSync(q)) {
-        foundQaqmBase = q
+        foundImagesBase = q
         break
       }
     }
 
     // 1. 官方底图层：未安装游戏或未建本地目录时仍需保证图鉴展示完整头像
-    if (foundQaqmBase && gameId) {
+    if (foundImagesBase && gameId) {
       try {
         const gameFolders = [gameId, gameId.toLowerCase()]
         if (gameId === 'zzz' || gameId === '19567') gameFolders.push('zzz')
@@ -428,7 +456,7 @@ export class ModEngine {
         if (gameId === 'endfield' || gameId === '21842') gameFolders.push('endfield')
 
         for (const gf of gameFolders) {
-          const qGameDir = path.join(foundQaqmBase, gf)
+          const qGameDir = path.join(foundImagesBase, gf)
           if (fs.existsSync(qGameDir)) {
             const qEntries = fs.readdirSync(qGameDir, { withFileTypes: true })
             for (const qe of qEntries) {
@@ -1475,16 +1503,17 @@ export class ModEngine {
       meta.updatedAt = new Date().toISOString()
       fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
 
-      // 2. 写回 tags.json (QAQ 格式)
+      // 2. 写回 tags.json，同时维护旧 qaqm 段与新 lz 段
       const tagsPath = path.join(safeModPath, 'tags.json')
       let tagsObj: any = {}
       if (fs.existsSync(tagsPath)) {
         try { tagsObj = JSON.parse(fs.readFileSync(tagsPath, 'utf8')) } catch (_) {}
       }
-      if (!tagsObj.qaqm) tagsObj.qaqm = {}
-      tagsObj.qaqm.appearanceSectionId = sectionId.trim()
-      tagsObj.qaqm.appearanceAssignedAt = new Date().toISOString()
-      tagsObj.qaqm.classificationSource = 'user'
+      writeCompatTagMetadata(tagsObj, {
+        appearanceSectionId: sectionId.trim(),
+        appearanceAssignedAt: new Date().toISOString(),
+        classificationSource: 'user'
+      })
       fs.writeFileSync(tagsPath, JSON.stringify(tagsObj, null, 2), 'utf8')
 
       return true
@@ -2596,9 +2625,10 @@ export class ModEngine {
 }
 
 /**
- * 递归还原指定目录下的 *.qaqm-persistbak 文件为原文件名
+ * 递归还原指定目录下的旧版与新后缀 persist 备份文件为原文件名
  */
 export function restorePersistBakFiles(modDir: string): number {
+  const suffixes = [LEGACY_PERSIST_BACKUP_SUFFIX, LZ_PERSIST_BACKUP_SUFFIX]
   let count = 0
   function walk(dir: string) {
     let entries: fs.Dirent[]
@@ -2611,8 +2641,10 @@ export function restorePersistBakFiles(modDir: string): number {
       const fullPath = path.join(dir, entry.name)
       if (entry.isDirectory()) {
         walk(fullPath)
-      } else if (entry.isFile() && entry.name.endsWith('.qaqm-persistbak')) {
-        const originalPath = fullPath.slice(0, -'.qaqm-persistbak'.length)
+      } else if (entry.isFile()) {
+        const matchedSuffix = suffixes.find((suffix) => entry.name.toLowerCase().endsWith(suffix))
+        if (!matchedSuffix) continue
+        const originalPath = fullPath.slice(0, -matchedSuffix.length)
         try {
           if (fs.existsSync(originalPath)) fs.unlinkSync(originalPath)
           fs.renameSync(fullPath, originalPath)

@@ -285,7 +285,7 @@
 }
 
 /* CDS 柔和胶囊 Switch 开关 */
-.qaq-switch {
+.lz-switch {
   width: 38px;
   height: 20px;
   border-radius: 20px;
@@ -296,12 +296,12 @@
   flex-shrink: 0;
 }
 
-[data-theme="dark"] .qaq-switch,
-.dark .qaq-switch {
+[data-theme="dark"] .lz-switch,
+.dark .lz-switch {
   background: rgba(255, 255, 255, 0.16);
 }
 
-.qaq-switch::after {
+.lz-switch::after {
   content: '';
   position: absolute;
   top: 2px;
@@ -314,11 +314,11 @@
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.qaq-switch.active {
+.lz-switch.active {
   background: var(--primary);
 }
 
-.qaq-switch.active::after {
+.lz-switch.active::after {
   transform: translateX(18px);
 }
 

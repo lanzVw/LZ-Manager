@@ -5,8 +5,10 @@
 | 文件 | 用途 |
 |---|---|
 | `终末地/终末地v1.2.2(可修复1.0-1.2mod）.exe` | 终末地修复器 |
-| `绝区零/QAQ_ZZZ_3.0_FixTool.exe` | 绝区零修复器 |
+| `绝区零/LZ_ZZZ_3.0_FixTool.exe` | 绝区零修复器（优先） |
+| `绝区零/QAQ_ZZZ_3.0_FixTool.exe` | 绝区零修复器（旧名回退） |
 | `鸣潮/Wuwa_Mod_Fixer_v3.5.1.exe` | 鸣潮独立修复器 |
-| `wuwa/standalone/QAQ_Wuwa_Hiyuki_3.5_FixTool.exe` | 绯雪 3.4 到 3.5 独立修复器 |
+| `wuwa/standalone/LZ_Wuwa_Hiyuki_3.5_FixTool.exe` | 绯雪 3.4 到 3.5 独立修复器（优先） |
+| `wuwa/standalone/QAQ_Wuwa_Hiyuki_3.5_FixTool.exe` | 绯雪 3.4 到 3.5 独立修复器（旧名回退） |
 
 缺少修复器 exe 时管理器仍可启动，修复状态会显示“未检测到可执行修复器”；可在设置中选择外部修复程序，或按上表路径放回文件后重启。

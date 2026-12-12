@@ -157,7 +157,7 @@ export const OverlayApp: React.FC = () => {
     }
   })
 
-  // QAQ 核心模式与过滤状态
+  // 核心模式与过滤状态
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
   type ModSortMode = 'default' | 'time' | 'name'
@@ -1069,7 +1069,7 @@ export const OverlayApp: React.FC = () => {
     }
   }
 
-  // 打开 Mod 详情抽屉 (QAQ 侧滑详情, detailLoadSeqRef 序号守卫防止过期详情回写)
+  // 打开 Mod 详情抽屉（侧滑详情，detailLoadSeqRef 序号守卫防止过期详情回写）
   const handleOpenDetail = async (mod: any) => {
     const seq = ++detailLoadSeqRef.current
     setActiveDetailMod(mod)
@@ -1998,7 +1998,7 @@ export const OverlayApp: React.FC = () => {
                           e.stopPropagation()
                           handleToggleMod(mod)
                         }}
-                        className={`qaq-switch ${mod.enabled ? 'active' : ''}`}
+                        className={`lz-switch ${mod.enabled ? 'active' : ''}`}
                         title={mod.enabled ? '点击停用' : '点击启用'}
                       />
                     </div>
@@ -2074,7 +2074,7 @@ export const OverlayApp: React.FC = () => {
                         e.stopPropagation()
                         handleToggleMod(mod)
                       }}
-                      className={`qaq-switch ${mod.enabled ? 'active' : ''}`}
+                      className={`lz-switch ${mod.enabled ? 'active' : ''}`}
                     />
                   </div>
                 )
@@ -2498,7 +2498,7 @@ export const OverlayApp: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleToggleOnlyShowInGame}
-                  className={`qaq-switch ${onlyShowInGame ? 'active' : ''}`}
+                  className={`lz-switch ${onlyShowInGame ? 'active' : ''}`}
                 />
               </div>
 

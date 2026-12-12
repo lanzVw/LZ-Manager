@@ -63,7 +63,7 @@ export const PersistValueControl: React.FC<PersistValueControlProps> = ({
           title={isOn ? '关闭' : '开启'}
           onClick={() => onChange(isOn ? '0' : '1')}
           disabled={disabled}
-          className={`qaq-switch shrink-0 disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${isOn ? 'active' : ''}`}
+          className={`lz-switch shrink-0 disabled:opacity-50 disabled:cursor-wait focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 ${isOn ? 'active' : ''}`}
         />
       )
     }

@@ -35,15 +35,30 @@ import {
 } from '../core/hotkey-dispatch'
 import type { PresetApplyMode, PresetChangeReason } from '../core/types'
 import type { ModExclusivityMode } from '../core/types'
+import { getLegacyQaqUserDataDir, getLzUserDataDir, resolveModFixerUserDataDir } from '../core/user-paths'
+import { migrateLegacyUserData } from './user-data-migration'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
+
+// Chromium profile、日志和修复器数据必须先统一到同一目录，否则开发态会继续落在
+// Electron 默认 profile，而配置又写在 QAQManager，迁移后状态再次分叉。
+const lzUserDataDir = getLzUserDataDir()
+let userDataPathReady = false
+try {
+  fs.mkdirSync(lzUserDataDir, { recursive: true })
+  app.setPath('userData', lzUserDataDir)
+  userDataPathReady = true
+} catch (err) {
+  console.error('[LZ Main] Failed to set userData path, fallback to existing profile:', err)
+}
 
 // 单实例锁 - 彻底解决多开报错，已启动时直接唤醒并置顶窗口
 const syncLog = (msg: string) => {
   try { fs.writeSync(1, `[LZ Main] ${msg}\n`) } catch (_) {}
 }
 syncLog(`bootstrap pid=${process.pid} argv=${JSON.stringify(process.argv.slice(1, 3))}`)
+let hasSingleInstanceLock = false
 if (app) {
   syncLog('before requestSingleInstanceLock')
   const gotTheLock = app.requestSingleInstanceLock()
@@ -52,6 +67,7 @@ if (app) {
     syncLog('quitting: another instance holds the lock')
     app.quit()
   } else {
+    hasSingleInstanceLock = true
     app.on('second-instance', () => {
       if (mainWindow) {
         if (mainWindow.isMinimized()) mainWindow.restore()
@@ -61,6 +77,23 @@ if (app) {
         mainWindow.setAlwaysOnTop(false)
       }
     })
+  }
+}
+
+if (hasSingleInstanceLock) {
+  const migration = migrateLegacyUserData({
+    sourceDir: getLegacyQaqUserDataDir(),
+    targetDir: lzUserDataDir
+  })
+  if (migration.error) {
+    syncLog(`legacy user data migration failed: ${migration.error}`)
+  } else if (migration.migrated) {
+    syncLog(`legacy user data ready: copied=${migration.copied.length} skipped=${migration.skipped.length}`)
+  } else {
+    syncLog('no legacy QAQManager data to migrate')
+  }
+  if (!userDataPathReady) {
+    syncLog('userData path was not switched; ConfigStore will use legacy fallback if needed')
   }
 }
 
@@ -100,7 +133,11 @@ function getEnvRootForGame(game: any): string {
   if (!game) return ''
   if (game.modFolderPath) {
     const parent = path.dirname(game.modFolderPath)
-    if (fs.existsSync(path.join(parent, 'd3dx.ini')) || fs.existsSync(path.join(parent, 'qaqm'))) {
+    if (
+      fs.existsSync(path.join(parent, 'd3dx.ini')) ||
+      fs.existsSync(path.join(parent, 'qaqm')) ||
+      fs.existsSync(path.join(parent, 'lz'))
+    ) {
       return parent
     }
     if (fs.existsSync(path.join(game.modFolderPath, 'd3dx.ini'))) {
@@ -157,7 +194,7 @@ const conflictDetector = new ConflictDetector(activeGame ? activeGame.modFolderP
 const modStorageInspector = new ModStorageInspector(activeGame ? activeGame.modFolderPath : '')
 const environmentDeployer = new EnvironmentDeployer()
 const modFixer = new ModFixer({
-  userDataPath: app ? app.getPath('userData') : undefined,
+  userDataPath: resolveModFixerUserDataDir(),
   resourcesPath: resourcesDir
 })
 let isFixRunning = false
@@ -595,7 +632,7 @@ function setupIpc() {
   // 白名单校验：config patch 由渲染层传入，必须限制可写的键，
   // 防止被注入的渲染进程把 gamePath/modFolderPath 改成任意程序路径再借 game:launch 启动
   const APP_CONFIG_KEYS = new Set([
-    'activeGameId', 'characterUsage', 'serverUrl', 'enableOptionAExclusive', 'exclusivityMode',
+    'activeGameId', 'characterUsage', 'enableOptionAExclusive', 'exclusivityMode',
     'overlayHotkey', 'persistBridgeEnabled', 'persistBridgeCacheSize', 'closeAction',
     'closePromptRemembered',
     'theme', 'palette', 'characterSectionsByGame'
@@ -851,7 +888,7 @@ function setupIpc() {
     return persistBridgeManager.clearCache(envRoot)
   })
 
-  // 重置 Mod ini 为初始备份版本 (*.qaqm-persistbak -> *.ini)
+  // 重置 Mod ini 为初始备份版本（兼容旧 *.qaqm-persistbak 与新 *.lz-persistbak -> *.ini）
   const handleResetModIni = async (
     target: { modFullPath?: string; characterName?: string; modName?: string } | string
   ) => {
@@ -1824,26 +1861,8 @@ function setupIpc() {
     return detectCharacterForMod(modInfo, targetGame)
   })
 
-  // 为什么：缓存放程序目录便于集中管理与同盘移动，但 Program Files / asar 内不可写，必须探测后再用
-  const gbDownloadCacheDir = (() => {
-    const candidates: string[] = []
-    try {
-      candidates.push(app.isPackaged ? path.dirname(app.getPath('exe')) : path.resolve(__dirname, '..', '..'))
-    } catch {}
-    for (const base of candidates) {
-      try {
-        const dir = path.join(base, 'cache', 'gb_downloads')
-        fs.mkdirSync(dir, { recursive: true })
-        fs.accessSync(dir, fs.constants.W_OK)
-        return dir
-      } catch {}
-    }
-    return ''
-  })()
-  console.log('[LZ Main] GameBanana 下载缓存目录:', gbDownloadCacheDir || '(程序目录不可写，回退到应用数据目录)')
-
   // 为什么：强杀/断电会留下 dl_* / staging_* 残留持续吃盘，启动时清理一次
-  void sweepStaleDownloadDirs(gbDownloadCacheDir)
+  void sweepStaleDownloadDirs()
     .then((r) => { if (r.removed > 0) console.log('[LZ Main] 已清理陈旧下载缓存残留:', r.removed, '个 @', r.root) })
     .catch(() => {})
 
@@ -1914,7 +1933,6 @@ function setupIpc() {
     try {
       const result: any = await installMod({
         ...params,
-        downloadRoot: gbDownloadCacheDir,
         characterName: resolvedChar || params.characterName,
         sourceUrl: finalSourceUrl,
         profileUrl: finalSourceUrl,

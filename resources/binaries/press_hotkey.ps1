@@ -5,12 +5,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not ('QaqmKeySender' -as [type])) {
+if (-not ('LzKeySender' -as [type])) {
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 
-public static class QaqmKeySender {
+public static class LzKeySender {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 }
@@ -122,12 +122,12 @@ function Resolve-VkCode {
 
 function Press-Key {
     param([int]$VkCode)
-    [QaqmKeySender]::keybd_event([byte]$VkCode, 0, 0, [UIntPtr]::Zero)
+    [LzKeySender]::keybd_event([byte]$VkCode, 0, 0, [UIntPtr]::Zero)
 }
 
 function Release-Key {
     param([int]$VkCode)
-    [QaqmKeySender]::keybd_event([byte]$VkCode, 0, [uint32]$KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+    [LzKeySender]::keybd_event([byte]$VkCode, 0, [uint32]$KEYEVENTF_KEYUP, [UIntPtr]::Zero)
 }
 
 $normalizedBase64 = Resolve-Base64UrlString -Value $HotkeyBase64

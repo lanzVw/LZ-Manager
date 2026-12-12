@@ -251,7 +251,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   const [backupsList, setBackupsList] = useState<
     Array<{
       stamp: string
-      format: 'qaqm' | 'wuwa-independent'
+      format: 'legacy-ini' | 'wuwa-independent'
       sortKey: string
       label: string
       fileCount: number
@@ -548,7 +548,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     }
   }
 
-  // 重置该 Mod 的 INI 文件为初始备份版本 (*.qaqm-persistbak)
+  // 重置该 Mod 的 INI 文件为初始备份版本（兼容旧后缀 *.qaqm-persistbak）
   const handleResetIni = async () => {
     if (!details?.fullPath || resettingIni) return
     setResettingIni(true)
@@ -567,7 +567,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           )
           await loadDetails()
         } else {
-          toast.info('无需重置', '当前 Mod 目录下没有找到 *.qaqm-persistbak 备份文件')
+          toast.info('无需重置', '当前 Mod 目录下没有找到旧版兼容备份 *.qaqm-persistbak')
         }
       } else {
         toast.error('重置失败', res?.error || '未知错误')
@@ -1546,7 +1546,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           </h2>
 
           <Card className="p-5 space-y-4">
-            {/* 外观分区 (仿 QAQ 体验) */}
+            {/* 外观分区 */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-border gap-2">
               <div className="flex items-center space-x-3">
                 <div className="p-2 rounded-control bg-primary/10 text-primary">
@@ -1896,7 +1896,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                 size="sm"
                 onClick={handleOpenRollbackModal}
                 icon={<History className="w-3.5 h-3.5 text-primary" />}
-                title="撤销某一次修复 Mod 的改动：按时间点把 ini 恢复到该次修复前的状态（依据修复时自动创建的 .qaqm-inibak 备份）"
+                title="撤销某一次修复 Mod 的改动：按时间点把 ini 恢复到该次修复前的状态（依据修复时自动创建的旧版兼容 .qaqm-inibak 备份）"
               >
                 回滚备份
               </Button>
@@ -2373,7 +2373,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
       >
         <div className="space-y-3 py-2 text-sm text-text-secondary">
           <p>
-            将从备份文件（<code className="text-primary font-mono text-xs">*.qaqm-persistbak</code>）中还原初始配置，清除所有被修改的数值与开关。
+            将从旧版兼容备份文件（<code className="text-primary font-mono text-xs">*.qaqm-persistbak</code>）中还原初始配置，清除所有被修改的数值与开关。
           </p>
           <p className="text-xs text-amber-400 bg-amber-500/10 p-2.5 rounded border border-amber-500/20">
             ⚠️ 提示：若该 Mod 从未经过持久化配置，可能不存在备份文件。重置后请按 F10 重新加载生效。

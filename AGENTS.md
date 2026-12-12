@@ -6,40 +6,51 @@ LZ Manager 是一个面向 Windows 的 3DMigoto / XXMI Mod 管理器（Electron 
 用于管理绝区零、鸣潮、崩坏：星穹铁道、明日方舟：终末地、原神等游戏的 Mod。
 提供 Mod 启停/预览/元数据编辑、拖拽压缩包导入、GameBanana 市场搜索下载、Mod 冲突检测、
 3DMigoto 运行环境自动部署、Mod 数值持久化（Persist Bridge）、预设、以及游戏内悬浮窗（Overlay）。
-无服务端，所有数据落在本地文件系统与 `%APPDATA%\QAQManager`。
+无服务端，活动数据落在本地文件系统与 `%APPDATA%\LZ Manager`；旧 `%APPDATA%\QAQManager` 仅保留为迁移回退源。
 
 ## 目录结构
 
 - `src/core/` — 与 Electron 无关的纯 Node 业务逻辑（引擎层，可单测）
   - `types.ts` 全部跨进程共享类型的唯一定义处
+  - `user-paths.ts` LZ/旧 QAQManager 用户目录、下载根与迁移回退路径
   - `mod-engine.ts` Mod 扫描/启停/移动/封面/元数据，是文件操作的唯一收口
-  - `config-store.ts` `%APPDATA%\QAQManager\config.json` 与 `presets.json` 的读写与损坏恢复
+  - `config-store.ts` `%APPDATA%\LZ Manager\config.json` 与 `presets.json` 的读写与损坏恢复（旧 `%APPDATA%\QAQManager` 仅作迁移回退）
   - `characters-data.ts` 内置的官方角色名数据库与别名归一（生成式大文件，非手写）
   - `gamebanana-service.ts` GameBanana API、压缩包解包/安装（CommonJS + `require` 风格）
   - `import-engine.ts` 本地压缩包导入管线、`persist-bridge.ts` Mod 数值保留、`conflict-detector.ts` hash 冲突检测
   - `environment-deployer.ts` XXMI 环境检查/部署、`text-encoding.ts` GBK/UTF-16 编码探测与回写
-  - `hotkey-dispatch.ts` 按键派发判定/前台校验/回声守卫；`wuwa-fix-engine.ts` 鸣潮 Hash 修复规则引擎、`ini-backup.ts` 修复备份与回滚、`mod-fixer.ts` 修复器解析/安装/拉起（自 QAQ 管理器移植）
-- `src/main/` — Electron 主进程：`index.ts` 为入口并集中注册全部 IPC；`overlay-manager.ts`、`game-focus-service.ts`、`tray-manager.ts`、`controller-service.ts` 为独立服务类
+  - `hotkey-dispatch.ts` 按键派发判定/前台校验/回声守卫；`wuwa-fix-engine.ts` 鸣潮 Hash 修复规则引擎、`ini-backup.ts` 修复备份与回滚、`mod-fixer.ts` 修复器解析/安装/拉起（自旧版管理器移植）
+- `src/main/` — Electron 主进程：`index.ts` 为入口并集中注册全部 IPC；`user-data-migration.ts` 负责一次性复制旧配置/预设/修复器数据；`overlay-manager.ts`、`game-focus-service.ts`、`tray-manager.ts`、`controller-service.ts` 为独立服务类
 - `src/preload/index.ts` — 唯一的 IPC 桥，同时挂到 `window.lz` 与 `window.flairx`
 - `src/renderer/` — React 前端；`pages/` 主界面五个页面，`overlay/` 游戏内悬浮窗（同一 bundle，靠 URL hash 分流）
 - `resources/` — 随包携带的运行时资源（`binaries/` 7za/UnRAR/焦点辅助脚本、`fix/` 鸣潮修复规则与许可文件、`games/<id>/character-skins/catalog.json`、图标、字体）；打包后从 `process.resourcesPath` 读取
-- 修复器 exe 与 `binaries/QaqmKeyHelper.exe` 体积大，不纳入 Git；本地放回后仍会被 `extraResources` 打包，缺少 `QaqmKeyHelper.exe` 时热键派发降级到 `press_hotkey.ps1` / `press_f10.ps1`
+- 修复器 exe 与键盘辅助程序体积大，不纳入 Git；键盘辅助优先使用 `binaries/LzKeyHelper.exe`，旧 `binaries/QaqmKeyHelper.exe` 保留回退，两者都缺失时热键派发降级到 `press_hotkey.ps1` / `press_f10.ps1`
 - `tests/` — vitest 用例，覆盖核心引擎（conflict-detector / iniParser / text-encoding / wuwa-fix-engine / ini-backup / restore-persist-bak / hotkey-dispatch / game-visibility）
-- `docs/` — 维护类文档；`scripts/` — 资源同步脚本
+- `docs/` — 维护类文档；`scripts/` — 资源同步、压缩与提交前素材检查脚本
 
 ### 角色资源更新
 
-游戏版本更新后同步角色头像与外观立绘，**必须**按 [`docs/角色头像与外观立绘同步指南.md`](docs/角色头像与外观立绘同步指南.md) 执行：
+游戏版本更新后同步角色头像与外观立绘，**必须**按 [`docs/角色头像与外观立绘同步指南.md`](docs/角色头像与外观立绘同步指南.md) 执行。新增角色按以下顺序处理：
+
+1. 先在 `src/core/characters-data.ts` 补角色、别名与 `gbCatId`，目录名用官方简体中文名。
+2. 用 `--check` 看缺什么，再跑 `--avatars`；新时装用 `--skins` 检查，脚本提示需要手工录入时再补 `catalog.json`。
+3. 跑 `optimize_character_assets.py` 统一尺寸，确保落盘的是 WebP。
+4. 跑 `npm run check:assets`，通过后再跑四项常规检查。
 
 ```bash
-python scripts/sync_character_assets.py --check   # 只检查缺什么
-python scripts/sync_character_assets.py --avatars # 补齐官方头像
+python scripts/sync_character_assets.py --check
+python scripts/sync_character_assets.py --avatars
+python scripts/sync_character_assets.py --skins
+python scripts/optimize_character_assets.py
+npm run check:assets
 ```
 
 两条硬性约束：
 
 - **只用官方素材**：ZZZ 用 Wiki `Agent_<英文名>_Icon.png`（283×307），终末地用官网干员页立绘（303×386），外观立绘用官方 `_Portrait.png` 缩放到高 1200。**禁止自己裁切/生成角色图**——曾用全身立绘自动裁头部，脸偏出画面全部返工
 - **角色名以官方简体中文名为准**：目录名与 `characters-data.ts` 的 `name` 均用国服官方译名，时装名同理（「病名为生」而非英文直译）；异体字按官网当前写法统一
+
+`npm run check:assets` 会检查 `resources/images` 与 `resources/games/**/character-skins`：只允许真实 WebP；头像/封面最大边 512，立绘最大高 1200，时装图最大边 512；单文件上限 512 KiB，总量超过 20 MiB 警告、超过 32 MiB 失败。该检查和同步脚本一样依赖 Python + Pillow。
 
 角色数据运行时以 `src/core/characters-data.ts` 为准；`resources/games/*/character-config.json` 只是离线参考，`src/` 下无代码读取。
 
@@ -66,8 +77,14 @@ npm run lint
 ```
 
 ```bash
+npm run check:assets
+```
+
+```bash
 npm start
 ```
+
+仅改动角色素材时需要跑 `npm run check:assets`；它检查格式、尺寸与体积，不替代四项常规检查。
 
 - `npm start` 需要先 `npm run build`；启动成功时 stdout 会出现 `[LZ Main] bootstrap` 与 `app ready, creating windows`
 - 直接双击可执行文件启动（不经 npm）：
@@ -77,7 +94,7 @@ npm start
 ```
 
 - `npm run dev` 会并发起 Vite dev server + 三个 watch 构建 + Electron，仅开发时使用；`dev:renderer` 单独起 5173 端口
-- `npm run dist`（electron-builder 打 NSIS 安装包，读 `electron-builder.yml`）已在本机验证通过：产物在 `release/<version>/`，安装包为 `LZ-Manager-Setup-<version>.exe`，另有免安装的 `win-unpacked/`。当前体积约 183 MB，主要来自随包 `resources/`（本地放置的修复器/QaqmKeyHelper.exe 与 `dxcompiler.dll`）。该配置的 `publish: null` 表示 electron-builder 不自动上传，GitHub Release 资产需单独上传；当前没有代码签名证书，安装时 Windows 会提示「未知发布者」
+- `npm run dist`（electron-builder 打 NSIS 安装包，读 `electron-builder.yml`）已在本机验证通过：产物在 `release/<version>/`，安装包为 `LZ-Manager-Setup-<version>.exe`，另有免安装的 `win-unpacked/`。当前体积约 183 MB，主要来自随包 `resources/`（本地放置的修复器、键盘辅助程序与 `dxcompiler.dll`）。该配置的 `publish: null` 表示 electron-builder 不自动上传，GitHub Release 资产需单独上传；当前没有代码签名证书，安装时 Windows 会提示「未知发布者」
 
 ## 版本号与发版
 
@@ -89,11 +106,11 @@ npm start
 |---|---|
 | 修订位 `1.x.y` | 只修 bug、修文案或样式瑕疵，不新增功能、不改交互 |
 | 次位 `1.x.0` | 新增功能、调整交互或界面、性能优化、依赖大版本升级 |
-| 主位 `x.0.0` | `1.0.0` 是首个稳定版；此后只有破坏性变更（配置 JSON 结构、`%APPDATA%\QAQManager` 目录布局、IPC 契约）才进位 |
+| 主位 `x.0.0` | `1.0.0` 是首个稳定版；此后只有破坏性变更（配置 JSON 结构、`%APPDATA%\LZ Manager` 目录布局、IPC 契约）才进位 |
 
 - 进入 `1.x` 后，破坏性变更只允许在主位升级时发生；次位与修订位保持兼容
 - 一个发版周期内可以有多条功能提交，但**只在发版时改一次版本号**：不要每加一个功能就 bump，也不要攒着等下次一起改
-- 发版流程：`git status` 干净 → 四项检查（`npm test` / `typecheck` / `lint` / `build`）通过 → `npm version <版本> --no-git-tag-version`（同步 `package.json` 与 `package-lock.json`）→ **同时更新关于页 `UPDATE_NOTES`（`src/renderer/pages/SettingsPage.tsx`）及其日期** → 提交 `chore(release): 版本号改为 x.y.z`，正文列出本版包含的功能提交。版本号与更新内容必须一起改、一起提交；版本号与这次提交可在开发确认无误后自动执行；创建/推送 `v<version>` 标签、`npm run dist` 打包、上传 GitHub Release 必须等维护者明确指令后再做
+- 发版流程：`git status` 干净 → 四项检查（`npm test` / `typecheck` / `lint` / `build`；素材有变更时加 `npm run check:assets`）通过 → `npm version <版本> --no-git-tag-version`（同步 `package.json` 与 `package-lock.json`）→ **同时更新关于页 `UPDATE_NOTES`（`src/renderer/pages/SettingsPage.tsx`）及其日期** → 提交 `chore(release): 版本号改为 x.y.z`，正文列出本版包含的功能提交。版本号与更新内容必须一起改、一起提交；版本号与这次提交可在开发确认无误后自动执行；创建/推送 `v<version>` 标签、`npm run dist` 打包、上传 GitHub Release 必须等维护者明确指令后再做
 - 当前远端为 `origin`（`https://github.com/lanzVw/LZ-Manager.git`），`master` 为唯一分支；`v<version>` 标签与 GitHub Release 已启用，安装包通过 GitHub API 上传，`electron-builder` 的 `publish` 仍为 `null`
 - 发版后的安装包冒烟、代码签名、CI 与自动更新等收尾项见 [`docs/发版收尾清单.md`](docs/发版收尾清单.md)
 
@@ -120,6 +137,7 @@ npm start
 - **补全重建后封面按内容哈希找回**：文件名重排后只有哈希能确定是同一张图；若原封面不在市场返回的图里（旧版 `preview.png`、已下架截图），需单独补写为 `_cover.*` 保留，不能让它随重建消失
 - **纹理贴图不得进预览列表**：判据是「文件名命中关键字」**或**「正方形 + 边长 ≥1024 + 边长为 2 的幂」。只用文件名黑名单不够——实际文件常叫 `Normal.jpg` / `Material.jpg` / `Light.jpg`，一个都匹配不上；只用「正方形」也不够，775×775、1291×1291 这类正常截图会被误杀
 - **文本读写必须走 `readTextAuto` / `writeTextWithEncoding`**：Mod 的 ini 大量是 GBK 或 UTF-16LE，按 utf8 读会永久乱码。唯一例外：`wuwa-fix-engine.ts` 的 hash 替换必须按原始字节保真读写（latin1 + UTF-16 BOM 处理），**不要**改成编码探测回写，否则会破坏原文件编码
+- **品牌迁移边界**：应用名、UI、文档、用户数据目录和本地资源名可以改成 LZ，但旧 Mod/XXMI 协议必须保持：`QAQM\Persist\Bridge_<hash>`、`<XXMI env>\qaqm`、`qaqm_state_*`、`.qaqm-*` 写出字面值不能全局替换。`tags.json` 以 `qaqm` 为权威字段并镜像 `lz`；备份解析可读 `.lz-*`，写出仍保留旧后缀
 - **修复/重置的备份语义**：`*.qaqm-inibak-<stamp>` 是修复前备份，由 `ini-backup.ts` 列出/回滚（部分失败必须保留备份）；`*.qaqm-persistbak` 是 Persist Bridge 留存的原始 ini 备份，`mod-engine.restorePersistBakFiles` 还原即「重置 ini」。`fix:*` 与 `iniBackup:restore` 必须走主进程侧单飞互斥，防止并发互踩备份
 - **切换游戏必须调用 `applyActiveGame()`**：它负责同步 `modEngine.setModFolderPath`、`modEngine.setPersistBridge(envRoot)`、`conflictDetector.setModFolderPath` 并向两个窗口广播。绕过它会留下指向旧游戏的服务状态
 - **Persist Bridge 依赖 envRoot**（Mod 目录的上级 XXMI 运行时目录）；`persistBridgeEnabled` 为 false 或 envRoot 为空时全部持久化逻辑静默跳过
@@ -131,11 +149,11 @@ npm start
 ## 已知问题与陷阱
 
 - **TypeScript 7.0.2（原生版）与 typescript-eslint 不兼容**，`eslint.config.mjs` 因此退化为 `@babel/eslint-parser` 的纯语法 lint，没有类型相关规则（详见该文件顶部注释）。`react-hooks/*` 是当前唯一有实质价值的静态检查
-- `npm run lint` 目前退出码为 0，但有 **23 条 warning**（`no-useless-escape`、`preserve-caught-error`、`no-useless-assignment`、`react-hooks/exhaustive-deps`），属已知的历史代码风格问题，被刻意降级为 warn
+- `npm run lint` 目前退出码为 0，但有 **21 条 warning**（`no-useless-escape`、`preserve-caught-error`、`no-useless-assignment`、`react-hooks/exhaustive-deps`），属已知的历史代码风格问题，被刻意降级为 warn
 - 三个 vite 配置都是 `.ts` 且 `package.json` 为 `type: "commonjs"`，每次构建都会打印 `configLoader: 'native'` 的 ESM/CommonJS 警告，可用 `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` 抑制
 - `src/core/characters-data.ts`（2422 行）与 `src/core/mod-translator-dict.ts` 是生成式大文件，手工编辑易冲突。**生成方式待确认**：未找到生成脚本，也未找到读取源，无法判断改数据应该改哪个文件
 - `resources/games/*/character-config.json` 只有各目录的 README 提及，`src/` 下 grep 不到任何读取处（运行时用 `characters-data.ts` 的内嵌数据），已确认只是离线参考。改角色数据只需动 `characters-data.ts`
-- 多处保留了指向原版 `QAQManagerV4` 的硬编码兜底路径（`gamebanana-service.ts` 的 7za/UnRAR 候选列表、`mod-engine.ts` 的 images 候选列表），仅作兼容兜底，**新功能不要沿用这种写法**
+- 早期曾保留指向原版安装目录的硬编码兜底路径；现已改为只读项目/随包 `resources`，**不要再新增旧安装目录探测**
 - 默认游戏路径硬编码为 `F:\XXMI\...`（`config-store.ts` 的 `getDefaultGames`），在别的机器上首次启动会得到一批无效路径
 - `mod-engine.ts` 会循环剥离 `DISABLED_DISABLED_` 双前缀，说明历史上出现过 rename 半失败；改 `toggleMod` 时注意保持这个容错
 - 本机 `node`/`npm` 不在默认 PATH 上，实际位于 `F:\Hermes_data\node\runtime`（另有 `~/bin` 下的 `node.cmd`/`npm.cmd` shim）；纯 bash 环境直接跑 `npm` 会 command not found
@@ -148,7 +166,8 @@ npm start
 - 改代码前先读对应模块本身及其调用方（`src/main/index.ts` 的 IPC 注册处是几乎所有 core 能力的入口地图）
 - 修 bug 先补一个能在 `tests/` 复现的 vitest 用例；测试目录不在 ESLint 与 `tsc` 的覆盖范围内（`tsconfig.json` 只 `include: ["src"]`），需自行保证类型正确
 - 提交前跑 `npm test`、`npm run typecheck`、`npm run lint`、`npm run build`；四者当前均通过（lint 有上述 23 条 warning）
-- 由谁执行改动（当前会话直接做，或交给外部执行方）由维护者当次决定，文档不做统一规定。无论谁执行，其验证自述均不作数，提交前必须由审查方独立复跑上述四条命令
+- 改动 `resources/images` 或 `resources/games/**/character-skins` 后，提交前必须额外跑 `npm run check:assets`；它会阻止 PNG/JPG 混入、超大尺寸和单文件超过 512 KiB 的素材
+- 由谁执行改动（当前会话直接做，或交给外部执行方）由维护者当次决定，文档不做统一规定。无论谁执行，其验证自述均不作数，提交前必须由审查方独立复跑四项常规检查；涉及素材时再加 `npm run check:assets`
 - 开工前先确认工作区状态，避免改动归属混杂难以审查
 - 一次只做一件事，改动保持小范围
 - **一个功能一次提交**：每完成一个功能就立即提交，不要攒到最后一次性提交。攒着会让多个功能的改动在同一批文件里交织（同一文件的 hunk 分属不同功能、`types.ts` 里两批类型混在一起），事后无法拆成独立提交——强行拆会产出编译不过的中间提交，`git bisect` 与单独 checkout 都会失败。提交信息用 Conventional Commits + 中文描述，正文按功能分条说明改了什么

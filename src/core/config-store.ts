@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
-import os from 'os'
 import { AppConfig, GameConfig, PresetsData } from './types'
+import { resolveConfigDir } from './user-paths'
 
 export class ConfigStore {
   private configDir: string
@@ -14,9 +14,8 @@ export class ConfigStore {
     if (customDir) {
       this.configDir = customDir
     } else {
-      // 优先读取原版 QAQManager 目录，实现 100% 无缝继承用户既有数据
-      const appData = process.env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support') : path.join(os.homedir(), '.config'))
-      this.configDir = path.join(appData, 'QAQManager')
+      // 迁移成功后写 LZ Manager；迁移未完成时回退旧目录，避免启动丢配置
+      this.configDir = resolveConfigDir()
     }
     
     if (!fs.existsSync(this.configDir)) {
@@ -161,7 +160,7 @@ export class ConfigStore {
 
   private loadConfig(): AppConfig {
     try {
-      if (fs.existsSync(this.configPath)) {
+      if (fs.existsSync(this.configPath) || fs.existsSync(`${this.configPath}.bak`)) {
         const data = this.readJsonWithRecovery(this.configPath)
         if (!data) {
           console.error('Error reading config.json, fallback to defaults')
@@ -200,10 +199,10 @@ export class ConfigStore {
             : data.enableOptionAExclusive === false ? 'off' : 'section'
 
           return {
+            ...data,
             activeGameId,
             games,
             characterUsage: data.characterUsage || {},
-            serverUrl: data.serverUrl || 'https://qaqm.top',
             exclusivityMode,
             enableOptionAExclusive: exclusivityMode !== 'off',
             overlayHotkey: data.overlayHotkey || 'Ctrl+F',
@@ -221,7 +220,6 @@ export class ConfigStore {
       activeGameId: 'zzz',
       games: this.getDefaultGames(),
       characterUsage: {},
-      serverUrl: 'https://qaqm.top',
       exclusivityMode: 'section',
       enableOptionAExclusive: true,
       overlayHotkey: 'Ctrl+F',
@@ -233,7 +231,7 @@ export class ConfigStore {
 
   private loadPresets(): PresetsData {
     try {
-      if (fs.existsSync(this.presetsPath)) {
+      if (fs.existsSync(this.presetsPath) || fs.existsSync(`${this.presetsPath}.bak`)) {
         const data = this.readJsonWithRecovery(this.presetsPath)
         // 校验形状：可解析但结构不对的内容会打穿 presetsByGame 访问
         if (data && typeof data === 'object' && !Array.isArray(data) && data.presetsByGame && typeof data.presetsByGame === 'object' && !Array.isArray(data.presetsByGame)) {

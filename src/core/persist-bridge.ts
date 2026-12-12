@@ -5,6 +5,7 @@ import { translateTerm } from './mod-translator'
 import { readTextAuto, writeTextWithEncoding } from './text-encoding'
 import { parseIniNamespace } from './base-mod'
 import { collectPersistValueHints, inferPersistValueOptions } from './persist-values'
+import { LEGACY_PERSIST_BACKUP_SUFFIX, LZ_PERSIST_BACKUP_SUFFIX } from './ini-backup'
 import type { ModPersistValueKind, ModPersistValueSource } from './types'
 
 export interface ModPersistVariable {
@@ -72,15 +73,6 @@ export interface PersistResetResult {
 }
 
 export class PersistBridgeManager {
-  private configStorePath: string
-
-  constructor() {
-    const appData = process.env.APPDATA || (process.platform === 'darwin' ? path.join(process.env.HOME || '', 'Library/Application Support') : '')
-    this.configStorePath = path.join(appData, 'QAQManager')
-    // 注：mod-persist-state.json 机制此前是完整死代码（读取后从未使用、saveState 从未被调用），
-    // 已移除；Mod 数值的持久化完全依赖 qaqm/cache 下的 state 文件与 d3dx_user.ini
-  }
-
   /**
    * 规范化路径，剔除 DISABLED_ 前缀生成稳定的 canonical 相对路径
    */
@@ -475,8 +467,12 @@ export class PersistBridgeManager {
 
         // 只从原始文件和原始备份提取声明，旧版合成 namespace 状态不代表 Mod 实际变量
         let persistLines = [...lines]
-        const bakFilePath = `${iniPath}.qaqm-persistbak`
-        if (fs.existsSync(bakFilePath)) {
+        const bakFilePaths = [
+          `${iniPath}${LEGACY_PERSIST_BACKUP_SUFFIX}`,
+          `${iniPath}${LZ_PERSIST_BACKUP_SUFFIX}`
+        ]
+        for (const bakFilePath of bakFilePaths) {
+          if (!fs.existsSync(bakFilePath)) continue
           try {
             const { content: bakContent } = readTextAuto(bakFilePath)
             persistLines.push(...bakContent.split(/\r?\n/))
@@ -553,7 +549,7 @@ export class PersistBridgeManager {
           }
         }
 
-        // 旧版桥接 Mod 即使缺少 .qaqm-persistbak，也应从 state 文件恢复可调控变量
+        // 旧版桥接 Mod 即使缺少 persistbak，也应从 state 文件恢复可调控变量
         const bridgeHashesInFile = new Set(
           [...bridgeVariableNamespaces.values()]
             .map((ns) => this.getBridgeHash(ns))

@@ -44,6 +44,29 @@ describe('PersistBridgeManager namespace mapping', () => {
     expect(fs.readFileSync(path.join(f.root, 'd3dx_user.ini'), 'utf8')).toContain('$\\Mods\\Character\\Skin\\main.ini\\body = 1')
   })
 
+  it('reads persist declarations from both old .qaqm-persistbak and new .lz-persistbak', () => {
+    const f = fixture(
+      'main.ini',
+      'namespace = Compat\\Backup\n\n[Constants]\nglobal persist $base = 0\n'
+    )
+    fs.writeFileSync(
+      path.join(f.mod, 'main.ini.qaqm-persistbak'),
+      '[Constants]\nglobal persist $legacy = 1\n',
+      'utf8'
+    )
+    fs.writeFileSync(
+      path.join(f.mod, 'main.ini.lz-persistbak'),
+      '[Constants]\nglobal persist $current = 2\n',
+      'utf8'
+    )
+
+    const manager = new PersistBridgeManager()
+    const info = manager.getModPersistInfo(f.mod, f.mods, f.root)
+    const names = info.variables.map((variable) => variable.name.toLowerCase()).sort()
+
+    expect(names).toEqual(['base', 'current', 'legacy'])
+  })
+
   it('snapshots and restores a non-bridge mod through its qaqm_state file', () => {
     const f = fixture('main.ini', 'namespace = RabbitFX\n\n[Constants]\nglobal persist $censor = 0\n')
     fs.writeFileSync(

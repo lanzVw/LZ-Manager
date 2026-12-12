@@ -251,7 +251,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
     theme === 'dark' ? DEFAULT_DARK_PRIMARY_RGB : DEFAULT_PRIMARY_RGB
   )
 
-  // 外观分区状态 (仿 QAQ 体验)
+  // 外观分区状态
   const [sections, setSections] = useState<AppearanceSection[]>([])
   const [isCreateSectionOpen, setIsCreateSectionOpen] = useState<boolean>(false)
   const [newSectionName, setNewSectionName] = useState<string>('')
@@ -1407,7 +1407,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
           </div>
         </div>
 
-        {/* 外观分区栏 (仿 QAQ 1:1 设计，仅在进入具体角色后展示) */}
+        {/* 外观分区栏（仅在进入具体角色后展示） */}
         {selectedChar !== 'all' && (
           <div className="px-6 py-2.5 border-b border-border bg-surface/75 backdrop-blur-md shrink-0 relative z-20 space-y-2">
             {/* 标题栏与统计提示 */}

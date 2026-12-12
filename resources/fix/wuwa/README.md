@@ -1,13 +1,13 @@
 # 鸣潮内嵌修复规则
 
-这里存放 QAQManager 的鸣潮声明式修复资源。管理器只下载并执行经过结构校验的 JSON 规则，不下载或执行远程 JavaScript、Python 或可执行文件。
+这里存放 LZ Manager 的鸣潮声明式修复资源。管理器只下载并执行经过结构校验的 JSON 规则，不下载或执行远程 JavaScript、Python 或可执行文件。
 
 ## 文件
 
 - `rules.json`：随安装包提供的离线规则，也是联网更新的发布源。
 - `manual-rules.json`：手工维护的本地核验规则，目前包含绯雪 3.4 到 3.5 的 25 组 hash；这些映射已与 fork 逐条比对并在生成时去重。
 - `extraction-report.json`：原项目基线、fork 活动快照、Woju 安全增量、差异、排除项、提交与 SHA256 审计记录。
-- `standalone/QAQ_Wuwa_Hiyuki_3.5_FixTool.exe`：绯雪 3.4 到 3.5 独立修复器，可拖入文件夹，也可被旧版管理器作为自定义修复器调用；该 exe 不纳入 Git。
+- `standalone/LZ_Wuwa_Hiyuki_3.5_FixTool.exe`：绯雪 3.4 到 3.5 独立修复器首选名；旧名 `standalone/QAQ_Wuwa_Hiyuki_3.5_FixTool.exe` 仍可回退使用。两种命名都可拖入文件夹，也可被旧版管理器作为自定义修复器调用；该 exe 不纳入 Git。
 - `../鸣潮/Wuwa_Mod_Fixer_v3.5.1.exe`：管理器“打开独立修复器”使用的完整工具；文件大小 `7,208,448` 字节，SHA256 为 `033D70DE975D4D0471BC70DD2E96CED4E3BE357303DA90ED6526A40145BAB832`；该 exe 不纳入 Git。
 
 上述两个 exe 只保留在本机，仓库中不提交。新克隆的仓库需要“打开独立修复器”时，请把文件放回对应目录，或在设置中选择外部修复程序。

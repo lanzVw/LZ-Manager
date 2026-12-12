@@ -2,13 +2,19 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 
-export const QAQM_INI_BACKUP_MARKER = '.qaqm-inibak-'
-export const QAQM_INI_BACKUP_PATTERN = /\.qaqm-inibak-(\d{8}-\d{6}(?:-(?:\d{2}|\d{3}-[0-9a-f]{6}))?(?:-\d{2})?)$/i
+export type IniBackupFormat = 'legacy-ini' | 'wuwa-independent'
+
+// 写出继续沿用旧后缀，旧版 QAQManager 及第三方修复工具仍能识别这些备份。
+export const INI_BACKUP_WRITE_MARKER = '.qaqm-inibak-'
+export const INI_BACKUP_READ_MARKERS = ['.qaqm-inibak-', '.lz-inibak-'] as const
+export const INI_BACKUP_PATTERN = /\.(?:qaqm|lz)-inibak-(\d{8}-\d{6}(?:-(?:\d{2}|\d{3}-[0-9a-f]{6}))?(?:-\d{2})?)$/i
+export const LEGACY_PERSIST_BACKUP_SUFFIX = '.qaqm-persistbak'
+export const LZ_PERSIST_BACKUP_SUFFIX = '.lz-persistbak'
 export const WUWA_INDEPENDENT_BACKUP_PATTERN = /^(.*)_(\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?:\.\d{3})?)\.BAK$/i
 export const WUWA_INDEPENDENT_STAMP_PREFIX = 'wuwa-independent:'
 
 export interface ParsedFixBackupFileName {
-  format: 'qaqm' | 'wuwa-independent'
+  format: IniBackupFormat
   stamp: string
   groupKey: string
   timestamp: string
@@ -24,7 +30,7 @@ export interface ParsedFixBackup extends ParsedFixBackupFileName {
 
 export interface IniBackupGroup {
   stamp: string
-  format: 'qaqm' | 'wuwa-independent'
+  format: IniBackupFormat
   sortKey: string
   label: string
   fileCount: number
@@ -40,7 +46,7 @@ export interface IniBackupRestoreResult {
   snapshotFileCount: number
   restoredCount: number
   removedBackupCount: number
-  backupFormat?: string
+  backupFormat?: IniBackupFormat
   errors: string[]
   cleanupErrors: string[]
   error?: string
@@ -72,13 +78,13 @@ export function isPathInsideDirectory(targetPath: string, parentDir: string): bo
   )
 }
 
-export function qaqmStampSortKey(stamp: string): string {
+export function legacyIniStampSortKey(stamp: string): string {
   const match = String(stamp || '').match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(.*)$/i)
   if (!match) return String(stamp || '')
   return `${match[1]}-${match[2]}-${match[3]} ${match[4]}-${match[5]}-${match[6]}${match[7]}`
 }
 
-export function formatQaqmBackupStamp(stamp: string): string {
+export function formatLegacyIniBackupStamp(stamp: string): string {
   const match = String(stamp || '').match(
     /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(\d{2})|-(\d{3})-[0-9a-f]{6})?(?:-\d{2})?$/i
   )
@@ -94,15 +100,15 @@ export function parseFixBackupFileName(
   { includeWuwaIndependent = false }: { includeWuwaIndependent?: boolean } = {}
 ): ParsedFixBackupFileName | null {
   const name = String(fileName || '')
-  const qaqmMatch = name.match(QAQM_INI_BACKUP_PATTERN)
-  if (qaqmMatch) {
+  const legacyMatch = name.match(INI_BACKUP_PATTERN)
+  if (legacyMatch) {
     return {
-      format: 'qaqm',
-      stamp: qaqmMatch[1],
-      groupKey: qaqmMatch[1],
-      timestamp: qaqmMatch[1],
-      sortKey: qaqmStampSortKey(qaqmMatch[1]),
-      originalName: name.replace(QAQM_INI_BACKUP_PATTERN, '')
+      format: 'legacy-ini',
+      stamp: legacyMatch[1],
+      groupKey: legacyMatch[1],
+      timestamp: legacyMatch[1],
+      sortKey: legacyIniStampSortKey(legacyMatch[1]),
+      originalName: name.replace(INI_BACKUP_PATTERN, '')
     }
   }
   if (!includeWuwaIndependent) return null
@@ -129,7 +135,7 @@ export function formatFixBackupLabel(backup: {
     const match = String(backup.groupKey || '').match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})$/)
     if (match) return `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]} · 独立修复器`
   }
-  return formatQaqmBackupStamp(backup?.stamp || '')
+  return formatLegacyIniBackupStamp(backup?.stamp || '')
 }
 
 export function normalizedOriginalPath(filePath: string): string {
@@ -141,7 +147,7 @@ export function buildFixBackupRestorePlan(
   backups: ParsedFixBackup[],
   selectedStamp: string
 ): {
-  format: 'qaqm' | 'wuwa-independent'
+  format: IniBackupFormat
   restoreBackups: ParsedFixBackup[]
   cleanupBackups: ParsedFixBackup[]
 } | null {
@@ -181,20 +187,21 @@ export function createIniBackupStamp(): string {
 }
 
 export function isIniBackupLikeFile(fileName: string): boolean {
-  const name = String(fileName || '')
+  const name = String(fileName || '').toLowerCase()
   return (
-    name.includes(QAQM_INI_BACKUP_MARKER) ||
-    name.endsWith('.qaqm-persistbak') ||
-    name.startsWith('DISABLED_BACKUP_') ||
-    name.startsWith('DISABLED ')
+    INI_BACKUP_READ_MARKERS.some((marker) => name.includes(marker)) ||
+    name.endsWith(LEGACY_PERSIST_BACKUP_SUFFIX) ||
+    name.endsWith(LZ_PERSIST_BACKUP_SUFFIX) ||
+    name.startsWith('disabled_backup_') ||
+    name.startsWith('disabled ')
   )
 }
 
 export function copyIniBackupBesideFile(iniPath: string, stamp: string): string {
-  let backupPath = `${iniPath}${QAQM_INI_BACKUP_MARKER}${stamp}`
+  let backupPath = `${iniPath}${INI_BACKUP_WRITE_MARKER}${stamp}`
   let suffix = 1
   while (fs.existsSync(backupPath)) {
-    backupPath = `${iniPath}${QAQM_INI_BACKUP_MARKER}${stamp}-${String(suffix).padStart(2, '0')}`
+    backupPath = `${iniPath}${INI_BACKUP_WRITE_MARKER}${stamp}-${String(suffix).padStart(2, '0')}`
     suffix++
   }
   fs.copyFileSync(iniPath, backupPath)

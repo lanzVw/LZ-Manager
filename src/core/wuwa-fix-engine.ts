@@ -10,6 +10,7 @@ export const KEY_PATTERN = /^[a-z0-9_$.-]{1,64}$/i
 export const UINT_ASSIGNMENT_KEYS = new Set(['match_first_index', 'match_index_count'])
 export const ASSIGNMENT_PATTERN = /^((?:(?:\uFEFF|\xEF\xBB\xBF))?[ \t]*)([a-z0-9_$.-]+)([ \t]*=[ \t]*)([^;#\r\n]*?)([ \t]*(?:[;#][^\r\n]*)?)(\r\n|\n|\r|$)/gim
 export const BACKUP_MARKER = '.qaqm-inibak-'
+export const LZ_BACKUP_MARKER = '.lz-inibak-'
 
 export interface WuwaReplacement {
   from: string | string[]
@@ -1080,7 +1081,9 @@ export function isWuwaFixBackupFile(filePath: string): boolean {
   const lowered = name.toLowerCase()
   return (
     lowered.includes(BACKUP_MARKER) ||
+    lowered.includes(LZ_BACKUP_MARKER) ||
     lowered.endsWith('.qaqm-persistbak') ||
+    lowered.endsWith('.lz-persistbak') ||
     lowered.startsWith('disabled_backup_') ||
     lowered.startsWith('disabled ') ||
     lowered.startsWith('desktop') ||

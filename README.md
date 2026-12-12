@@ -21,7 +21,7 @@ Windows 平台的 3DMigoto / XXMI Mod 管理器，支持绝区零、鸣潮、崩
 - 游戏内悬浮窗：角色头像轨道、角色近似跟随、模组切换动效
 - 浅色、深色与 Clay 主题
 
-所有数据保存在 `%APPDATA%\QAQManager`，无服务端。
+所有数据保存在 `%APPDATA%\LZ Manager`，无服务端；旧 `%APPDATA%\QAQManager` 目录仅保留作迁移回退。
 
 ## 本地开发
 

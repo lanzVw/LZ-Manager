@@ -1,4 +1,4 @@
-# QAQManager FlairX - XInput Native Gamepad Helper (PowerShell)
+# LZ Manager - XInput Native Gamepad Helper (PowerShell)
 # Polls XInput controllers and foreground process for Back+Start hotkey.
 
 $ErrorActionPreference = 'SilentlyContinue'

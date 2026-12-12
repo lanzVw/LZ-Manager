@@ -131,7 +131,7 @@ export class EnvironmentDeployer {
           if (fs.existsSync(src)) {
             // d3dx.ini 是用户核心自定义文件（按键/画质/变量定义），覆盖前必须留备份
             if (file === 'd3dx.ini' && fs.existsSync(dst)) {
-              const bakPath = `${dst}.qaqm-bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
+              const bakPath = `${dst}.lz-bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
               try {
                 fs.copyFileSync(dst, bakPath)
                 deployedFiles.push(`${file} (原文件已备份为 ${path.basename(bakPath)})`)

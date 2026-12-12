@@ -19,7 +19,6 @@ export interface AppConfig {
   activeGameId: string
   games: GameConfig[]
   characterUsage: Record<string, number>
-  serverUrl?: string
   exclusivityMode?: ModExclusivityMode
   enableOptionAExclusive?: boolean // 角色单选互斥
   overlayHotkey?: string // 默认 Ctrl+F

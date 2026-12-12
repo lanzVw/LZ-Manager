@@ -31,10 +31,19 @@ describe('ini-backup', () => {
       const stamp = '20261011-123045-999-abcdef'
       const parsed = parseFixBackupFileName(`character.ini.qaqm-inibak-${stamp}`)
       expect(parsed).not.toBeNull()
-      expect(parsed?.format).toBe('qaqm')
+      expect(parsed?.format).toBe('legacy-ini')
       expect(parsed?.originalName).toBe('character.ini')
       expect(parsed?.stamp).toBe(stamp)
       expect(formatFixBackupLabel(parsed!)).toContain('2026-10-11')
+    })
+
+    it('解析新后缀备份文件名 (.lz-inibak-<stamp>)', () => {
+      const stamp = '20261011-123045-999-abcdef'
+      const parsed = parseFixBackupFileName(`character.ini.lz-inibak-${stamp}`)
+      expect(parsed).not.toBeNull()
+      expect(parsed?.format).toBe('legacy-ini')
+      expect(parsed?.originalName).toBe('character.ini')
+      expect(parsed?.stamp).toBe(stamp)
     })
 
     it('解析鸣潮独立修复器格式备份文件名 (xxx_<YYYY-MM-DD HH-MM-SS(.mmm)>.BAK)', () => {
@@ -120,6 +129,24 @@ describe('ini-backup', () => {
 
       // 验证 mod.ini 已被恢复，且备份文件已被删除清理
       expect(fs.readFileSync(originalPath, 'utf-8')).toBe('original content')
+      expect(fs.existsSync(backupPath)).toBe(false)
+    })
+
+    it('新 .lz-inibak-* 备份仍可回滚并清理', () => {
+      const modDir = path.join(tmpDir, 'restore-lz-backup-mod')
+      fs.mkdirSync(modDir, { recursive: true })
+
+      const stamp = '20261011-151500-004-dddddd'
+      const originalPath = path.join(modDir, 'mod.ini')
+      const backupPath = path.join(modDir, `mod.ini.lz-inibak-${stamp}`)
+
+      fs.writeFileSync(backupPath, 'lz backup content')
+      fs.writeFileSync(originalPath, 'modified broken content')
+
+      const res = restoreIniBackupForMod(modDir, stamp)
+      expect(res.success).toBe(true)
+      expect(res.restoredCount).toBe(1)
+      expect(fs.readFileSync(originalPath, 'utf-8')).toBe('lz backup content')
       expect(fs.existsSync(backupPath)).toBe(false)
     })
 

@@ -3,6 +3,18 @@ import path from 'path'
 import fs from 'fs'
 import { GameConfig } from './types'
 
+const KEY_HELPER_FILE_NAMES = ['LzKeyHelper.exe', 'QaqmKeyHelper.exe'] as const
+
+export function resolveKeyHelperPath(binariesDir: string): string | null {
+  for (const fileName of KEY_HELPER_FILE_NAMES) {
+    const candidate = path.join(binariesDir, fileName)
+    try {
+      if (fs.existsSync(candidate)) return candidate
+    } catch (_) {}
+  }
+  return null
+}
+
 export class GameLauncher {
   private binariesDir: string
 
@@ -18,7 +30,7 @@ export class GameLauncher {
   }
 
   /**
-   * 触发 Mod 专属自定义快捷键组合 (对齐原版 QAQMAN：直接调用 QaqmKeyHelper.exe 发送系统级 keybd_event)
+   * 触发 Mod 专属自定义快捷键组合 (通过按键辅助程序发送系统级 keybd_event)
    */
   public triggerHotkey(
     keys: string[],
@@ -55,17 +67,17 @@ export class GameLauncher {
     }
     const hotkeyBase64 = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url')
 
-    // 3. 直接通过原版 QaqmKeyHelper 发送击键（基于系统级 keybd_event，无需跨进程找 HWND）
-    return this.triggerQaqmHotkey(hotkeyBase64)
+    // 3. 直接通过按键辅助程序发送击键（基于系统级 keybd_event，无需跨进程找 HWND）
+    return this.triggerKeyHelperHotkey(hotkeyBase64)
   }
 
   /**
-   * 调用 QaqmKeyHelper 发送官方模式 hotkey 指令，并降级至 press_hotkey.ps1
+   * 调用按键辅助程序发送官方模式 hotkey 指令，并降级至 press_hotkey.ps1
    */
-  private triggerQaqmHotkey(hotkeyBase64: string): Promise<boolean> {
+  private triggerKeyHelperHotkey(hotkeyBase64: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const helperExe = path.join(this.binariesDir, 'QaqmKeyHelper.exe')
-      if (fs.existsSync(helperExe)) {
+      const helperExe = resolveKeyHelperPath(this.binariesDir)
+      if (helperExe) {
         try {
           const child = spawn(helperExe, ['hotkey', hotkeyBase64], {
             detached: true,
@@ -74,7 +86,7 @@ export class GameLauncher {
           child.unref()
           return resolve(true)
         } catch (err) {
-          console.error('[GameLauncher] QaqmKeyHelper hotkey failed:', err)
+          console.error('[GameLauncher] key helper hotkey failed:', err)
         }
       }
 
@@ -243,12 +255,12 @@ export class GameLauncher {
   }
 
   /**
-   * 调用 QaqmKeyHelper 发送官方模式 f10 指令
+   * 调用按键辅助程序发送官方模式 f10 指令
    */
-  private triggerQaqmF10(): Promise<boolean> {
+  private triggerKeyHelperF10(): Promise<boolean> {
     return new Promise((resolve) => {
-      const helperExe = path.join(this.binariesDir, 'QaqmKeyHelper.exe')
-      if (fs.existsSync(helperExe)) {
+      const helperExe = resolveKeyHelperPath(this.binariesDir)
+      if (helperExe) {
         try {
           // 正确参数为 'f10' (非虚拟键码 '121')
           const child = spawn(helperExe, ['f10'], {
@@ -258,7 +270,7 @@ export class GameLauncher {
           child.unref()
           return resolve(true)
         } catch (err) {
-          console.error('[GameLauncher] QaqmKeyHelper failed:', err)
+          console.error('[GameLauncher] key helper failed:', err)
         }
       }
 

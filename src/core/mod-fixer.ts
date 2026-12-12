@@ -21,6 +21,7 @@ import {
   normalizeComparablePath
 } from './ini-backup'
 import { resolve7zaPath, resolveUnrarPath } from './gamebanana-service'
+import { resolveModFixerUserDataDir } from './user-paths'
 
 const execFileAsync = promisify(execFile)
 
@@ -41,11 +42,29 @@ export const MANAGED_FIXER_RUNTIME_DIR = 'runtimes'
 export const MANAGED_FIXER_MAX_FILES = 10000
 export const MANAGED_FIXER_MAX_BYTES = 1024 * 1024 * 1024
 
+// 新名优先，旧名只用于回退：已有安装目录里通常仍只有 QAQ 文件。
+export const ZZZ_FIX_EXE_CANDIDATES = [
+  path.join('绝区零', 'LZ_ZZZ_3.0_FixTool.exe'),
+  path.join('绝区零', 'QAQ_ZZZ_3.0_FixTool.exe')
+]
+
+export const WUWA_HIYUKI_FIX_EXE_CANDIDATES = [
+  path.join('wuwa', 'standalone', 'LZ_Wuwa_Hiyuki_3.5_FixTool.exe'),
+  path.join('wuwa', 'standalone', 'QAQ_Wuwa_Hiyuki_3.5_FixTool.exe')
+]
+
 export const FIX_EXE_BY_GAME: Record<string, string> = {
   endfield: path.join('终末地', '终末地v1.2.2(可修复1.0-1.2mod）.exe'),
-  zzz: path.join('绝区零', 'QAQ_ZZZ_3.0_FixTool.exe'),
+  zzz: ZZZ_FIX_EXE_CANDIDATES[0],
   wuwa: path.join('鸣潮', 'Wuwa_Mod_Fixer_v3.5.1.exe'),
   'wuthering-waves': path.join('鸣潮', 'Wuwa_Mod_Fixer_v3.5.1.exe')
+}
+
+export const FIX_EXE_CANDIDATES_BY_GAME: Record<string, string[]> = {
+  endfield: [FIX_EXE_BY_GAME.endfield],
+  zzz: ZZZ_FIX_EXE_CANDIDATES,
+  wuwa: [FIX_EXE_BY_GAME.wuwa],
+  'wuthering-waves': [FIX_EXE_BY_GAME['wuthering-waves']]
 }
 
 export interface ManagedFixerManifest {
@@ -107,7 +126,8 @@ export function isSameResolvedPath(left: string, right: string): boolean {
 }
 
 export function shouldPreBackupBeforeFix(exePath: string): boolean {
-  return !String(path.basename(exePath || '')).toLowerCase().includes('qaq_zzz_3.0_fixtool')
+  const lowerName = String(path.basename(exePath || '')).toLowerCase()
+  return !lowerName.includes('qaq_zzz_3.0_fixtool') && !lowerName.includes('lz_zzz_3.0_fixtool')
 }
 
 export function assertSafeAppearancePathSegment(value: string, label?: string): string {
@@ -145,6 +165,29 @@ export function getWuwaFixRuleMetadata(manifest: any) {
   }
 }
 
+function resolveBundledFixerPath(resourcesPath: string, relCandidates: string[]): string | null {
+  const candidateRoots = [
+    path.join(resourcesPath, 'fix'),
+    path.join(resourcesPath, 'resources', 'fix'),
+    resourcesPath,
+    path.join(path.dirname(resourcesPath), 'fix')
+  ]
+  for (const rel of relCandidates) {
+    for (const root of candidateRoots) {
+      const candidate = path.join(root, rel)
+      try {
+        if (fs.existsSync(candidate)) return candidate
+      } catch (_) {}
+    }
+  }
+  return null
+}
+
+export function resolveWuwaHiyukiFixerPath(resourcesPath: string): string | null {
+  // 独立修复器不在 FIX_EXE_BY_GAME 中，单独保留新旧名回退。
+  return resolveBundledFixerPath(resourcesPath, WUWA_HIYUKI_FIX_EXE_CANDIDATES)
+}
+
 export class ModFixer {
   private userDataPath: string
   private resourcesPath: string
@@ -152,15 +195,7 @@ export class ModFixer {
   private wuwaFixRuleUpdatePromise: Promise<any> | null = null
 
   constructor(options?: { userDataPath?: string; resourcesPath?: string }) {
-    this.userDataPath =
-      options?.userDataPath ||
-      path.join(
-        process.env.APPDATA ||
-          (process.platform === 'darwin'
-            ? path.join(process.env.HOME || '', 'Library/Application Support')
-            : ''),
-        'QAQManager'
-      )
+    this.userDataPath = options?.userDataPath || resolveModFixerUserDataDir()
     this.resourcesPath =
       options?.resourcesPath ||
       path.resolve(__dirname, '../../resources')
@@ -239,7 +274,7 @@ export class ModFixer {
 
   private async fetchWuwaFixRulesFromUrl(url: string): Promise<WuwaRulesManifest> {
     const separator = url.includes('?') ? '&' : '?'
-    const requestUrl = `${url}${separator}qaqm_revision_check=${Date.now()}`
+    const requestUrl = `${url}${separator}lz_revision_check=${Date.now()}`
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 5000)
 
@@ -586,29 +621,21 @@ export class ModFixer {
       }
     } catch (_) {}
 
-    const rel = FIX_EXE_BY_GAME[internalId] || FIX_EXE_BY_GAME[this.normalizeGameId(gameId)]
-    if (!rel) {
+    const relCandidates =
+      FIX_EXE_CANDIDATES_BY_GAME[internalId] || FIX_EXE_CANDIDATES_BY_GAME[this.normalizeGameId(gameId)]
+    if (!relCandidates || relCandidates.length === 0) {
       console.warn(`[mod-fixer] No fix exe mapped for gameId: ${gameId}`)
       return null
     }
 
-    const candidates = [
-      path.join(this.resourcesPath, 'fix', rel),
-      path.join(this.resourcesPath, 'resources', 'fix', rel),
-      path.join(this.resourcesPath, rel),
-      path.join(path.dirname(this.resourcesPath), 'fix', rel)
-    ]
-    for (const c of candidates) {
-      try {
-        if (fs.existsSync(c)) {
-          console.log(`[mod-fixer] Using bundled: ${c}`)
-          return c
-        }
-      } catch (_) {}
+    const bundled = resolveBundledFixerPath(this.resourcesPath, relCandidates)
+    if (bundled) {
+      console.log(`[mod-fixer] Using bundled: ${bundled}`)
+      return bundled
     }
 
     // 子目录 exe 扫描兜底
-    const gameSubDir = rel.split(path.sep)[0] || ''
+    const gameSubDir = relCandidates[0].split(path.sep)[0] || ''
     if (gameSubDir) {
       const scanDirs = [
         path.join(this.resourcesPath, 'fix', gameSubDir),
@@ -619,9 +646,24 @@ export class ModFixer {
       for (const dir of scanDirs) {
         try {
           if (fs.existsSync(dir)) {
-            const exes = fs.readdirSync(dir).filter((f) => f.endsWith('.exe'))
+            const exes = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.exe'))
             if (exes.length > 0) {
-              const found = path.join(dir, exes[0])
+              let foundName = ''
+              for (const rel of relCandidates) {
+                const expected = path.basename(rel).toLowerCase()
+                const match = exes.find((name) => name.toLowerCase() === expected)
+                if (match) {
+                  foundName = match
+                  break
+                }
+              }
+              if (!foundName) {
+                foundName =
+                  exes.find((name) => name.toLowerCase().startsWith('lz_')) ||
+                  exes.find((name) => name.toLowerCase().startsWith('qaq_')) ||
+                  exes.sort()[0]
+              }
+              const found = path.join(dir, foundName)
               console.log(`[mod-fixer] Using fallback scan: ${found}`)
               return found
             }
@@ -631,7 +673,7 @@ export class ModFixer {
     }
 
     console.warn(
-      `[mod-fixer] No fix exe found for ${gameId}, candidates checked: ${candidates.join(', ')}`
+      `[mod-fixer] No fix exe found for ${gameId}, candidates checked: ${relCandidates.join(', ')}`
     )
     return null
   }
@@ -835,7 +877,7 @@ export class ModFixer {
         }
       }
       const preBackup = summarizeIniBackupSnapshot(preBackupSnapshot)
-      const destExe = path.join(workDir, `_qaqm_fix_${path.basename(exePath)}`)
+      const destExe = path.join(workDir, `_lz_fix_${path.basename(exePath)}`)
       try {
         fs.copyFileSync(exePath, destExe)
       } catch (e: any) {

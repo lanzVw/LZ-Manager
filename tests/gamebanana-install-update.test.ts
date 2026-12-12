@@ -296,9 +296,10 @@ describe('installMod 覆盖安装（真实 zip 集成）', () => {
     // 与本次更新无关的历史键不能被顺手清掉（lastConfigTranslatedAt 会被自动翻译刷新，故不参与断言）
     expect(meta.name).toBe('Remielle Sportswear')
 
-    // tags.json 的 qaqm（外观分区）必须保留；其余字段以新文件为准，旧的非 qaqm 键不搬
+    // tags.json 的 qaqm（外观分区）必须保留，并双写 lz；其余字段以新文件为准，旧的非兼容键不搬
     const tags = JSON.parse(fs.readFileSync(path.join(oldDir, 'tags.json'), 'utf8'))
     expect(tags.qaqm).toEqual({ appearanceSectionId: 'custom:123_abc', classificationSource: 'user' })
+    expect(tags.lz).toEqual(tags.qaqm)
     expect(tags.other).toBeUndefined()
 
     // 旧封面备份保留（回滚封面功能依赖它）
@@ -309,6 +310,74 @@ describe('installMod 覆盖安装（真实 zip 集成）', () => {
       ? fs.readdirSync(path.join(tmpRoot, 'cache')).filter((n) => n.startsWith('backup_'))
       : []
     expect(cacheLeftovers).toEqual([])
+  })
+
+  it('覆盖安装时旧 tags.json 只有 lz 段也保留，并补齐 qaqm', async () => {
+    const modId = 730321
+    const oldDir = writeMod({
+      folderName: 'Lz Tags Only',
+      meta: { modId, version: 'v10.zip' }
+    })
+    fs.writeFileSync(
+      path.join(oldDir, 'tags.json'),
+      JSON.stringify({ lz: { appearanceSectionId: 'skin:lz-only', classificationSource: 'user' }, other: 1 }),
+      'utf8'
+    )
+
+    stubFetchWithZip(makeZip('lz_tags_only_v11.zip', { 'mod.ini': '[TextureOverride]\n' }))
+    const res: any = await installMod({
+      downloadUrl: 'https://gamebanana.com/dl/1',
+      targetParentDir: CHAR_DIR(),
+      downloadRoot: path.join(tmpRoot, 'cache'),
+      modId,
+      modName: 'Lz Tags Only',
+      fileName: 'lz_tags_only_v11.zip',
+      version: 'lz_tags_only_v11.zip'
+    })
+
+    expect(res.success).toBe(true)
+    expect(res.action).toBe('update')
+    await settle()
+
+    const tags = JSON.parse(fs.readFileSync(path.join(oldDir, 'tags.json'), 'utf8'))
+    expect(tags.qaqm).toEqual({ appearanceSectionId: 'skin:lz-only', classificationSource: 'user' })
+    expect(tags.lz).toEqual(tags.qaqm)
+    expect(tags.other).toBeUndefined()
+  })
+
+  it('覆盖安装时旧 tags.json 的 qaqm 与 lz 两段各自保留', async () => {
+    const modId = 730322
+    const oldDir = writeMod({
+      folderName: 'Dual Tags',
+      meta: { modId, version: 'v10.zip' }
+    })
+    fs.writeFileSync(
+      path.join(oldDir, 'tags.json'),
+      JSON.stringify({
+        qaqm: { appearanceSectionId: 'skin:qaqm', qaqmOnly: 'keep' },
+        lz: { appearanceSectionId: 'skin:lz', lzOnly: 'keep' }
+      }),
+      'utf8'
+    )
+
+    stubFetchWithZip(makeZip('dual_tags_v11.zip', { 'mod.ini': '[TextureOverride]\n' }))
+    const res: any = await installMod({
+      downloadUrl: 'https://gamebanana.com/dl/1',
+      targetParentDir: CHAR_DIR(),
+      downloadRoot: path.join(tmpRoot, 'cache'),
+      modId,
+      modName: 'Dual Tags',
+      fileName: 'dual_tags_v11.zip',
+      version: 'dual_tags_v11.zip'
+    })
+
+    expect(res.success).toBe(true)
+    expect(res.action).toBe('update')
+    await settle()
+
+    const tags = JSON.parse(fs.readFileSync(path.join(oldDir, 'tags.json'), 'utf8'))
+    expect(tags.qaqm).toEqual({ appearanceSectionId: 'skin:qaqm', qaqmOnly: 'keep' })
+    expect(tags.lz).toEqual({ appearanceSectionId: 'skin:lz', lzOnly: 'keep' })
   })
 
   it('更新时保留用户开启的根目录 ShaderCacheSettings.ini 与 baseMod 标记', async () => {

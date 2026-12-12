@@ -49,6 +49,8 @@ describe('HotkeyConflictDetector', () => {
     writeFile(path.join(root, '雅', 'ModA', '.lz_images', 'd.ini'), '[KeyD]\nkey = F10\n')
     writeFile(path.join(root, '雅', 'ModA', 'a.ini.qaqm-inibak-20260101-120000'), '[KeyE]\nkey = F10\n')
     writeFile(path.join(root, '雅', 'ModA', 'a.ini.qaqm-persistbak'), '[KeyF]\nkey = F10\n')
+    writeFile(path.join(root, '雅', 'ModA', 'a.ini.lz-inibak-20260101-120000'), '[KeyH]\nkey = F10\n')
+    writeFile(path.join(root, '雅', 'ModA', 'a.ini.lz-persistbak'), '[KeyI]\nkey = F10\n')
     writeFile(path.join(root, '.git', 'ModG', 'g.ini'), '[KeyG]\nkey = F10\n')
 
     const detector = new HotkeyConflictDetector(root)

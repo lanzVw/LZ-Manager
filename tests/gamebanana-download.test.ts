@@ -2,7 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vites
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
-import { downloadFile, installMod, resolveDownloadRoot, sweepStaleDownloadDirs } from '../src/core/gamebanana-service'
+import {
+  downloadFile,
+  installMod,
+  resolve7zaPath,
+  resolveDownloadRoot,
+  resolveUnrarPath,
+  sweepStaleDownloadDirs
+} from '../src/core/gamebanana-service'
+import { getLegacyQaqDownloadRoot } from '../src/core/user-paths'
 
 /**
  * 回归来源：用户现场 %APPDATA%\Electron\lz-main-error.log
@@ -18,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }) } catch (_) {}
 })
@@ -69,11 +78,30 @@ describe('downloadFile 停滞超时', () => {
 })
 
 describe('resolveDownloadRoot 兜底下载根目录位置', () => {
-  it('下载根目录包含 QAQManager 与 gb_downloads，且不位于 os.tmpdir()', () => {
+  it('下载根目录固定到 %LOCALAPPDATA%\\LZ Manager\\cache\\gb_downloads', () => {
+    const localAppData = path.join(tmpRoot, 'local-app-data')
+    vi.stubEnv('LOCALAPPDATA', localAppData)
     const root = resolveDownloadRoot()
-    expect(root).toContain('QAQManager')
-    expect(root).toContain('gb_downloads')
-    expect(root.startsWith(os.tmpdir())).toBe(false)
+    expect(root).toBe(path.join(localAppData, 'LZ Manager', 'cache', 'gb_downloads'))
+  })
+
+  it('旧 QAQManager 下载根只作为残留清扫目标', () => {
+    const localAppData = path.join(tmpRoot, 'local-app-data')
+    vi.stubEnv('LOCALAPPDATA', localAppData)
+    expect(getLegacyQaqDownloadRoot()).toBe(path.join(localAppData, 'QAQManager', 'cache', 'gb_downloads'))
+  })
+})
+
+describe('随包解压工具解析', () => {
+  it('7za 与 UnRAR 优先命中 resources/binaries，不回退旧安装路径', () => {
+    const sevenZip = resolve7zaPath()
+    const unrar = resolveUnrarPath()
+
+    expect(sevenZip).not.toBeNull()
+    expect(path.normalize(sevenZip!)).toContain(path.join('resources', 'binaries', '7za.exe'))
+
+    expect(unrar).not.toBeNull()
+    expect(path.normalize(unrar!)).toContain(path.join('resources', 'binaries', 'UnRAR.exe'))
   })
 })
 
@@ -196,6 +224,25 @@ describe('中途取消安装', () => {
 })
 
 describe('sweepStaleDownloadDirs 清理陈旧下载缓存残留', () => {
+  it('默认清扫旧 %TEMP%\\qaqman_gb_downloads 残留', async () => {
+    const fakeTemp = path.join(tmpRoot, 'temp')
+    const localAppData = path.join(tmpRoot, 'local-app-data')
+    const legacyRoot = path.join(fakeTemp, 'qaqman_gb_downloads')
+    const legacyDl = path.join(legacyRoot, 'dl_old')
+    fs.mkdirSync(legacyDl, { recursive: true })
+    const oldTime = new Date(Date.now() - 3 * 60 * 60 * 1000)
+    fs.utimesSync(legacyDl, oldTime, oldTime)
+
+    vi.stubEnv('LOCALAPPDATA', localAppData)
+    vi.spyOn(os, 'tmpdir').mockReturnValue(fakeTemp)
+
+    const res = await sweepStaleDownloadDirs()
+
+    expect(res.root).toBe(path.join(localAppData, 'LZ Manager', 'cache', 'gb_downloads'))
+    expect(res.removed).toBe(1)
+    expect(fs.existsSync(legacyDl)).toBe(false)
+  })
+
   it('清理陈旧残留、保留无关目录', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-sweep-'))
     const dlOld = path.join(root, 'dl_old')

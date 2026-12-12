@@ -19,6 +19,7 @@ function addMod(root: string, name: string, options: {
   enabled?: boolean
   sectionId?: string
   tagsSectionId?: string
+  tags?: Record<string, any>
   baseMod?: boolean
   ini?: string
 } = {}): string {
@@ -31,7 +32,9 @@ function addMod(root: string, name: string, options: {
       ...(options.baseMod ? { baseMod: true } : {})
     }))
   }
-  if (options.tagsSectionId) {
+  if (options.tags) {
+    fs.writeFileSync(path.join(modDir, 'tags.json'), JSON.stringify(options.tags))
+  } else if (options.tagsSectionId) {
     fs.writeFileSync(path.join(modDir, 'tags.json'), JSON.stringify({ qaqm: { appearanceSectionId: options.tagsSectionId } }))
   }
   if (options.ini) fs.writeFileSync(path.join(modDir, 'mod.ini'), options.ini)
@@ -93,12 +96,49 @@ describe('外观分区互斥', () => {
     const root = makeRoot()
     const tagged = addMod(root, 'Tagged', { sectionId: 'skin:old', tagsSectionId: 'skin:new' })
     const metadataOnly = addMod(root, 'Metadata', { sectionId: 'custom:one' })
+    const lzOnly = addMod(root, 'LzOnly', {
+      sectionId: 'skin:old',
+      tags: { lz: { appearanceSectionId: 'custom:lz-only' } }
+    })
+    const qaqmWins = addMod(root, 'QaqmWins', {
+      tags: {
+        qaqm: { appearanceSectionId: 'skin:primary' },
+        lz: { appearanceSectionId: 'skin:fallback' }
+      }
+    })
     const engine = new ModEngine(root)
     const mods = await engine.scanMods()
     expect(mods['安比'].find((mod) => mod.name === 'Tagged')?.appearanceSectionId).toBe('skin:new')
     expect(engine.getModDetails(tagged)?.appearanceSectionId).toBe('skin:new')
     expect(mods['安比'].find((mod) => mod.name === 'Metadata')?.appearanceSectionId).toBe('custom:one')
     expect(engine.getModDetails(metadataOnly)?.appearanceSectionId).toBe('custom:one')
+    expect(mods['安比'].find((mod) => mod.name === 'LzOnly')?.appearanceSectionId).toBe('custom:lz-only')
+    expect(engine.getModDetails(lzOnly)?.appearanceSectionId).toBe('custom:lz-only')
+    expect(mods['安比'].find((mod) => mod.name === 'QaqmWins')?.appearanceSectionId).toBe('skin:primary')
+    expect(engine.getModDetails(qaqmWins)?.appearanceSectionId).toBe('skin:primary')
+  })
+
+  it('setModAppearanceSection 双写 qaqm 与 lz，并保留旧 qaqm 用户字段', () => {
+    const root = makeRoot()
+    const modDir = addMod(root, 'WriteBoth', { sectionId: 'skin:old' })
+    fs.writeFileSync(path.join(modDir, 'tags.json'), JSON.stringify({
+      qaqm: { appearanceSectionId: 'skin:old', classificationSource: 'legacy', oldQaqmField: 'keep' },
+      lz: { appearanceSectionId: 'skin:fallback', lzField: 'keep' },
+      tags: [{ id: 'manual', name: '手工标签' }]
+    }))
+
+    const engine = new ModEngine(root)
+    expect(engine.setModAppearanceSection(modDir, 'custom:new')).toBe(true)
+
+    const tags = JSON.parse(fs.readFileSync(path.join(modDir, 'tags.json'), 'utf8'))
+    expect(tags.qaqm).toMatchObject({
+      appearanceSectionId: 'custom:new',
+      classificationSource: 'user',
+      oldQaqmField: 'keep',
+      lzField: 'keep'
+    })
+    expect(tags.lz).toEqual(tags.qaqm)
+    expect(tags.tags).toEqual([{ id: 'manual', name: '手工标签' }])
   })
 
   it('阻止 setModAppearanceSection 写入 Mod 根目录之外的路径', () => {
@@ -162,5 +202,23 @@ describe('外观分区互斥', () => {
     const skinSide = baseSide === 'A' ? 'B' : 'A'
     expect(collision[`sectionId${skinSide}` as 'sectionIdA' | 'sectionIdB']).toBe('skin:paid')
     expect([collision.hasActiveGateA, collision.hasActiveGateB].sort()).toEqual([false, true])
+  })
+
+  it('冲突检测读取 lz-only tags.json 的外观分区', async () => {
+    const root = makeRoot()
+    addMod(root, '原皮', {
+      sectionId: 'base',
+      ini: '[TextureOverrideFace]\nhash = aabbccdd\n'
+    })
+    addMod(root, '新皮', {
+      tags: { lz: { appearanceSectionId: 'skin:lz-only' } },
+      ini: '[TextureOverrideFace]\nhash = aabbccdd\n'
+    })
+
+    const report = await new ConflictDetector(root).detectCharacterConflicts('安比')
+    expect(report.allCollisions).toHaveLength(1)
+    const collision = report.allCollisions[0]
+    expect(collision.isCrossSection).toBe(true)
+    expect([collision.sectionIdA, collision.sectionIdB].sort()).toEqual(['base', 'skin:lz-only'])
   })
 })

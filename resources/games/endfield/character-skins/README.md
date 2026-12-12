@@ -1,6 +1,6 @@
 # 明日方舟：终末地角色外观资源
 
-本目录为 QAQManager 的角色外观分区提供离线目录，不改变 Mod 在磁盘上的原有层级。
+本目录为 LZ Manager 的角色外观分区提供离线目录，不改变 Mod 在磁盘上的原有层级。
 
 - `catalog.json`：当前已核实的非默认完整角色外观目录。
 - 更新并复核来源：`python scripts/update_endfield_character_skins.py`

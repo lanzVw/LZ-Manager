@@ -404,7 +404,9 @@ export class HotkeyConflictDetector {
           if (
             lower.endsWith('.ini') &&
             !lower.includes('.qaqm-inibak-') &&
-            !lower.endsWith('.qaqm-persistbak')
+            !lower.includes('.lz-inibak-') &&
+            !lower.endsWith('.qaqm-persistbak') &&
+            !lower.endsWith('.lz-persistbak')
           ) {
             result.push(fullPath)
           }

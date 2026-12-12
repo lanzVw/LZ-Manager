@@ -17,6 +17,11 @@ import { filterGameBananaUtilityMods, getGameBananaUtilityModIds } from "./gameb
 import { getHttpFetch } from "./http-client";
 import type { GameBananaInstallResult, ModInstallTarget } from "./types";
 import packageJson from "../../package.json";
+import {
+  getLegacyQaqDownloadRoot,
+  getLzDownloadRoot,
+  LEGACY_QAQM_TEMP_DOWNLOAD_DIR_NAME
+} from "./user-paths";
 
 /**
  * P0 Verified Exact GameBanana Game ID Mappings
@@ -54,23 +59,6 @@ const GAME_ALIASES = Object.freeze({
 });
 
 /**
- * Default 7za executable location in QAQManager
- */
-const DEFAULT_7ZA_PATH = path.join(
-  "F:",
-  "XXMI",
-  "QAQMAN",
-  "QAQManagerV4",
-  "resources",
-  "app.asar.unpacked",
-  "node_modules",
-  "7zip-bin",
-  "win",
-  "x64",
-  "7za.exe"
-);
-
-/**
  * Archive magic bytes definitions
  */
 const MAGIC_ZIP = [0x50, 0x4b]; // PK\x03\x04 or PK\x05\x06 or PK\x07\x08
@@ -105,20 +93,19 @@ function resolveGameBananaGameId(gameInput) {
 /**
  * Resolve 7za executable path with fallback lookup
  * @param {string} [customPath]
- * @returns {string}
+ * @returns {string|null}
  */
 function resolve7zaPath(customPath = null) {
   if (customPath && fs.existsSync(customPath)) {
     return customPath;
   }
   const candidates = [
+    path.join(process.resourcesPath || "", "resources", "binaries", "7za.exe"),
+    path.join(process.resourcesPath || "", "binaries", "7za.exe"),
     path.join(__dirname, "..", "..", "resources", "binaries", "7za.exe"),
     path.join(__dirname, "resources", "binaries", "7za.exe"),
     path.join(process.cwd(), "resources", "binaries", "7za.exe"),
-    path.join(process.resourcesPath || "", "binaries", "7za.exe"),
-    path.join(process.resourcesPath || "", "7za.exe"),
-    path.join(__dirname, "..", "..", "..", "QAQManagerV4", "resources", "app.asar.unpacked", "node_modules", "7zip-bin", "win", "x64", "7za.exe"),
-    "7za.exe"
+    path.join(process.resourcesPath || "", "7za.exe")
   ];
   for (const cand of candidates) {
     if (cand && fs.existsSync(cand)) {
@@ -134,13 +121,12 @@ function resolveUnrarPath(customPath = null) {
     return customPath;
   }
   const candidates = [
+    path.join(process.resourcesPath || "", "resources", "binaries", "UnRAR.exe"),
+    path.join(process.resourcesPath || "", "binaries", "UnRAR.exe"),
     path.join(__dirname, "..", "..", "resources", "binaries", "UnRAR.exe"),
     path.join(__dirname, "resources", "binaries", "UnRAR.exe"),
     path.join(process.cwd(), "resources", "binaries", "UnRAR.exe"),
-    path.join(process.resourcesPath || "", "binaries", "UnRAR.exe"),
-    path.join(process.resourcesPath || "", "UnRAR.exe"),
-    path.join(__dirname, "..", "..", "..", "QAQManagerV4", "resources", "UnRAR.exe"),
-    "UnRAR.exe"
+    path.join(process.resourcesPath || "", "UnRAR.exe")
   ];
   return candidates.find((c) => c && fs.existsSync(c)) || null;
 }
@@ -149,8 +135,7 @@ function resolveUnrarPath(customPath = null) {
  * 为什么：程序目录不可写时（Program Files / asar）回退到应用数据目录，绝不使用 %TEMP%
  */
 function resolveDownloadRoot() {
-  const baseDir = process.env.LOCALAPPDATA || process.env.APPDATA || os.tmpdir();
-  return path.join(baseDir, "QAQManager", "cache", "gb_downloads");
+  return getLzDownloadRoot();
 }
 
 const STALE_DOWNLOAD_DIR_AGE_MS = 60 * 60 * 1000;
@@ -182,7 +167,17 @@ async function sweepStaleDownloadDirs(preferredRoot?: string) {
 
   await sweepDir(root);
 
-  const legacyDir = path.join(os.tmpdir(), "qaqman_gb_downloads");
+  const legacyLocalDir = getLegacyQaqDownloadRoot();
+  if (path.resolve(legacyLocalDir) !== path.resolve(root)) {
+    await sweepDir(legacyLocalDir);
+    try {
+      if (fs.existsSync(legacyLocalDir) && fs.readdirSync(legacyLocalDir).length === 0) {
+        fs.rmdirSync(legacyLocalDir);
+      }
+    } catch {}
+  }
+
+  const legacyDir = path.join(os.tmpdir(), LEGACY_QAQM_TEMP_DOWNLOAD_DIR_NAME);
   if (path.resolve(legacyDir) !== path.resolve(root)) {
     await sweepDir(legacyDir);
     try {
@@ -996,7 +991,7 @@ async function inspectArchiveSecurity(archivePath, sevenZipPath, format = "zip",
     }
   } else {
     const bin = resolve7zaPath(sevenZipPath);
-    if (!fs.existsSync(bin)) {
+    if (!bin || !fs.existsSync(bin)) {
       throw new Error(`7za.exe 可执行文件未找到: ${bin}`);
     }
 
@@ -2403,16 +2398,33 @@ function restoreDirFromBackup(backupDir, targetDir) {
 
 /**
  * 把旧版本里的用户数据搬回覆盖后的目录（tags.json 与封面）
- * 为什么：外观分区写在 tags.json 的 qaqm 段，封面则可能是用户自己裁的，二者都不能被新版覆盖掉
+ * 为什么：外观分区写在 tags.json 的 qaqm/lz 段，两段都是用户数据，覆盖安装时必须保留。
  */
 function mergePreservedUserFiles(backupDir, targetDir) {
   const oldTags = readJsonFileSafe(path.join(backupDir, "tags.json"));
-  const preservedQaqm = oldTags && oldTags.qaqm && typeof oldTags.qaqm === "object" ? oldTags.qaqm : null;
-  if (preservedQaqm) {
+  const oldQaqm = oldTags && oldTags.qaqm && typeof oldTags.qaqm === "object" && !Array.isArray(oldTags.qaqm)
+    ? oldTags.qaqm
+    : null;
+  const oldLz = oldTags && oldTags.lz && typeof oldTags.lz === "object" && !Array.isArray(oldTags.lz)
+    ? oldTags.lz
+    : null;
+  if (oldQaqm || oldLz) {
     const tagsPath = path.join(targetDir, "tags.json");
     const newTags = readJsonFileSafe(tagsPath) || {};
     try {
-      fs.writeFileSync(tagsPath, JSON.stringify({ ...newTags, qaqm: preservedQaqm }, null, 2), "utf8");
+      fs.writeFileSync(
+        tagsPath,
+        JSON.stringify(
+          {
+            ...newTags,
+            qaqm: { ...(oldQaqm || oldLz) },
+            lz: { ...(oldLz || oldQaqm) }
+          },
+          null,
+          2
+        ),
+        "utf8"
+      );
     } catch (err: any) {
       console.warn("[GameBananaService] 合并 tags.json 失败:", err?.message || err);
     }
@@ -2997,11 +3009,11 @@ async function checkAllModsUpdates(
  * Unified GameBanana Service Class
  */
 class GameBananaService {
-  public sevenZipPath: string;
+  public sevenZipPath: string | null;
   public gameIdMap: Record<string, number>;
 
   constructor(options: any = {}) {
-    this.sevenZipPath = options.sevenZipPath || DEFAULT_7ZA_PATH;
+    this.sevenZipPath = resolve7zaPath(options.sevenZipPath);
     this.gameIdMap = GAME_ID_MAP;
   }
 
@@ -3056,7 +3068,6 @@ class GameBananaService {
 export {
   GAME_ID_MAP,
   GAME_ALIASES,
-  DEFAULT_7ZA_PATH,
   resolveGameBananaGameId,
   resolve7zaPath,
   resolveUnrarPath,

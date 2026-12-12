@@ -1,6 +1,14 @@
 import fs from 'fs'
 import path from 'path'
 
+function readCompatTagSectionId(tags: any): string {
+  for (const key of ['qaqm', 'lz']) {
+    const sectionId = tags?.[key]?.appearanceSectionId
+    if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+  }
+  return ''
+}
+
 export interface ResourceCollision {
   hash: string
   type: 'texture' | 'shader' | 'index_buffer' | 'vertex_buffer' | 'override'
@@ -344,8 +352,8 @@ export class ConflictDetector {
   private readAppearanceSectionId(modDir: string): string {
     try {
       const tags = JSON.parse(fs.readFileSync(path.join(modDir, 'tags.json'), 'utf8'))
-      const sectionId = tags?.qaqm?.appearanceSectionId
-      if (typeof sectionId === 'string' && sectionId.trim()) return sectionId.trim()
+      const sectionId = readCompatTagSectionId(tags)
+      if (sectionId) return sectionId
     } catch (_) {}
     try {
       const metadata = JSON.parse(fs.readFileSync(path.join(modDir, 'mod.json'), 'utf8'))

@@ -194,7 +194,7 @@ const flairxApi = {
     success: boolean
     backups: Array<{
       stamp: string
-      format: 'qaqm' | 'wuwa-independent'
+      format: 'legacy-ini' | 'wuwa-independent'
       sortKey: string
       label: string
       fileCount: number

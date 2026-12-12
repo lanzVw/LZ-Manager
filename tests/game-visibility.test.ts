@@ -6,20 +6,24 @@ import { ConfigStore } from '../src/core/config-store'
 
 describe('Game Visibility & Hidden Filter', () => {
   it('getActiveGame returns the active game if not hidden', () => {
-    const store = new ConfigStore()
-    const cfg = store.getConfig()
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-visibility-'))
+    const store = new ConfigStore(dir)
     const active = store.getActiveGame()
     expect(active).not.toBeNull()
     expect(active?.hidden).toBeFalsy()
+    fs.rmSync(dir, { recursive: true, force: true })
   })
 
   it('hiding active game shifts activeGameId to first remaining visible game', () => {
-    const store = new ConfigStore()
-    const cfg = store.getConfig()
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-visibility-'))
+    const store = new ConfigStore(dir)
     const initialActive = store.getActiveGame()
     expect(initialActive).not.toBeNull()
 
-    if (!initialActive) return
+    if (!initialActive) {
+      fs.rmSync(dir, { recursive: true, force: true })
+      return
+    }
 
     // Hide the currently active game
     store.updateGameConfig(initialActive.id, { hidden: true })
@@ -32,6 +36,7 @@ describe('Game Visibility & Hidden Filter', () => {
     // Restore it
     store.updateGameConfig(initialActive.id, { hidden: false })
     store.setActiveGame(initialActive.id)
+    fs.rmSync(dir, { recursive: true, force: true })
   })
 
   it('filtering hidden games properly preserves visible games', () => {
