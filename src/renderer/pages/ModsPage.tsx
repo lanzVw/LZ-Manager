@@ -855,44 +855,106 @@ export const ModsPage: React.FC<ModsPageProps> = ({
   const contextGroups = (): ContextMenuItem[][] => {
     if (!context) return []
     const item = context.item
-    const icon = (node: React.ReactNode) => node
-    if (context.kind === 'character') return [[
-      { label: pinnedCharacters[activeGame?.id]?.[item.name] ? '取消置顶' : '置顶角色', icon: icon(<Pin size={14} />), onSelect: () => { if (activeGame?.id) setPinnedCharacters(toggleCharacterPin(activeGame.id, item.name)) } },
-      { label: '打开角色模组目录', icon: icon(<FolderOpen size={14} />), onSelect: async () => { try { const r = await window.lz.openCharacterFolder(item.name); if (!r?.success) toast.error('打开目录失败', r?.error || '目录不可用') } catch (e: any) { toast.error('打开目录失败', e.message) } } },
-      { label: '去 Mod 市场查找', icon: icon(<Globe size={14} />), onSelect: () => onNavigateCharacterMarket?.(item.name) },
-      { label: '停用该角色全部 Mod', disabled: item.enabled === 0, icon: icon(<XCircle size={14} />), onSelect: async () => {
-        let ok = 0, failed = 0
-        for (const mod of (modsData[item.name] || []).filter((m) => m.enabled)) {
-          try { const r = await onToggleMod(item.name, mod.name, false); if (r?.success) { ok++; setPinnedMods(migrateModPins(buildToggleRenames(mod.fullPath, r, false))) } else failed++ } catch (_) { failed++ }
+    if (context.kind === 'character') {
+      const charPinned = Boolean(pinnedCharacters[activeGame?.id]?.[item.name])
+      return [[
+        {
+          label: charPinned ? '取消置顶' : '置顶角色',
+          icon: <Pin className={`w-3.5 h-3.5 text-primary ${charPinned ? 'fill-current' : ''}`} />,
+          onSelect: () => { if (activeGame?.id) setPinnedCharacters(toggleCharacterPin(activeGame.id, item.name)) }
+        },
+        {
+          label: '打开角色模组目录',
+          icon: <FolderOpen className="w-3.5 h-3.5 text-primary" />,
+          onSelect: async () => { try { const r = await window.lz.openCharacterFolder(item.name); if (!r?.success) toast.error('打开目录失败', r?.error || '目录不可用') } catch (e: any) { toast.error('打开目录失败', e.message) } }
+        },
+        {
+          label: '去 Mod 市场查找',
+          icon: <Globe className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />,
+          onSelect: () => onNavigateCharacterMarket?.(item.name)
+        },
+        {
+          label: '停用该角色全部 Mod',
+          disabled: item.enabled === 0,
+          icon: <XCircle className="w-3.5 h-3.5 text-danger" />,
+          onSelect: async () => {
+            let ok = 0, failed = 0
+            for (const mod of (modsData[item.name] || []).filter((m) => m.enabled)) {
+              try { const r = await onToggleMod(item.name, mod.name, false); if (r?.success) { ok++; setPinnedMods(migrateModPins(buildToggleRenames(mod.fullPath, r, false))) } else failed++ } catch (_) { failed++ }
+            }
+            if (failed) toast.warning(`已停用 ${ok} 个模组`, `${failed} 个停用失败或取消`)
+            else toast.success(`已停用 ${ok} 个模组`)
+            refreshMaintenance()
+          }
         }
-        if (failed) toast.warning(`已停用 ${ok} 个模组`, `${failed} 个停用失败或取消`)
-        else toast.success(`已停用 ${ok} 个模组`)
-        refreshMaintenance()
-      } }
-    ]]
+      ]]
+    }
+    const modPinned = Boolean(pinnedMods[item.fullPath])
     const source = typeof item.sourceUrl === 'string' && /^https?:\/\/(?:www\.)?gamebanana\.com(?:[/:?#]|$)/i.test(item.sourceUrl) ? item.sourceUrl : ''
     const online: ContextMenuItem[] = []
-    if (item.modId) online.push({ label: '检查此 Mod 更新', icon: icon(<RefreshCw size={14} />), onSelect: async () => {
-      try {
-        const meta = await window.lz.getModsBatchDetails([item.fullPath])
-        const info = meta?.[item.fullPath]
-        const result = await window.lz.checkModUpdate({ modId: item.modId, localDate: item.mtime || info?.lastUpdated, localVersion: info?.version })
-        if (!result || result.success === false || result.error) { toast.error('检查更新失败', result?.error || '未取得检查结果'); return }
-        setUpdatesMap((prev) => ({ ...prev, [item.fullPath]: result }))
-        if (result.hasUpdate) toast.success('发现新版本', result.remoteVersion || '作者发布了更新')
-        else toast.info('当前已是最新')
-      } catch (e: any) { toast.error('检查更新失败', e.message) }
-    } })
-    if (source || item.modId) online.push({ label: '在浏览器打开原帖', icon: icon(<ExternalLink size={14} />), onSelect: () => { void window.lz.openExternalUrl(source || `https://gamebanana.com/mods/${item.modId}`) } })
+    if (item.modId) {
+      online.push({
+        label: '检查此 Mod 更新',
+        icon: <RefreshCw className="w-3.5 h-3.5 text-amber-500" />,
+        onSelect: async () => {
+          try {
+            const meta = await window.lz.getModsBatchDetails([item.fullPath])
+            const info = meta?.[item.fullPath]
+            const result = await window.lz.checkModUpdate({ modId: item.modId, localDate: item.mtime || info?.lastUpdated, localVersion: info?.version })
+            if (!result || result.success === false || result.error) { toast.error('检查更新失败', result?.error || '未取得检查结果'); return }
+            setUpdatesMap((prev) => ({ ...prev, [item.fullPath]: result }))
+            if (result.hasUpdate) toast.success('发现新版本', result.remoteVersion || '作者发布了更新')
+            else toast.info('当前已是最新')
+          } catch (e: any) { toast.error('检查更新失败', e.message) }
+        }
+      })
+    }
+    if (source || item.modId) {
+      online.push({
+        label: '在浏览器打开原帖',
+        icon: <ExternalLink className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />,
+        onSelect: () => { void window.lz.openExternalUrl(source || `https://gamebanana.com/mods/${item.modId}`) }
+      })
+    }
     return [[
-      { label: pinnedMods[item.fullPath] ? '取消置顶' : '置顶模组', icon: icon(<Pin size={14} />), onSelect: () => setPinnedMods(toggleModPin(item.fullPath)) },
-      { label: '打开模组目录', icon: icon(<FolderOpen size={14} />), onSelect: () => { void window.lz.openModFolder(item.fullPath) } },
-      { label: '重命名', icon: icon(<Edit2 size={14} />), onSelect: () => { setRenameName(item.name); setRenameTarget(item) } }
+      {
+        label: modPinned ? '取消置顶' : '置顶模组',
+        icon: <Pin className={`w-3.5 h-3.5 text-primary ${modPinned ? 'fill-current' : ''}`} />,
+        onSelect: () => setPinnedMods(toggleModPin(item.fullPath))
+      },
+      {
+        label: '打开模组目录',
+        icon: <FolderOpen className="w-3.5 h-3.5 text-primary" />,
+        onSelect: () => { void window.lz.openModFolder(item.fullPath) }
+      },
+      {
+        label: '重命名',
+        icon: <Edit2 className="w-3.5 h-3.5 text-text-muted" />,
+        onSelect: () => { setRenameName(item.name); setRenameTarget(item) }
+      }
     ], [
-      { label: '执行 Mod 修复', disabled: !item.hasIni, icon: icon(<Wrench size={14} />), onSelect: async () => { try { const result = await window.flairx.fixRunMod({ modFullPath: item.fullPath, characterName: item.charName, modName: item.name, gameId: activeGame?.id }); setFixResult(result || { success: false, error: '未取得修复结果' }); refreshMaintenance() } catch (e: any) { toast.error('修复失败', e.message) } } },
-      { label: '重置 INI', icon: icon(<RotateCcw size={14} />), onSelect: async () => { try { const r = await window.flairx.resetModIni({ modFullPath: item.fullPath, characterName: item.charName, modName: item.name }); if (r?.success) { toast.success('重置完成', `已还原 ${r.restoredCount} 个 INI 文件`); refreshMaintenance() } else toast.error('重置失败', r?.error || '未知错误') } catch (e: any) { toast.error('重置失败', e.message) } } },
-      { label: item.modBroken ? '取消失效标记' : '标记为失效', icon: icon(<AlertOctagon size={14} />), onSelect: async () => { try { const r = await window.lz.setModBrokenStatus(item.fullPath, !item.modBroken); if (r?.success) { toast.success(item.modBroken ? '已取消失效标记' : '已标记为失效'); refreshMaintenance() } else toast.error('操作失败') } catch (e: any) { toast.error('操作失败', e.message) } } }
-    ], online, [{ label: '移入回收站', icon: icon(<Trash2 size={14} />), danger: true, onSelect: () => setTrashTarget(item) }]]
+      {
+        label: '执行 Mod 修复',
+        disabled: !item.hasIni,
+        icon: <Wrench className="w-3.5 h-3.5 text-primary" />,
+        onSelect: async () => { try { const result = await window.flairx.fixRunMod({ modFullPath: item.fullPath, characterName: item.charName, modName: item.name, gameId: activeGame?.id }); setFixResult(result || { success: false, error: '未取得修复结果' }); refreshMaintenance() } catch (e: any) { toast.error('修复失败', e.message) } }
+      },
+      {
+        label: '重置 INI',
+        icon: <RotateCcw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />,
+        onSelect: async () => { try { const r = await window.flairx.resetModIni({ modFullPath: item.fullPath, characterName: item.charName, modName: item.name }); if (r?.success) { toast.success('重置完成', `已还原 ${r.restoredCount} 个 INI 文件`); refreshMaintenance() } else toast.error('重置失败', r?.error || '未知错误') } catch (e: any) { toast.error('重置失败', e.message) } }
+      },
+      {
+        label: item.modBroken ? '取消失效标记' : '标记为失效',
+        icon: <AlertOctagon className={`w-3.5 h-3.5 ${item.modBroken ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`} />,
+        onSelect: async () => { try { const r = await window.lz.setModBrokenStatus(item.fullPath, !item.modBroken); if (r?.success) { toast.success(item.modBroken ? '已取消失效标记' : '已标记为失效'); refreshMaintenance() } else toast.error('操作失败') } catch (e: any) { toast.error('操作失败', e.message) } }
+      }
+    ], online, [{
+      label: '移入回收站',
+      icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
+      danger: true,
+      onSelect: () => setTrashTarget(item)
+    }]]
   }
 
   // 外观分区卡片共享样式：柔和表面层级 + 单层发丝边，避免锐利外框

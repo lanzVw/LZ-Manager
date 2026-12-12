@@ -64,8 +64,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ position, groups, onCl
       }}>
       {groups.filter((g) => g.length).map((group, index) => <div key={index} className={index ? 'mt-1 pt-1 border-t border-black/[0.06] dark:border-white/[0.08]' : ''}>
         {group.map((item) => <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { onClose(); item.onSelect() }}
-          className={`w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${item.danger ? 'text-danger hover:bg-danger/10' : 'text-text hover:bg-black/[0.05] dark:hover:bg-white/[0.06]'}`}>
-          {item.icon && <span className="align-neg-125 shrink-0">{item.icon}</span>}{item.label}
+          className={`w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${item.danger ? 'text-danger hover:bg-danger/10' : 'text-text hover:bg-black/[0.05] dark:hover:bg-white/[0.06]'}`}>
+          {item.icon && <span className="inline-flex items-center align-neg-125 shrink-0">{item.icon}</span>}<span className="truncate">{item.label}</span>
         </button>)}
       </div>)}
     </div>, document.body

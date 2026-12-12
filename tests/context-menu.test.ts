@@ -24,7 +24,17 @@ describe('右键菜单和置顶', () => {
   it('菜单使用 CDS 表面、分组、危险和禁用样式', () => {
     vi.stubGlobal('document', { body: {} })
     const html = renderToStaticMarkup(React.createElement(ContextMenu, { position: { x: 20, y: 30 }, onClose: () => {}, groups: [[{ label: '置顶', onSelect: () => {}, icon: '图标' }], [{ label: '删除', danger: true, disabled: true, onSelect: () => {} }]] }))
-    for (const part of ['role="menu"', 'bg-surface-popover', 'border-black/10', 'shadow-popover', 'align-neg-125', 'border-black/[0.06]', 'text-danger', 'disabled=""']) expect(html).toContain(part)
+    for (const part of ['role="menu"', 'bg-surface-popover', 'border-black/10', 'shadow-popover', 'inline-flex items-center align-neg-125', 'border-black/[0.06]', 'text-danger', 'disabled=""']) expect(html).toContain(part)
+  })
+  it('角色库右键菜单图标具备语义配色区分', () => {
+    const modsPageSource = fs.readFileSync(path.join(process.cwd(), 'src/renderer/pages/ModsPage.tsx'), 'utf8')
+    expect(modsPageSource).toContain("text-primary ${charPinned ? 'fill-current' : ''}")
+    expect(modsPageSource).toContain("text-primary ${modPinned ? 'fill-current' : ''}")
+    expect(modsPageSource).toContain('text-cyan-600 dark:text-cyan-400')
+    expect(modsPageSource).toContain('text-amber-500')
+    expect(modsPageSource).toContain('text-amber-600 dark:text-amber-400')
+    expect(modsPageSource).toContain('text-emerald-600 dark:text-emerald-400')
+    expect(modsPageSource).toContain('text-danger')
   })
   it('置顶启停和重命名迁移并清除，角色按游戏隔离', () => {
     toggleModPin('C:\\Mods\\A')
