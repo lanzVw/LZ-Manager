@@ -17,6 +17,7 @@
     "lint": "eslint src",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:assets": "python scripts/check_asset_limits.py",
     "dist": "npm run build && electron-builder --win"
   },
   "keywords": [],
