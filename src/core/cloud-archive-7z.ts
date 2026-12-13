@@ -32,8 +32,8 @@ const MAX_7ZA_OUTPUT_BYTES = 32 * 1024 * 1024
 
 /**
  * 封面候选顺序与 mod-engine 的 inspectModFolder 保持一致。
- * 候选只取 Mod 根目录文件与 `.lz_images/` 直接子文件；纹理过滤判据因
- * `looksLikeTexture` 未导出且反向 import mod-engine 会成环，在这里复制等效实现
+ * 候选只取 Mod 根目录文件与 `.lz_images/` 直接子文件；纹理过滤判据在 mod-engine
+ * 未导出，且反向依赖更高层的 mod-engine 不符合分层，因此在这里复制等效实现
  * （出处：src/core/mod-engine.ts:18-90，使用点见 :899-933）。
  */
 const AUTO_COVER_PATTERNS = [
@@ -240,7 +240,7 @@ function resolveCoverRelPath(
 
 /**
  * 纹理贴图判据，复制自 mod-engine 的 looksLikeTexture/readImageSize/isPowerOfTwo
- * （src/core/mod-engine.ts:18-90）。那边未导出，直接 import mod-engine 会让 core 模块成环，
+ * （src/core/mod-engine.ts:18-90）。那边未导出，且低层模块反向依赖 mod-engine 不符合分层，
  * 因此保留一份等效实现；改判据时两边必须同步。
  */
 function isPowerOfTwo(n: number): boolean {
