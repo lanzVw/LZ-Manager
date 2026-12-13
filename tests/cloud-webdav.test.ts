@@ -278,7 +278,7 @@ describe('RFC 3986 编码与 XML 归一化 (T3)', () => {
 })
 
 describe('重定向鉴权策略 (T4)', () => {
-  it('strips Authorization and Cookie on cross-origin redirect for standard_webdav', async () => {
+  it('strips Authorization on cross-origin redirect for standard_webdav', async () => {
     const target = await startServer((req, res) => {
       res.statusCode = 200
       res.end('target-ok')

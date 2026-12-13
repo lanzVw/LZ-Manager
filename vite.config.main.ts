@@ -24,6 +24,7 @@ export default defineConfig({
         'url',
         'http',
         'https',
+        'tls',
         'stream',
         // 为什么：node 内置子路径漏 external 会被替换成返回 {} 的 __vite-browser-external shim，
         // 产物里表现为 `require___vite_browser_external()`（pipeline undefined → 下载永远失败）
