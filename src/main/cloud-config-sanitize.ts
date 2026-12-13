@@ -27,6 +27,22 @@ const BACKEND_PROFILES: readonly CloudBackendProfile[] = ['standard_webdav', 'op
 const COMPRESSION_LEVELS: readonly number[] = [0, 1, 3]
 // C0 控制字符与 DEL：WebDAV 头、文件路径与 JSON 展示都不应包含它们
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+// 只防配置膨胀（例如渲染层误把整段日志当 URL），不是 WebDAV 协议限制
+const STRING_LIMITS: Record<'webdavUrl' | 'remoteBasePath' | 'username' | 'deviceId', number> = {
+  webdavUrl: 2048,
+  remoteBasePath: 512,
+  username: 256,
+  deviceId: 128
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -57,7 +73,11 @@ export function sanitizeCloudArchivePatch(patch: unknown): Partial<CloudArchiveC
   // 清洗层只负责类型与字符安全，不在这里替调用方决定何时生成。
   for (const key of ['webdavUrl', 'remoteBasePath', 'username', 'deviceId'] as const) {
     const value = read(key)
-    if (isSafeString(value)) result[key] = value
+    // 超限整键丢弃而不是截断：截断后的 URL/路径会指向错误位置，比不写更危险
+    if (!isSafeString(value) || value.length > STRING_LIMITS[key]) continue
+    // 空 webdavUrl 表示尚未配置；非空时必须是可解析的 http(s) URL
+    if (key === 'webdavUrl' && value !== '' && !isHttpUrl(value)) continue
+    result[key] = value
   }
 
   const uploadLimitKBps = read('uploadLimitKBps')

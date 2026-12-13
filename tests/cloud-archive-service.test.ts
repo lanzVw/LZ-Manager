@@ -128,6 +128,8 @@ class FakeWebDav implements CloudWebDavApi {
   public failNextCommit: Error | null = null
   /** 覆盖上传行为；一次消费后置空，便于模拟“中途中断 + 恢复后正常上传” */
   public onPut: ((relPath: string, localFile: string, options: FakePutFileOptions) => Promise<void> | void) | null = null
+  /** 模拟“同步进行中任务启动”：在首次 commit 的 mutator 之后触发一次 */
+  public onCommit: ((gameId: string) => void) | null = null
 
   public ensure(gameId: string): CloudManifestV1 {
     let manifest = this.manifests.get(gameId)
@@ -170,6 +172,9 @@ class FakeWebDav implements CloudWebDavApi {
     this.calls.push(`commit:${gameId}`)
     const draft = structuredClone(this.ensure(gameId))
     mutator(draft)
+    const hook = this.onCommit
+    this.onCommit = null
+    hook?.(gameId)
     draft.revision += 1
     draft.updatedAt = new Date().toISOString()
     this.manifests.set(gameId, draft)
@@ -1158,6 +1163,31 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
     const result = await h.service.waitForTask(taskId)
     expect(result.phase).toBe('completed')
   })
+
+  it('rebuild 跳过人工锁定条目：不建骨架并计 skipped，避免空目录骗过恢复判据', async () => {
+    const modDir = path.join(tmpRoot, 'mods', 'zzz', '角色M', 'ModM')
+    manualWalTx('manual-rebuild', modDir)
+    // 构造「清单里有、现场没有」的锁定条目：manualWalTx 会创建 modDir，
+    // 删掉后才能走到 createSkeleton 分支，验证锁在骨架创建前生效
+    fs.rmSync(modDir, { recursive: true, force: true })
+    const h = setup()
+    h.service.refreshManualLocks()
+    h.webdav.seed('zzz', [
+      makeEntry('zzz', {
+        modKey: '角色M::ModM',
+        characterName: '角色M',
+        folderName: 'ModM',
+        displayName: 'ModM'
+      })
+    ])
+
+    const result = await h.service.rebuildIndexFromRemote('zzz')
+
+    expect(result.created).toEqual([])
+    expect(result.skipped).toEqual(['角色M::ModM'])
+    expect(fs.existsSync(path.join(tmpRoot, 'mods', 'zzz', '角色M', 'DISABLED_ModM'))).toBe(false)
+    expect(fs.existsSync(modDir)).toBe(false)
+  })
 })
 
 describe('CloudArchiveService 指纹权威统一（F4）', () => {
@@ -1512,6 +1542,43 @@ describe('CloudArchiveService 任务列表与元数据补同步（M3-4b）', () 
     expect(result).toEqual({ syncedCount: 1, errors: [] })
     expect(commitSpy).toHaveBeenCalled()
     expect(readJson(path.join(modDir, 'mod.json')).cloudArchive.metaDirty).toBe(false)
+  })
+
+  it('syncDirtyMeta 循环内复检：同步中途任务启动后剩余项不再提交', async () => {
+    const h = setup({ watcherPaused: true })
+    h.webdav.seed('zzz', [
+      makeEntry('zzz', { modKey: '角色A::ModA', folderName: 'ModA', archiveId: 'archive-a', metaSnapshot: {} }),
+      makeEntry('zzz', { modKey: '角色A::ModB', folderName: 'ModB', archiveId: 'archive-b', metaSnapshot: {} })
+    ])
+    const dirA = path.join(h.roots.zzz, '角色A', 'ModA')
+    const dirB = path.join(h.roots.zzz, '角色A', 'ModB')
+    writeCloudMod(dirA, { name: 'A 新名' }, { status: 'local_synced', archiveId: 'archive-a', metaDirty: true })
+    writeCloudMod(dirB, { name: 'B 新名' }, { status: 'local_synced', archiveId: 'archive-b', metaDirty: true })
+    const triggerDir = path.join(h.roots.zzz, '角色A', 'Trigger')
+    writeModFiles(triggerDir)
+
+    // harness 的 commit 钩子在第一次清单提交后同步入队一个归档任务，
+    // 模拟「同步进行中用户又发起任务」。watcherPaused 让任务停在未终结态，
+    // 这样第二次循环一定能看到 hasRunningCloudTasks()=true。
+    let taskId = ''
+    h.webdav.onCommit = (gameId) => {
+      expect(gameId).toBe('zzz')
+      taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'Trigger' })
+    }
+    const commitSpy = vi.spyOn(h.webdav, 'commitManifestAtomic')
+
+    const result = await h.service.syncDirtyMeta('zzz')
+
+    expect(result.syncedCount).toBe(1)
+    expect(result.errors).toEqual([{ modKey: 'zzz', error: '云端任务进行中，元数据同步已延期' }])
+    expect(commitSpy).toHaveBeenCalledTimes(1)
+    const stillDirty = [dirA, dirB].filter(
+      (dir) => readJson(path.join(dir, 'mod.json')).cloudArchive.metaDirty === true
+    )
+    expect(stillDirty).toHaveLength(1)
+
+    h.watcher.setPaused(false)
+    expect((await h.service.waitForTask(taskId)).phase).toBe('completed')
   })
 
   it('syncDirtyMeta 缺 archiveId 记为错误且不清脏；游戏不存在直接返回错误', async () => {

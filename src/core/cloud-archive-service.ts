@@ -714,8 +714,9 @@ export class CloudArchiveService {
   public async syncDirtyMeta(
     gameId: string
   ): Promise<{ syncedCount: number; errors: Array<{ modKey: string; error: string }> }> {
-    // 有云任务在跑时整批延期：main 侧各方法每次新建 client，manifestMutex 是实例字段，
-    // 跨实例不互斥；并发「整清单读改写」会用旧快照覆盖任务刚提交的条目（lost update）。
+    // 有云任务在跑时整批延期：任务的归档/恢复流程会在交换前后多次提交同一份清单，
+    // 期间插入成批的元数据提交会让它的阶段间引用前后不一致。单次 commit 有跨实例
+    // 清单锁兜底不会丢更新，但保持任务期间清单稳定仍然更安全。
     // modKey 用 gameId 占位，表示这是整批延期标记而不是某个 Mod 的失败。
     if (this.hasRunningCloudTasks()) {
       return {
@@ -736,6 +737,11 @@ export class CloudArchiveService {
     }
 
     for (const modDir of this.listLocalModDirs(ctx.game.modFolderPath)) {
+      // 入口守卫之后任务仍可能启动；每项提交前复检，避免后半批与任务提交同清单交错
+      if (this.hasRunningCloudTasks()) {
+        result.errors.push({ modKey: gameId, error: '云端任务进行中，元数据同步已延期' })
+        break
+      }
       const meta = this.readModJson(modDir)
       const cloud = meta?.cloudArchive
       if (!cloud || cloud.metaDirty !== true) continue
@@ -915,6 +921,13 @@ export class CloudArchiveService {
       }
 
       if (!createSkeletons) {
+        result.skipped.push(entry.modKey)
+        continue
+      }
+      // 锁定条目不建骨架：空目录会让 retryManualRecovery 的 modExists 判据误以为
+      // 现场已恢复，从而跳过 backup→modDir 的还原。DISABLED_ 由 lockKey 归一，任一形态都命中。
+      if (this.isModLocked(gameId, disabledInside)) {
+        this.warn(`跳过锁定清单条目 ${entry.modKey}`)
         result.skipped.push(entry.modKey)
         continue
       }

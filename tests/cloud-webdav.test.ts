@@ -822,6 +822,64 @@ describe('manifest 404 / 损坏 / 三路合并 (T6)', () => {
     expect(remote.revision).toBe(2)
     expect(Object.keys(remote.entries).sort()).toEqual(['妮可::B', '安比::A'])
   })
+
+  it('跨实例同清单提交仍串行：两个 client 不会用旧快照互相覆盖', async () => {
+    const store = createMemoryStore()
+    // GET 固定延迟，放大「无锁时两个提交都先读到旧清单」的交织窗口
+    const server = await startServer(async (req, res) => {
+      if (req.method === 'GET') await new Promise((resolve) => setTimeout(resolve, 20))
+      store.handler(req, res)
+    })
+    const clientA = makeClient(server.url)
+    const clientB = makeClient(server.url)
+
+    await Promise.all([
+      clientA.commitManifestAtomic('zzz', (draft) => {
+        draft.entries['安比::A'] = entry('安比::A', 'arch-a')
+      }),
+      clientB.commitManifestAtomic('zzz', (draft) => {
+        draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+      })
+    ])
+
+    const remote = await makeClient(server.url).getManifest('zzz')
+    expect(remote.revision).toBe(2)
+    expect(Object.keys(remote.entries).sort()).toEqual(['妮可::B', '安比::A'])
+
+    // 序列化证据：第一次 PUT 之前的 GET 只能来自第一个提交（main+prev 各 2 次）；
+    // 无锁时两个提交会先各自读完旧清单，出现 4 次
+    const records = server.records.filter((r) => (r.url || '').startsWith('/LZManagerArchive/zzz/'))
+    const firstPut = records.findIndex((r) => r.method === 'PUT')
+    expect(firstPut).toBeGreaterThan(-1)
+    expect(records.slice(0, firstPut).filter((r) => r.method === 'GET')).toHaveLength(2)
+  })
+
+  it('不同 gameId 独立加锁：两份清单的读取可以并行发出', async () => {
+    const store = createMemoryStore()
+    const server = await startServer(async (req, res) => {
+      if (req.method === 'GET') await new Promise((resolve) => setTimeout(resolve, 20))
+      store.handler(req, res)
+    })
+    const client = makeClient(server.url)
+
+    await Promise.all([
+      client.commitManifestAtomic('zzz', (draft) => {
+        draft.entries['安比::A'] = entry('安比::A', 'arch-a')
+      }),
+      client.commitManifestAtomic('wuwa', (draft) => {
+        draft.entries['安比::A'] = entry('安比::A', 'arch-b')
+      })
+    ])
+
+    // 若不同 gameId 被同一把锁串行化，第一次 PUT 之前只有 2 次 GET；
+    // 并行时两个提交各读 main+prev，共 4 次 GET 都排在第一次 PUT 之前
+    const firstPut = server.records.findIndex((r) => r.method === 'PUT')
+    expect(firstPut).toBeGreaterThan(-1)
+    expect(server.records.slice(0, firstPut).filter((r) => r.method === 'GET')).toHaveLength(4)
+
+    expect((await client.getManifest('zzz')).entries['安比::A'].archiveId).toBe('arch-a')
+    expect((await client.getManifest('wuwa')).entries['安比::A'].archiveId).toBe('arch-b')
+  })
 })
 
 describe('无 MOVE 后端降级 (T7)', () => {

@@ -81,4 +81,48 @@ describe('sanitizeCloudArchivePatch', () => {
   it('deviceId 允许空串（由装配层决定何时生成）', () => {
     expect(sanitizeCloudArchivePatch({ deviceId: '' })).toEqual({ deviceId: '' })
   })
+
+  it('字符串超长时整键丢弃，不截断', () => {
+    const limits = {
+      webdavUrl: 2048,
+      remoteBasePath: 512,
+      username: 256,
+      deviceId: 128
+    } as const
+    const valid: Record<keyof typeof limits, string> = {
+      webdavUrl: 'https://dav.example.com/' + 'a'.repeat(2024),
+      remoteBasePath: 'a'.repeat(512),
+      username: 'a'.repeat(256),
+      deviceId: 'a'.repeat(128)
+    }
+    for (const key of Object.keys(limits) as Array<keyof typeof limits>) {
+      expect(valid[key]).toHaveLength(limits[key])
+      expect(sanitizeCloudArchivePatch({ [key]: valid[key] })).toEqual({ [key]: valid[key] })
+      expect(sanitizeCloudArchivePatch({ [key]: 'a'.repeat(limits[key] + 1) })).toEqual({})
+    }
+  })
+
+  it('webdavUrl 只接受可解析的 http(s) 地址，空串表示尚未配置', () => {
+    for (const bad of [
+      'ftp://dav.example.com/dav',
+      'file:///tmp/dav',
+      'dav.example.com/dav',
+      'not a url',
+      'https://',
+      42
+    ]) {
+      expect(sanitizeCloudArchivePatch({ webdavUrl: bad })).toEqual({})
+    }
+
+    for (const good of [
+      'https://dav.example.com/dav',
+      'http://127.0.0.1:5244/dav',
+      'https://dav.example.com:8443/LZ Archive',
+      'HTTPS://DAV.EXAMPLE.COM/dav'
+    ]) {
+      expect(sanitizeCloudArchivePatch({ webdavUrl: good })).toEqual({ webdavUrl: good })
+    }
+
+    expect(sanitizeCloudArchivePatch({ webdavUrl: '' })).toEqual({ webdavUrl: '' })
+  })
 })

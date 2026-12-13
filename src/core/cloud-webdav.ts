@@ -297,15 +297,42 @@ class KeyedMutex {
     try {
       return await next
     } finally {
+      // 队列排空后删键，否则长跑进程会按 gameId/端点无限累积已完成的 Promise
       if (this.tails.get(key) === tail) this.tails.delete(key)
     }
   }
 }
 
+/**
+ * 锁必须跨实例共享：main 每个 WebDAV 方法都新建 client，实例字段的互斥等于没有。
+ * 键 = 规范化远端基址 + remoteBasePath + gameId，唯一标识“同一份远端 manifest”：
+ * 同端点不同 gameId 是两份独立清单可并行；不含用户名/密码是因为锁保护的是远端位置，
+ * 主进程同一时刻只有一套凭据，若把凭据算进键反而会让同一文件出现两把锁。
+ */
+const MANIFEST_MUTEX = new KeyedMutex()
+
+function normalizeRemoteBase(webdavUrl: string): string {
+  try {
+    // URL 会归一 host 大小写与默认端口；路径大小写可能被后端区分，不能整体 lowercase
+    return new URL(webdavUrl).toString().replace(/\/+$/, '')
+  } catch {
+    return String(webdavUrl || '').trim().replace(/\/+$/, '')
+  }
+}
+
+function manifestLockKey(
+  options: Pick<CloudWebDavClientOptions, 'webdavUrl' | 'remoteBasePath'>,
+  gameId: string
+): string {
+  const root = String(options.remoteBasePath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+  return `${normalizeRemoteBase(options.webdavUrl)}\0${root}\0${gameId}`
+}
+
 export class CloudWebDavClient {
   private options: CloudWebDavClientOptions
   private transport: WebDavTransportDeps
-  private manifestMutex = new KeyedMutex()
   private supportsMove: boolean
 
   constructor(options: CloudWebDavClientOptions) {
@@ -600,7 +627,7 @@ export class CloudWebDavClient {
     gameId: string,
     mutator: (draft: CloudManifestV1) => void
   ): Promise<CloudManifestV1> {
-    return this.manifestMutex.runExclusive(gameId, async () => {
+    return MANIFEST_MUTEX.runExclusive(manifestLockKey(this.options, gameId), async () => {
       const { manifest: remote, rawText: prevRaw } = await this.readManifestWithFallback(gameId)
       const localNext = structuredClone(remote)
       mutator(localNext)
@@ -674,7 +701,7 @@ export class CloudWebDavClient {
   // -------------------------------------------------------------------------
 
   public async cleanupOrphanBlobs(options: CleanupOrphanBlobsOptions): Promise<CleanupOrphanBlobsResult> {
-    return this.manifestMutex.runExclusive(options.gameId, async () => {
+    return MANIFEST_MUTEX.runExclusive(manifestLockKey(this.options, options.gameId), async () => {
       // 读取失败（损坏/网络）必须中止，绝不能把空清单当成"全部未引用"
       const { manifest } = await this.readManifestWithFallback(options.gameId)
       const activeIds = new Set<string>()
