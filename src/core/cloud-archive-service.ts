@@ -362,6 +362,13 @@ function asServiceError(err: any, fallback: CloudErrorCode = 'CLOUD_FS_LOCKED'):
   return new CloudArchiveServiceError(code, err?.message || String(err), err?.details)
 }
 
+/** 启用/停用只改目录前缀；与 mod-engine 的循环剥离口径一致，兼容历史双前缀残留 */
+function stripDisabledPrefix(name: string): string {
+  let base = name
+  while (base.startsWith('DISABLED_')) base = base.slice('DISABLED_'.length)
+  return base
+}
+
 function assertSingleSegment(value: string, label: string): string {
   if (
     typeof value !== 'string' ||
@@ -528,6 +535,17 @@ export class CloudArchiveService {
     return task ? { ...task.state } : null
   }
 
+  /**
+   * 全部任务状态（含已终结）。队列面板要展示「刚完成/失败」的收尾结果，
+   * 只返回运行中任务会让用户在终结瞬间丢失上下文，因此保留终结项但排在后面。
+   */
+  public listTasks(gameId?: string): CloudTaskState[] {
+    return [...this.tasks.values()]
+      .filter((task) => !gameId || task.ctx.game.id === gameId)
+      .sort((a, b) => Number(a.finished) - Number(b.finished))
+      .map((task) => ({ ...task.state }))
+  }
+
   /** 守卫的附加信息（如 BaseMod 依赖清单）不进 CloudTaskState，单独查询 */
   public getTaskErrorDetails(taskId: string): Record<string, unknown> | null {
     return this.tasks.get(taskId)?.errorDetails || null
@@ -685,6 +703,124 @@ export class CloudArchiveService {
       draft.entries[oldModKey] = { ...old, deleted: true, deletedAt: now }
     })
     return created!
+  }
+
+  /**
+   * 把本地标记 metaDirty 的条目批量回写远端清单。
+   * 云任务只在自己的阶段内同步清单；用户平时改元数据（改名、作者、封面等）不触发任务，
+   * 因此由主进程在写操作后去抖调用这里补同步。
+   * 单条失败只汇总并保留 metaDirty，等下次写操作重试，绝不阻断整批。
+   */
+  public async syncDirtyMeta(
+    gameId: string
+  ): Promise<{ syncedCount: number; errors: Array<{ modKey: string; error: string }> }> {
+    // 有云任务在跑时整批延期：main 侧各方法每次新建 client，manifestMutex 是实例字段，
+    // 跨实例不互斥；并发「整清单读改写」会用旧快照覆盖任务刚提交的条目（lost update）。
+    // modKey 用 gameId 占位，表示这是整批延期标记而不是某个 Mod 的失败。
+    if (this.hasRunningCloudTasks()) {
+      return {
+        syncedCount: 0,
+        errors: [{ modKey: gameId, error: '云端任务进行中，元数据同步已延期' }]
+      }
+    }
+    const result: { syncedCount: number; errors: Array<{ modKey: string; error: string }> } = {
+      syncedCount: 0,
+      errors: []
+    }
+    let ctx: CloudGameContext
+    try {
+      ctx = this.requireContext(gameId)
+    } catch (err: any) {
+      result.errors.push({ modKey: gameId, error: err?.message || String(err) })
+      return result
+    }
+
+    for (const modDir of this.listLocalModDirs(ctx.game.modFolderPath)) {
+      const meta = this.readModJson(modDir)
+      const cloud = meta?.cloudArchive
+      if (!cloud || cloud.metaDirty !== true) continue
+      const characterName = path.basename(path.dirname(modDir))
+      const folderName = stripDisabledPrefix(path.basename(modDir))
+      const modKey = `${characterName}::${folderName}`
+      if (!cloud.archiveId) {
+        result.errors.push({ modKey, error: '缺少 archiveId，无法同步清单' })
+        continue
+      }
+      try {
+        const pendingFrom = typeof cloud.pendingKeyMigrationFrom === 'string'
+          ? cloud.pendingKeyMigrationFrom
+          : ''
+        if (pendingFrom) {
+          await this.migrateManifestKey(gameId, pendingFrom, {
+            characterName,
+            folderName,
+            displayName: String(meta?.name || folderName)
+          })
+          this.clearMetaDirty(modDir, cloud, true)
+        } else {
+          const snapshot = this.buildMetaSnapshot(modDir, meta || {}, this.modOps.getModDetails(modDir))
+          const metaUpdatedAt = this.now().toISOString()
+          let found = false
+          await this.webdav.commitManifestAtomic(gameId, (draft) => {
+            const entry = draft.entries[modKey]
+            if (!entry) return
+            found = true
+            draft.entries[modKey] = { ...entry, metaUpdatedAt, metaSnapshot: snapshot }
+          })
+          // 清单里没有该键说明条目从未登记（或已被远端删除）；清脏会永久丢掉这次编辑，
+          // 因此按失败保留 metaDirty，交给人工「重建索引」处理
+          if (!found) {
+            throw new CloudArchiveServiceError('CLOUD_MANIFEST_CORRUPTED', `清单中不存在条目: ${modKey}`)
+          }
+          this.clearMetaDirty(modDir, cloud, false)
+        }
+        result.syncedCount++
+      } catch (err: any) {
+        result.errors.push({ modKey, error: err?.message || String(err) })
+      }
+    }
+    return result
+  }
+
+  /** 同步成功后清脏；改名迁移还要一并摘掉 pendingKeyMigrationFrom，否则下次会重复迁移 */
+  private clearMetaDirty(modDir: string, cloud: Record<string, any>, clearPending: boolean): void {
+    const next: Record<string, any> = {
+      ...cloud,
+      metaDirty: false,
+      metaUpdatedAt: this.now().toISOString()
+    }
+    if (clearPending) delete next.pendingKeyMigrationFrom
+    this.saveModMetadata(modDir, { cloudArchive: next })
+  }
+
+  /** 枚举 Mods/<角色>/<Mod> 两层目录；只接受根内真实目录，跳过符号链接与越界名 */
+  private listLocalModDirs(modRoot: string): string[] {
+    const result: string[] = []
+    let characters: fs.Dirent[]
+    try {
+      characters = fs.readdirSync(toWinLongPath(modRoot), { withFileTypes: true })
+    } catch (err: any) {
+      this.warn(`扫描 Mod 根目录失败: ${err?.message || err}`)
+      return result
+    }
+    for (const character of characters) {
+      if (!character.isDirectory() || character.isSymbolicLink()) continue
+      const characterDir = path.join(modRoot, character.name)
+      if (!resolvePathInsideRoot(modRoot, characterDir)) continue
+      let mods: fs.Dirent[]
+      try {
+        mods = fs.readdirSync(toWinLongPath(characterDir), { withFileTypes: true })
+      } catch (err: any) {
+        this.warn(`扫描角色目录失败 ${character.name}: ${err?.message || err}`)
+        continue
+      }
+      for (const mod of mods) {
+        if (!mod.isDirectory() || mod.isSymbolicLink()) continue
+        const inside = resolvePathInsideRoot(modRoot, path.join(characterDir, mod.name))
+        if (inside) result.push(inside)
+      }
+    }
+    return result
   }
 
   /** local_synced 离线改名：本地留待下次 syncDirtyMeta 再迁移 */

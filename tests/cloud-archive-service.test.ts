@@ -1360,3 +1360,172 @@ describe('CloudArchiveService 边界竞态与监听器（minor）', () => {
     }
   })
 })
+
+describe('CloudArchiveService 任务列表与元数据补同步（M3-4b）', () => {
+  function writeCloudMod(modDir: string, meta: Record<string, unknown>, cloud: Record<string, unknown>): void {
+    fs.mkdirSync(modDir, { recursive: true })
+    fs.writeFileSync(path.join(modDir, 'mod.json'), JSON.stringify({
+      name: '测试Mod',
+      coverImage: 'cover.png',
+      ...meta,
+      cloudArchive: {
+        schemaVersion: 1,
+        archiveSha256: 'a'.repeat(64),
+        archiveSize: 1,
+        unpackedSize: 1,
+        unpackedFileCount: 1,
+        contentFingerprint: 'f',
+        archivedAt: '2026-01-01T00:00:00.000Z',
+        metaUpdatedAt: '2026-01-01T00:00:00.000Z',
+        ...cloud
+      }
+    }, null, 2), 'utf8')
+  }
+
+  it('listTasks 返回副本、运行中优先、按游戏过滤', async () => {
+    const h = setup()
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    const done = await archive(h.service)
+    expect(done.phase).toBe('completed')
+
+    // 用暂停把第二个任务钉在未终结态，避免依赖时序
+    h.watcher.paused = true
+    const runningId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    await vi.waitFor(() => expect(h.service.getTask(runningId)?.phase).toBe('paused_by_game'))
+
+    const list = h.service.listTasks()
+    expect(list.map((t) => t.taskId)).toEqual([runningId, done.taskId])
+    expect(list[0].phase).toBe('paused_by_game')
+    expect(list[1].phase).toBe('completed')
+
+    // 返回的是状态副本，改它不能影响服务内部记录
+    list[0].phase = 'completed'
+    expect(h.service.getTask(runningId)?.phase).toBe('paused_by_game')
+
+    expect(h.service.listTasks('zzz')).toHaveLength(2)
+    expect(h.service.listTasks('other')).toHaveLength(0)
+
+    h.watcher.paused = false
+    await h.service.waitForTask(runningId)
+  })
+
+  it('syncDirtyMeta 回写 metaSnapshot 并清掉本地 metaDirty', async () => {
+    const h = setup()
+    h.webdav.seed('zzz', [
+      makeEntry('zzz', { modKey: '角色A::ModA', folderName: 'ModA', archiveId: 'archive-1', metaSnapshot: {} })
+    ])
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeCloudMod(modDir, { name: '新名字', author: '新作者' }, {
+      status: 'local_synced',
+      archiveId: 'archive-1',
+      metaDirty: true
+    })
+
+    const result = await h.service.syncDirtyMeta('zzz')
+    expect(result).toEqual({ syncedCount: 1, errors: [] })
+
+    const manifest = await h.webdav.getManifest('zzz')
+    expect(manifest.entries['角色A::ModA'].metaSnapshot.name).toBe('新名字')
+    expect(manifest.entries['角色A::ModA'].metaSnapshot.author).toBe('新作者')
+    expect(manifest.entries['角色A::ModA'].metaUpdatedAt).not.toBe('2026-01-01T00:00:00.000Z')
+
+    const local = readJson(path.join(modDir, 'mod.json'))
+    expect(local.cloudArchive.metaDirty).toBe(false)
+  })
+
+  it('syncDirtyMeta 处理待迁移键：旧键墓碑、新键继承 archiveId、pending 清空', async () => {
+    const h = setup()
+    h.webdav.seed('zzz', [
+      makeEntry('zzz', { modKey: '角色A::OldName', folderName: 'OldName', archiveId: 'same-archive' })
+    ])
+    const modDir = path.join(h.roots.zzz, '角色A', 'DISABLED_NewName')
+    writeCloudMod(modDir, { name: '新显示名' }, {
+      status: 'local_synced',
+      archiveId: 'same-archive',
+      pendingKeyMigrationFrom: '角色A::OldName',
+      metaDirty: true
+    })
+
+    const result = await h.service.syncDirtyMeta('zzz')
+    expect(result).toEqual({ syncedCount: 1, errors: [] })
+
+    const manifest = await h.webdav.getManifest('zzz')
+    expect(manifest.entries['角色A::OldName'].deleted).toBe(true)
+    expect(manifest.entries['角色A::NewName']).toBeTruthy()
+    expect(manifest.entries['角色A::NewName'].archiveId).toBe('same-archive')
+    expect(manifest.entries['角色A::NewName'].displayName).toBe('新显示名')
+
+    const local = readJson(path.join(modDir, 'mod.json'))
+    expect(local.cloudArchive.metaDirty).toBe(false)
+    expect(local.cloudArchive.pendingKeyMigrationFrom).toBeUndefined()
+  })
+
+  it('syncDirtyMeta 提交失败时保留 metaDirty 且不抛出', async () => {
+    const h = setup()
+    h.webdav.seed('zzz', [
+      makeEntry('zzz', { modKey: '角色A::ModA', folderName: 'ModA', archiveId: 'archive-1' })
+    ])
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeCloudMod(modDir, { name: '离线改名' }, {
+      status: 'local_synced',
+      archiveId: 'archive-1',
+      metaDirty: true
+    })
+    h.webdav.failNextCommit = new Error('offline')
+
+    const result = await h.service.syncDirtyMeta('zzz')
+    expect(result.syncedCount).toBe(0)
+    expect(result.errors).toEqual([{ modKey: '角色A::ModA', error: 'offline' }])
+    expect(readJson(path.join(modDir, 'mod.json')).cloudArchive.metaDirty).toBe(true)
+  })
+
+  it('syncDirtyMeta 有云任务在跑时整批延期，任务结束后恢复补同步', async () => {
+    const h = setup({ watcherPaused: true })
+    h.webdav.seed('zzz', [
+      makeEntry('zzz', { modKey: '角色A::ModA', folderName: 'ModA', archiveId: 'archive-a' }),
+      makeEntry('zzz', { modKey: '角色A::ModB', folderName: 'ModB', archiveId: 'archive-b', metaSnapshot: {} })
+    ])
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModB')
+    writeCloudMod(modDir, { name: '待同步' }, {
+      status: 'local_synced',
+      archiveId: 'archive-b',
+      metaDirty: true
+    })
+
+    const taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    await vi.waitFor(() => expect(h.service.getTask(taskId)?.phase).toBe('paused_by_game'))
+
+    const commitSpy = vi.spyOn(h.webdav, 'commitManifestAtomic')
+    const deferred = await h.service.syncDirtyMeta('zzz')
+    expect(deferred).toEqual({
+      syncedCount: 0,
+      errors: [{ modKey: 'zzz', error: '云端任务进行中，元数据同步已延期' }]
+    })
+    expect(commitSpy).not.toHaveBeenCalled()
+    expect(readJson(path.join(modDir, 'mod.json')).cloudArchive.metaDirty).toBe(true)
+
+    h.watcher.setPaused(false)
+    await h.service.waitForTask(taskId)
+    commitSpy.mockClear()
+    const result = await h.service.syncDirtyMeta('zzz')
+    expect(result).toEqual({ syncedCount: 1, errors: [] })
+    expect(commitSpy).toHaveBeenCalled()
+    expect(readJson(path.join(modDir, 'mod.json')).cloudArchive.metaDirty).toBe(false)
+  })
+
+  it('syncDirtyMeta 缺 archiveId 记为错误且不清脏；游戏不存在直接返回错误', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeCloudMod(modDir, {}, { status: 'local_synced', metaDirty: true })
+
+    const result = await h.service.syncDirtyMeta('zzz')
+    expect(result.syncedCount).toBe(0)
+    expect(result.errors[0].modKey).toBe('角色A::ModA')
+    expect(readJson(path.join(modDir, 'mod.json')).cloudArchive.metaDirty).toBe(true)
+
+    const missing = await h.service.syncDirtyMeta('missing')
+    expect(missing.syncedCount).toBe(0)
+    expect(missing.errors[0]).toEqual({ modKey: 'missing', error: '找不到游戏配置: missing' })
+  })
+})

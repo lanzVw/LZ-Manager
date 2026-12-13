@@ -110,7 +110,7 @@ export function buildSiblingPaths(
   }
 }
 
-function assertSiblingPair(modDir: string, stageDir: string, backupDir: string): void {
+export function assertSiblingPair(modDir: string, stageDir: string, backupDir: string): void {
   const parent = path.dirname(path.resolve(modDir))
   if (path.dirname(stageDir) !== parent) {
     throw new CloudWalError('CLOUD_INVALID_PATH', `stageDir 必须是 modDir 的同级兄弟目录: ${stageDir}`)
