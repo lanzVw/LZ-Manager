@@ -43,6 +43,7 @@ const ACTION_META: Record<
   disable: { label: '将停用', variant: 'default' },
   'keep-enabled': { label: '已启用', variant: 'default' },
   'keep-disabled': { label: '保持停用', variant: 'default' },
+  'archived-needs-restore': { label: '需云端恢复', variant: 'primary' },
   missing: { label: '引用失效', variant: 'danger' }
 }
 

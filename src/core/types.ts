@@ -169,6 +169,12 @@ export interface PresetModRef {
 
 export type PresetApplyMode = 'replace' | 'merge'
 
+/**
+ * 应用方案时对「已归档 Mod」的处理策略。
+ * 默认必须是 skip：restore-first 会触发网络下载，不能在没有明确用户意图时自动发生。
+ */
+export type PresetArchivedStrategy = 'restore-first' | 'skip'
+
 export interface Preset {
   id: string
   name: string
@@ -228,6 +234,32 @@ export interface PresetApplyResult {
   /** archivedStrategy === 'skip' 时跳过的已归档 Mod */
   skippedArchived: PresetModRef[]
 }
+
+/**
+ * 云恢复回调的入参。
+ * 引擎只负责「按方案顺序逐个请求恢复」，任务排队、阶段推进、超时与取消都在主进程侧完成，
+ * 因此这里不携带任务句柄，也不新增任何云端错误码。
+ */
+export interface PresetRestoreRequest {
+  gameId: string
+  characterName: string
+  modName: string
+}
+
+/**
+ * 云恢复回调的返回值：失败时 errorCode 必须是已有 CloudErrorCode，
+ * 引擎不解释其语义，只原样透传给 UI。
+ */
+export interface PresetRestoreOutcome {
+  success: boolean
+  errorCode?: CloudErrorCode
+  error?: string
+}
+
+/**
+ * 由主进程注入（内部串接 enqueueRestore + waitForTask），PresetEngine 自身不依赖 CloudArchiveService。
+ */
+export type RestoreModHandler = (req: PresetRestoreRequest) => Promise<PresetRestoreOutcome>
 
 export type PresetChangeReason =
   | 'created'
