@@ -767,6 +767,11 @@ export interface CloudTaskState {
   totalBytes: number
   speedBps: number
   instantArchive?: boolean
+  /**
+   * 交换窗口（swapping 起）内收到的取消被延迟忽略：任务仍会完成交换与清单提交，
+   * 终态为 completed，而不是 cancelled。
+   */
+  cancelDeferred?: boolean
   errorCode?: CloudErrorCode
   errorMessage?: string
   createdAt: string

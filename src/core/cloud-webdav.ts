@@ -112,6 +112,23 @@ interface RequestSpec {
   byteRate?: number
   /** 跨源重定向后禁止重新注入 Basic 鉴权 */
   stripAuth?: boolean
+  /** 取消信号：收到 abort 时销毁请求与文件流，以 AbortError 语义抛出 */
+  signal?: AbortSignal
+  /** 上传进度：按从本地文件读出的字节数回调（含限速前的读入量） */
+  onProgress?: (bytes: number, total: number) => void
+}
+
+export interface PutFileOptions {
+  contentType?: string
+  signal?: AbortSignal
+  onProgress?: (bytes: number, total: number) => void
+}
+
+function createAbortError(): Error {
+  // 不能复用 CloudWebDavError：调用方需要靠 name === 'AbortError' 区分“主动暂停”与真实传输失败
+  const err = new Error('上传已取消')
+  err.name = 'AbortError'
+  return err
 }
 
 interface ProxyDirective {
@@ -319,16 +336,25 @@ export class CloudWebDavClient {
     this.ensureSuccess(res, 'PUT')
   }
 
-  /** 文件上传：显式 Content-Length，可选令牌桶限速 */
-  public async putFile(relPath: string, localFile: string, contentType = 'application/octet-stream'): Promise<void> {
+  /** 文件上传：显式 Content-Length，可选令牌桶限速；第三参兼容旧 contentType 字符串 */
+  public async putFile(
+    relPath: string,
+    localFile: string,
+    contentTypeOrOptions: string | PutFileOptions = 'application/octet-stream'
+  ): Promise<void> {
+    const options: PutFileOptions = typeof contentTypeOrOptions === 'string'
+      ? { contentType: contentTypeOrOptions }
+      : contentTypeOrOptions
     const stats = await fs.promises.stat(toWinLongPath(localFile))
     const byteRate = (this.options.uploadLimitKBps || 0) > 0 ? this.options.uploadLimitKBps! * 1024 : undefined
     const res = await this.sendWithRedirects(this.buildUrl(relPath), {
       method: 'PUT',
-      headers: { 'Content-Type': contentType, 'Content-Length': String(stats.size) },
+      headers: { 'Content-Type': options.contentType || 'application/octet-stream', 'Content-Length': String(stats.size) },
       filePath: localFile,
       fileSize: stats.size,
-      byteRate
+      byteRate,
+      signal: options.signal,
+      onProgress: options.onProgress
     })
     this.ensureSuccess(res, 'PUT')
   }
@@ -752,6 +778,7 @@ export class CloudWebDavClient {
       let responseStallTimer: NodeJS.Timeout | null = null
       let source: fs.ReadStream | null = null
       let throttle: ThrottleTransform | null = null
+      let abortListener: (() => void) | null = null
 
       const clearTimers = () => {
         if (stallTimer) clearTimeout(stallTimer)
@@ -764,11 +791,13 @@ export class CloudWebDavClient {
         if (settled) return
         settled = true
         clearTimers()
+        if (spec.signal && abortListener) spec.signal.removeEventListener('abort', abortListener)
         source?.destroy()
         throttle?.destroy()
         if (err) {
           req.destroy()
-          reject(this.mapTransportError(err, spec.method))
+          // 主动取消保持 AbortError 语义，不能映射成普通网络错误
+          reject(err.name === 'AbortError' ? err : this.mapTransportError(err, spec.method))
         } else {
           resolve(res!)
         }
@@ -822,8 +851,27 @@ export class CloudWebDavClient {
 
       req.on('error', (err) => finish(err))
 
+      if (spec.signal) {
+        if (spec.signal.aborted) {
+          finish(createAbortError())
+          return
+        }
+        abortListener = () => finish(createAbortError())
+        spec.signal.addEventListener('abort', abortListener, { once: true })
+      }
+
       if (spec.filePath) {
         armStall()
+        let readBytes = 0
+        const reportProgress = (chunk: Buffer | string) => {
+          if (!spec.onProgress) return
+          readBytes += Buffer.byteLength(chunk as any)
+          try {
+            spec.onProgress(readBytes, spec.fileSize ?? 0)
+          } catch {
+            // 进度回调异常不得中断上传
+          }
+        }
         source = fs.createReadStream(toWinLongPath(spec.filePath))
         source.on('error', (err) => finish(err))
         if (spec.byteRate && spec.byteRate > 0) {
@@ -833,9 +881,13 @@ export class CloudWebDavClient {
           // 限速时源文件可能早已读空，真正的发送进展只有令牌桶放行到 socket 的块
           throttle.on('data', armStall)
         } else {
-          source.on('data', armStall)
+          source.on('data', (chunk: Buffer) => {
+            reportProgress(chunk)
+            armStall()
+          })
           source.pipe(req)
         }
+        if (spec.byteRate && spec.byteRate > 0) source.on('data', reportProgress)
         req.on('drain', armStall)
         req.on('finish', armFinalize)
       } else {

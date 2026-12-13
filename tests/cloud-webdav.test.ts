@@ -427,6 +427,60 @@ describe('传输底座 (T5)', () => {
     expect(server.records[0].body.equals(payload)).toBe(true)
   })
 
+  it('reports upload progress monotonically and includes the final byte count', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = 201
+      res.end()
+    })
+    const dir = tempDir('lz-cloud-progress-')
+    const localFile = path.join(dir, 'blob.bin')
+    const payload = Buffer.alloc(256 * 1024, 0x62)
+    fs.writeFileSync(localFile, payload)
+    const samples: Array<{ bytes: number; total: number }> = []
+
+    await makeClient(server.url).putFile('zzz/blobs/p.7z', localFile, {
+      onProgress: (bytes, total) => samples.push({ bytes, total })
+    })
+
+    expect(samples.length).toBeGreaterThan(0)
+    expect(samples.every((sample) => sample.total === payload.length)).toBe(true)
+    for (let i = 1; i < samples.length; i += 1) {
+      expect(samples[i].bytes).toBeGreaterThanOrEqual(samples[i - 1].bytes)
+    }
+    expect(samples.at(-1)!.bytes).toBe(payload.length)
+    expect(server.records[0].body.length).toBe(payload.length)
+  })
+
+  it('aborts an in-flight upload with AbortError semantics and no credentials in the message', async () => {
+    let markBodyRead!: () => void
+    const bodyRead = new Promise<void>((resolve) => { markBodyRead = resolve })
+    const server = await startServer(() => {
+      markBodyRead()
+      // 故意不响应，等待客户端取消
+    })
+    const dir = tempDir('lz-cloud-abort-')
+    const localFile = path.join(dir, 'blob.bin')
+    fs.writeFileSync(localFile, Buffer.alloc(1024 * 1024, 0x63))
+    const client = makeClient(server.url, {
+      username: 'user',
+      getPassword: () => 'secret-password'
+    })
+    const controller = new AbortController()
+    const promise = client.putFile('zzz/blobs/a.7z', localFile, { signal: controller.signal })
+
+    await bodyRead
+    controller.abort()
+    let caught: any
+    try {
+      await promise
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeTruthy()
+    expect(caught.name).toBe('AbortError')
+    expect(String(caught.message)).not.toContain('secret-password')
+  })
+
   it('aborts when the response body exceeds the injected cap', async () => {
     const server = await startServer((req, res) => {
       res.statusCode = 200

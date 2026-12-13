@@ -342,6 +342,43 @@ describe('CloudGameWatcher generation 与重入', () => {
 })
 
 describe('CloudGameWatcher 游戏列表变化', () => {
+  it('未暂停时连续未运行计数封顶，不无限增长', async () => {
+    const h = createHarness()
+    h.setRunning(false)
+    h.watcher.start()
+
+    for (let i = 0; i < 4; i += 1) await advance()
+
+    expect(h.watcher.isPaused()).toBe(false)
+    expect(h.watcher.getSnapshot().consecutiveNotRunning).toBe(2)
+    expect(h.changes).toHaveLength(0)
+  })
+
+  it('有游戏但暂停开关全部读取失败时保留上一暂停态', async () => {
+    let pauseEnabledRead = true
+    let failReads = false
+    const h = createHarness({
+      isPauseEnabled: () => {
+        pauseEnabledRead = true
+        if (failReads) throw new Error('config broken')
+        return true
+      }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    h.setRunning(true)
+    h.watcher.start()
+    await advance()
+    expect(h.watcher.isPaused()).toBe(true)
+    expect(pauseEnabledRead).toBe(true)
+
+    failReads = true
+    await advance()
+
+    expect(h.watcher.isPaused()).toBe(true)
+    expect(h.changes).toHaveLength(1)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('所有游戏暂停开关均读取失败'))
+  })
+
   it('删除最后一个游戏后回调与快照一致，暂停态复位', async () => {
     const h = createHarness()
     h.setRunning(true)
@@ -376,5 +413,24 @@ describe('CloudGameWatcher 游戏列表变化', () => {
       consecutiveNotRunning: 2,
       monitoredGameIds: ['zzz', 'wuwa']
     })
+  })
+})
+
+describe('CloudGameWatcher 暂停态订阅', () => {
+  it('subscribe 收到变化；取消订阅后不再收到', async () => {
+    const h = createHarness()
+    const events: boolean[] = []
+    const unsubscribe = h.watcher.subscribe((change) => events.push(change.paused))
+    h.setRunning(true)
+    h.watcher.start()
+    await advance()
+    expect(events).toEqual([true])
+
+    unsubscribe()
+    h.setRunning(false)
+    await advance()
+    await advance()
+    expect(h.watcher.isPaused()).toBe(false)
+    expect(events).toEqual([true])
   })
 })

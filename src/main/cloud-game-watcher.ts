@@ -64,6 +64,7 @@ export class CloudGameWatcher {
   private pausedByGame = false
   private consecutiveNotRunning = 0
   private monitoredGameIds: string[] = []
+  private readonly pauseListeners = new Set<(change: CloudGamePauseChange) => void>()
   private generation = 0
   /** 当前在途 tick 的令牌；跨轮不重入，stop 时可释放给新周期 */
   private tickToken: object | null = null
@@ -108,6 +109,18 @@ export class CloudGameWatcher {
     return this.running
   }
 
+  /**
+   * 订阅暂停状态变化，返回取消订阅函数。
+   * 云任务在 packing/uploading/downloading 期间靠它立即中断活跃流，
+   * 不能等下一次轮询（默认 5s）才反应。
+   */
+  public subscribe(listener: (change: CloudGamePauseChange) => void): () => void {
+    this.pauseListeners.add(listener)
+    return () => {
+      this.pauseListeners.delete(listener)
+    }
+  }
+
   /** 队列级暂停状态：任一被监测游戏正在运行 */
   public isPaused(): boolean {
     return this.pausedByGame
@@ -143,14 +156,22 @@ export class CloudGameWatcher {
       if (games.length === 0) return
 
       const enabledGames: GameConfig[] = []
+      let pauseEnabledReadFailed = false
       for (const game of games) {
         try {
           if (this.isPauseEnabled(game)) enabledGames.push(game)
         } catch (err: any) {
+          pauseEnabledReadFailed = true
           this.warn(`读取游戏 ${game.id} 暂停开关失败: ${err?.message || err}`)
         }
       }
       if (enabledGames.length === 0) {
+        // 有游戏但开关全部读取失败时，无法判断是「关闭」还是「配置坏了」；
+        // 若此时复位会误恢复上传，保留上一暂停态等下一轮。
+        if (pauseEnabledReadFailed && games.length > 0) {
+          this.warn('所有游戏暂停开关均读取失败，保留上一暂停状态')
+          return
+        }
         // 暂停功能关闭时不应让旧暂停态卡住队列
         this.resetPaused()
         return
@@ -181,7 +202,10 @@ export class CloudGameWatcher {
         return
       }
 
-      this.consecutiveNotRunning += 1
+      // 未暂停时计数只用于观察，封顶避免长期空跑后出现无意义的大数字
+      if (this.consecutiveNotRunning < RESUME_FALSE_THRESHOLD) {
+        this.consecutiveNotRunning += 1
+      }
       if (this.pausedByGame && this.consecutiveNotRunning >= RESUME_FALSE_THRESHOLD) {
         // 先清零再回调，保证回调里的快照与当前状态一致
         this.consecutiveNotRunning = 0
@@ -261,12 +285,18 @@ export class CloudGameWatcher {
   }
 
   private emitChange(): void {
-    if (!this.onPauseChanged) return
-    try {
-      this.onPauseChanged({ paused: this.pausedByGame, snapshot: this.getSnapshot() })
-    } catch (err: any) {
-      // 监听方异常不应中断监测
-      this.warn(`暂停状态回调失败: ${err?.message || err}`)
+    const change: CloudGamePauseChange = { paused: this.pausedByGame, snapshot: this.getSnapshot() }
+    const listeners: Array<(change: CloudGamePauseChange) => void> = [
+      ...(this.onPauseChanged ? [this.onPauseChanged] : []),
+      ...this.pauseListeners
+    ]
+    for (const listener of listeners) {
+      try {
+        listener(change)
+      } catch (err: any) {
+        // 监听方异常不应中断监测
+        this.warn(`暂停状态回调失败: ${err?.message || err}`)
+      }
     }
   }
 
