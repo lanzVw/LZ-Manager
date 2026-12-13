@@ -295,6 +295,29 @@ async function removePath(targetPath: string, hooks: WalFsHooks = {}): Promise<v
   await fs.promises.rm(toWinLongPath(targetPath), { recursive: true, force: true })
 }
 
+/**
+ * 临时包只允许删除普通文件：WAL 被篡改指向目录时，递归 rm 会误删用户数据。
+ */
+async function removeTempArchiveFile(targetPath: string, hooks: WalFsHooks = {}): Promise<void> {
+  let stat: fs.Stats
+  try {
+    stat = fs.lstatSync(toWinLongPath(targetPath))
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return
+    console.warn(`[cloud-wal] 无法检查临时包 ${targetPath}: ${err?.message || err}`)
+    return
+  }
+  if (!stat.isFile()) {
+    console.warn(`[cloud-wal] 跳过删除非普通文件的临时包: ${targetPath}`)
+    return
+  }
+  if (hooks.removeFn) {
+    await hooks.removeFn(targetPath)
+    return
+  }
+  await fs.promises.unlink(toWinLongPath(targetPath))
+}
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -332,7 +355,13 @@ export async function atomicSwapModDir(
   tx: WalTransaction,
   hooks: WalFsHooks = {}
 ): Promise<WalTransaction> {
-  const current = patchTransaction(tx.txId, { phase: 'swapping', lastError: undefined })
+  // WAL 可能被外部篡改；从磁盘读回后、任何 rename/remove 前复验兄弟约束
+  const current = readTransaction(tx.txId)
+  if (!current) {
+    throw new CloudWalError('CLOUD_INVALID_PATH', `WAL 事务不存在: ${tx.txId}`)
+  }
+  assertSiblingPair(current.modDir, current.stageDir, current.backupDir)
+  patchTransaction(tx.txId, { phase: 'swapping', lastError: undefined })
 
   await renameWithRetry(current.modDir, current.backupDir, hooks)
 
@@ -375,7 +404,7 @@ export async function completeTransaction(txId: string, hooks: WalFsHooks = {}):
   // WAL 可能被外部篡改；删除 backupDir 前复验兄弟约束，避免误删无关目录
   assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
   await removePath(tx.backupDir, hooks)
-  if (tx.tempArchivePath) await removePath(tx.tempArchivePath, hooks)
+  if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
   deleteWal(txId)
 }
 
@@ -427,7 +456,7 @@ async function finishSwapped(
     return
   }
   await removePath(tx.backupDir, hooks)
-  if (tx.tempArchivePath) await removePath(tx.tempArchivePath, hooks)
+  if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
   deleteWal(tx.txId)
   summary.recovered.push(tx.txId)
 }
@@ -442,7 +471,7 @@ async function recoverOne(
     case 'uploading':
     case 'staging': {
       // 原 Mod 未动；临时包与 stage 都是废料
-      if (tx.tempArchivePath) await removePath(tx.tempArchivePath, hooks)
+      if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
       await removePath(tx.stageDir, hooks)
       deleteWal(tx.txId)
       summary.recovered.push(tx.txId)
@@ -467,7 +496,7 @@ async function recoverOne(
           return
         }
         await removePath(tx.stageDir, hooks)
-        if (tx.tempArchivePath) await removePath(tx.tempArchivePath, hooks)
+        if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
         deleteWal(tx.txId)
         summary.recovered.push(tx.txId)
         return
@@ -495,7 +524,7 @@ async function recoverOne(
 
       // modDir 完好且无备份（第一重尚未发生）；stage 是废料
       await removePath(tx.stageDir, hooks)
-      if (tx.tempArchivePath) await removePath(tx.tempArchivePath, hooks)
+      if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
       deleteWal(tx.txId)
       summary.recovered.push(tx.txId)
       return

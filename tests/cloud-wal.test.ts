@@ -366,6 +366,61 @@ describe('atomicSwapModDir', () => {
 })
 
 describe('返工：WAL 篡改防护与补齐状态', () => {
+  it('atomicSwapModDir 在 WAL 被篡改 stageDir 时拒绝交换，三目录均未被触碰', async () => {
+    const target = makeMod('swap-tampered')
+    const tx = beginFor(target, { txId: 'id-swap-tampered' })
+    const foreignStage = path.join(root, 'foreign-stage')
+    fs.mkdirSync(foreignStage, { recursive: true })
+    fs.writeFileSync(path.join(foreignStage, 'keep.ini'), 'keep')
+    const walPath = getWalFilePath(tx.txId)
+    const raw = JSON.parse(fs.readFileSync(walPath, 'utf8'))
+    raw.stageDir = foreignStage
+    fs.writeFileSync(walPath, JSON.stringify(raw, null, 2))
+
+    await expect(atomicSwapModDir(tx)).rejects.toMatchObject({ code: 'CLOUD_INVALID_PATH' })
+
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.readFileSync(path.join(foreignStage, 'keep.ini'), 'utf8')).toBe('keep')
+    expect(fs.existsSync(tx.backupDir)).toBe(false)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(readTransaction(tx.txId)?.phase).toBe('preparing')
+  })
+
+  it('completeTransaction 遇到 tempArchivePath 指向目录时跳过删除并 warn', async () => {
+    const target = makeMod('temp-dir-complete')
+    const tempDir = path.join(modParent, 'temp-dir-complete-archive')
+    fs.mkdirSync(tempDir, { recursive: true })
+    fs.writeFileSync(path.join(tempDir, 'keep.ini'), 'keep')
+    const tx = beginFor(target, { txId: 'id-temp-complete', tempArchivePath: tempDir })
+    savePhase(tx.txId, 'swapped')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await completeTransaction(tx.txId)
+
+    expect(fs.readFileSync(path.join(tempDir, 'keep.ini'), 'utf8')).toBe('keep')
+    expect(walExists(tx.txId)).toBe(false)
+    expect(warn.mock.calls.some((args) => String(args[0]).includes('非普通文件'))).toBe(true)
+  })
+
+  it('recoverPendingTransactions 遇到 tempArchivePath 指向目录时跳过删除并 warn', async () => {
+    const target = makeMod('temp-dir-recover')
+    const tempDir = path.join(modParent, 'temp-dir-recover-archive')
+    fs.mkdirSync(tempDir, { recursive: true })
+    fs.writeFileSync(path.join(tempDir, 'keep.ini'), 'keep')
+    const tx = beginFor(target, { txId: 'id-temp-recover', tempArchivePath: tempDir })
+    writeAt(tx.stageDir, 'new.ini', 'new')
+    savePhase(tx.txId, 'staging')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const summary = await recoverPendingTransactions()
+
+    expect(summary.recovered).toContain(tx.txId)
+    expect(fs.readFileSync(path.join(tempDir, 'keep.ini'), 'utf8')).toBe('keep')
+    expect(fs.existsSync(tx.stageDir)).toBe(false)
+    expect(walExists(tx.txId)).toBe(false)
+    expect(warn.mock.calls.some((args) => String(args[0]).includes('非普通文件'))).toBe(true)
+  })
+
   it('WAL 内 backupDir 越出兄弟约束时列入 corrupt，不触碰被指向目录、保留 WAL', async () => {
     const tx = beginFor(modDir, { txId: 'id-tampered' })
     const ordinary = path.join(modParent, 'ordinary')
