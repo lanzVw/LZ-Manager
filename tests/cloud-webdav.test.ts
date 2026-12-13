@@ -1,0 +1,762 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import http from 'http'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import type { AddressInfo } from 'net'
+import {
+  CloudWebDavClient,
+  CloudWebDavError,
+  buildWebDavUrl,
+  computeFinalizeTimeoutMs,
+  encodeWebDavSegment,
+  normalizeHrefPath
+} from '../src/core/cloud-webdav'
+import type { CloudManifestV1 } from '../src/core/types'
+
+const createdDirs: string[] = []
+const servers: TestServer[] = []
+const originalAppData = process.env.APPDATA
+
+interface RecordedRequest {
+  method: string
+  url: string
+  headers: http.IncomingHttpHeaders
+  body: Buffer
+}
+
+interface TestServer {
+  url: string
+  records: RecordedRequest[]
+  close(): Promise<void>
+}
+
+function tempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  createdDirs.push(dir)
+  return dir
+}
+
+function startServer(handler: (req: RecordedRequest, res: http.ServerResponse) => void | Promise<void>): Promise<TestServer> {
+  const records: RecordedRequest[] = []
+  const sockets = new Set<import('net').Socket>()
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    const record: RecordedRequest = {
+      method: req.method || '',
+      url: req.url || '',
+      headers: req.headers,
+      body: Buffer.concat(chunks)
+    }
+    records.push(record)
+    try {
+      await handler(record, res)
+    } catch {
+      res.statusCode = 500
+      res.end()
+    }
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address() as AddressInfo
+      servers.push({
+        url: `http://127.0.0.1:${address.port}`,
+        records,
+        close: () => new Promise((done) => {
+          for (const socket of sockets) socket.destroy()
+          server.close(() => done())
+        })
+      })
+      resolve(servers[servers.length - 1])
+    })
+  })
+}
+
+function makeClient(baseUrl: string, overrides: Partial<ConstructorParameters<typeof CloudWebDavClient>[0]> = {}) {
+  return new CloudWebDavClient({
+    webdavUrl: baseUrl,
+    backendProfile: 'standard_webdav',
+    remoteBasePath: '/LZManagerArchive',
+    username: '',
+    deviceId: 'device-A',
+    getPassword: () => null,
+    ...overrides
+  })
+}
+
+function expectCloudError(fn: () => unknown, code: string): void {
+  let caught: any
+  try {
+    fn()
+  } catch (err) {
+    caught = err
+  }
+  expect(caught).toBeInstanceOf(CloudWebDavError)
+  expect(caught.code).toBe(code)
+}
+
+async function expectCloudErrorAsync(fn: () => Promise<unknown>, code: string): Promise<void> {
+  let caught: any
+  try {
+    await fn()
+  } catch (err) {
+    caught = err
+  }
+  expect(caught).toBeInstanceOf(CloudWebDavError)
+  expect(caught.code).toBe(code)
+}
+
+function seedManifest(entries: Record<string, any> = {}, revision = 1): CloudManifestV1 {
+  return {
+    schemaVersion: 1,
+    gameId: 'zzz',
+    revision,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    writerDeviceId: 'seed-device',
+    entries
+  }
+}
+
+function entry(modKey: string, archiveId: string, overrides: Record<string, any> = {}) {
+  return {
+    modKey,
+    characterName: '安比',
+    folderName: modKey.split('::')[1] || modKey,
+    displayName: modKey,
+    archiveId,
+    archiveSha256: 'a'.repeat(64),
+    archiveSize: 10,
+    unpackedSize: 20,
+    unpackedFileCount: 1,
+    contentFingerprint: 'fp',
+    archivedAt: '2026-01-01T00:00:00.000Z',
+    metaUpdatedAt: '2026-01-01T00:00:00.000Z',
+    metaSnapshot: {},
+    ...overrides
+  }
+}
+
+function xmlEscape(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function propfindXml(entries: Array<{ href: string; length?: number; mtime?: number; collection?: boolean }>): string {
+  const body = entries.map((item) => {
+    const collection = item.collection ? '<d:collection/>' : ''
+    const length = item.length === undefined ? '' : `<d:getcontentlength>${item.length}</d:getcontentlength>`
+    const mtime = item.mtime === undefined ? '' : `<d:getlastmodified>${new Date(item.mtime).toUTCString()}</d:getlastmodified>`
+    return `<d:response><d:href>${xmlEscape(item.href)}</d:href>` +
+      `<d:propstat><d:prop><d:resourcetype>${collection}</d:resourcetype>${length}${mtime}</d:prop>` +
+      '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
+  }).join('')
+  return `<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">${body}</d:multistatus>`
+}
+
+/** 简易可变 WebDAV 文件存储，供 manifest 测试复用 */
+function createMemoryStore() {
+  const files = new Map<string, string>()
+  return {
+    files,
+    handler: (req: RecordedRequest, res: http.ServerResponse) => {
+      if (req.method === 'GET') {
+        const value = files.get(req.url)
+        if (value === undefined) {
+          res.statusCode = 404
+          res.end()
+        } else {
+          res.statusCode = 200
+          res.end(value)
+        }
+        return
+      }
+      if (req.method === 'PUT') {
+        files.set(req.url, req.body.toString('utf8'))
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    }
+  }
+}
+
+beforeEach(() => {
+  // commitManifestAtomic 会写本地清单缓存，重定向到临时 AppData 避免污染真实用户目录
+  process.env.APPDATA = tempDir('lz-cloud-appdata-')
+})
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    await server.close()
+  }
+  for (const dir of createdDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+  if (originalAppData === undefined) delete process.env.APPDATA
+  else process.env.APPDATA = originalAppData
+})
+
+describe('RFC 3986 编码与 XML 归一化 (T3)', () => {
+  it('encodes every path segment and round-trips decoded hrefs', () => {
+    const encoded = encodeWebDavSegment('角色 (A)#1%.png')
+    expect(encoded).toBe('%E8%A7%92%E8%89%B2%20%28A%29%231%25.png')
+
+    const built = buildWebDavUrl('https://dav.example.com/dav', '/LZ Archive', '角色 (A)', 'x#1.7z')
+    expect(decodeURIComponent(new URL(built).pathname)).toBe('/dav/LZ Archive/角色 (A)/x#1.7z')
+
+    expect(normalizeHrefPath('/dav/%E8%A7%92%E8%89%B2%20(A)/')).toBe('/dav/角色 (A)')
+    expect(normalizeHrefPath('https://host/dav/%E8%A7%92%E8%89%B2/')).toBe('/dav/角色')
+  })
+
+  it('rejects dot segments instead of silently filtering them', () => {
+    expectCloudError(() => buildWebDavUrl('https://dav.example.com/dav', '..'), 'CLOUD_INVALID_PATH')
+    expectCloudError(() => buildWebDavUrl('https://dav.example.com/dav', 'a/../b'), 'CLOUD_INVALID_PATH')
+    expectCloudError(() => buildWebDavUrl('https://dav.example.com/dav', '.'), 'CLOUD_INVALID_PATH')
+
+    // 普通段（含点号的文件名）不受影响
+    expect(new URL(buildWebDavUrl('https://dav.example.com/dav', 'a.b', '.hidden')).pathname)
+      .toBe('/dav/a.b/.hidden')
+  })
+
+  it('skips malformed hrefs without throwing a bare URIError', async () => {
+    const server = await startServer((req, res) => {
+      if (req.method === 'PROPFIND') {
+        res.statusCode = 207
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8')
+        res.end(
+          '<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">' +
+          '<d:response><d:href>/dav/bad%zz/file.7z</d:href><d:propstat><d:prop>' +
+          '<d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>' +
+          '<d:response><d:href>/dav/ok/file.7z</d:href><d:propstat><d:prop>' +
+          '<d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>' +
+          '</d:multistatus>'
+        )
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    })
+
+    const entries = await makeClient(server.url).propfind('zzz/blobs', '1')
+
+    expect(entries).toHaveLength(1)
+    expect(entries[0].name).toBe('file.7z')
+    expect(entries[0].path).toBe('/dav/ok/file.7z')
+  })
+
+  it('parses PROPFIND hrefs and matches encoded names', async () => {
+    const encodedChild = ['LZManagerArchive', 'zzz', 'blobs', '角色 (A)#1%.7z'].map(encodeWebDavSegment).join('/')
+    let serverUrl = ''
+    const server = await startServer((req, res) => {
+      if (req.method === 'PROPFIND') {
+        res.statusCode = 207
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8')
+        res.end(propfindXml([
+          { href: `${serverUrl}/${encodedChild}`, length: 1234, mtime: Date.parse('2026-01-02T03:04:05.000Z') }
+        ]))
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    })
+    serverUrl = server.url
+
+    const entries = await makeClient(server.url).propfind('zzz/blobs', '1')
+
+    expect(entries).toHaveLength(1)
+    expect(entries[0].path).toBe('/LZManagerArchive/zzz/blobs/角色 (A)#1%.7z')
+    expect(entries[0].name).toBe('角色 (A)#1%.7z')
+    expect(entries[0].contentLength).toBe(1234)
+    expect(entries[0].lastModified).toBe(Date.parse('2026-01-02T03:04:05.000Z'))
+  })
+})
+
+describe('重定向鉴权策略 (T4)', () => {
+  it('strips Authorization and Cookie on cross-origin redirect for standard_webdav', async () => {
+    const target = await startServer((req, res) => {
+      res.statusCode = 200
+      res.end('target-ok')
+    })
+    const source = await startServer((req, res) => {
+      res.statusCode = 302
+      res.setHeader('Location', `${target.url}/moved`)
+      res.end()
+    })
+    const client = makeClient(source.url, {
+      username: 'alice',
+      getPassword: () => 'web-pass-123'
+    })
+
+    const text = await client.getTextOrNull('x')
+
+    expect(text).toBe('target-ok')
+    expect(source.records[0].headers.authorization).toBe(
+      `Basic ${Buffer.from('alice:web-pass-123').toString('base64')}`
+    )
+    const redirected = target.records.find((record) => record.url === '/moved')!
+    expect(redirected.headers.authorization).toBeUndefined()
+  })
+
+  it('hands MKCOL 301 back to the caller as "already exists"', async () => {
+    const server = await startServer((req, res) => {
+      if (req.method === 'MKCOL') {
+        res.statusCode = 301
+        res.setHeader('Location', '/elsewhere')
+        res.end()
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    })
+
+    await expect(makeClient(server.url).mkcol('LZManagerArchive/zzz')).resolves.toBe(false)
+    expect(server.records).toHaveLength(1)
+  })
+
+  it('rejects cross-origin redirects for openlist_115', async () => {
+    const target = await startServer((req, res) => {
+      res.statusCode = 200
+      res.end('nope')
+    })
+    const source = await startServer((req, res) => {
+      res.statusCode = 302
+      res.setHeader('Location', `${target.url}/moved`)
+      res.end()
+    })
+    const client = makeClient(source.url, { backendProfile: 'openlist_115' })
+
+    await expectCloudErrorAsync(() => client.getTextOrNull('x'), 'CLOUD_CROSS_ORIGIN_REDIRECT')
+    expect(target.records).toHaveLength(0)
+  })
+})
+
+describe('传输底座 (T5)', () => {
+  it('uploads with explicit Content-Length and no chunked encoding', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = 201
+      res.end()
+    })
+    const dir = tempDir('lz-cloud-upload-')
+    const localFile = path.join(dir, 'blob.bin')
+    const payload = Buffer.from('hello-webdav-upload')
+    fs.writeFileSync(localFile, payload)
+
+    await makeClient(server.url).putFile('zzz/blobs/a.7z', localFile)
+
+    const upload = server.records[0]
+    expect(upload.headers['content-length']).toBe(String(payload.length))
+    expect(upload.headers['transfer-encoding']).toBeUndefined()
+    expect(upload.body.equals(payload)).toBe(true)
+  })
+
+  it('skips the proxy resolver for loopback hosts', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = 200
+      res.end('loopback')
+    })
+    const resolveProxy = vi.fn(() => { throw new Error('must not be called') })
+    const client = makeClient(server.url, { transport: { resolveProxy } })
+
+    expect(await client.getTextOrNull('x')).toBe('loopback')
+    expect(resolveProxy).not.toHaveBeenCalled()
+  })
+
+  it('clamps openlist finalize timeouts to [600s, 3600s]', () => {
+    const oneHundredMb = 100 * 1024 * 1024
+    const twoGb = 2 * 1024 * 1024 * 1024
+    const tenGb = 10 * 1024 * 1024 * 1024
+
+    expect(computeFinalizeTimeoutMs('openlist_115', oneHundredMb)).toBe(600_000)
+    expect(computeFinalizeTimeoutMs('openlist_115', twoGb)).toBeGreaterThan(600_000)
+    expect(computeFinalizeTimeoutMs('openlist_115', twoGb)).toBeLessThan(3_600_000)
+    expect(computeFinalizeTimeoutMs('openlist_115', tenGb)).toBe(3_600_000)
+    expect(computeFinalizeTimeoutMs('standard_webdav', twoGb, 120_000)).toBe(120_000)
+  })
+
+  it('clears the send stall timer before waiting for the finalize response', async () => {
+    // 服务端读完请求体后延迟响应：延迟 > stallTimeoutMs 且 < finalizeTimeoutMs
+    const server = await startServer((req, res) => {
+      setTimeout(() => {
+        res.statusCode = 201
+        res.end()
+      }, 150)
+    })
+    const dir = tempDir('lz-cloud-finalize-')
+    const localFile = path.join(dir, 'blob.bin')
+    const payload = Buffer.from('finalize-separation')
+    fs.writeFileSync(localFile, payload)
+    const client = makeClient(server.url, {
+      stallTimeoutMs: 60,
+      standardFinalizeTimeoutMs: 2_000,
+      responseStallTimeoutMs: 2_000
+    })
+
+    await client.putFile('zzz/blobs/a.7z', localFile)
+
+    expect(server.records).toHaveLength(1)
+    expect(server.records[0].body.equals(payload)).toBe(true)
+  })
+
+  it('does not mistake a throttled upload for a send stall', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = 201
+      res.end()
+    })
+    const dir = tempDir('lz-cloud-throttle-')
+    const localFile = path.join(dir, 'blob.bin')
+    // 80KiB @ 40KB/s：首个 64KiB 桶容量立即放行，剩余 16KiB 需 ~400ms，
+    // 期间源文件早已读完，只有令牌桶输出能重置停滞计时器
+    const payload = Buffer.alloc(80 * 1024, 0x61)
+    fs.writeFileSync(localFile, payload)
+    const client = makeClient(server.url, {
+      uploadLimitKBps: 40,
+      stallTimeoutMs: 150,
+      standardFinalizeTimeoutMs: 5_000,
+      responseStallTimeoutMs: 5_000
+    })
+
+    await client.putFile('zzz/blobs/a.7z', localFile)
+
+    expect(server.records).toHaveLength(1)
+    expect(server.records[0].body.equals(payload)).toBe(true)
+  })
+
+  it('aborts when the response body exceeds the injected cap', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = 200
+      res.end('x'.repeat(64))
+    })
+    const client = makeClient(server.url, {
+      maxResponseBytes: 32,
+      stallTimeoutMs: 5_000,
+      responseStallTimeoutMs: 5_000
+    })
+
+    await expectCloudErrorAsync(() => client.getTextOrNull('x'), 'CLOUD_WEBDAV_HTTP_ERROR')
+  })
+
+  it('aborts when the finalize response never arrives', async () => {
+    const server = await startServer(() => {
+      // 故意不响应，等待客户端 finalize 超时
+    })
+    const client = makeClient(server.url, {
+      stallTimeoutMs: 5_000,
+      standardFinalizeTimeoutMs: 80,
+      responseStallTimeoutMs: 5_000
+    })
+
+    await expectCloudErrorAsync(() => client.getTextOrNull('x'), 'CLOUD_WEBDAV_HTTP_ERROR')
+  })
+
+  it('probes Range against the still-existing .tmp file when MOVE fails', async () => {
+    let probePath = ''
+    const server = await startServer((req, res) => {
+      if (req.method === 'PROPFIND') {
+        res.statusCode = 207
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8')
+        res.end(propfindXml([{ href: `${server.url}/LZManagerArchive`, collection: true }]))
+        return
+      }
+      if (req.method === 'PUT' && /\.lz_probe_.*\.tmp$/.test(req.url || '')) {
+        probePath = req.url || ''
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      if (req.method === 'MOVE') {
+        res.statusCode = 405
+        res.end()
+        return
+      }
+      if (req.method === 'GET' && req.headers.range) {
+        if (req.url === probePath) {
+          res.statusCode = 206
+          res.end('LZ_P')
+          return
+        }
+        res.statusCode = 404
+        res.end()
+        return
+      }
+      if (req.method === 'DELETE') {
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const result = await makeClient(server.url).testConnection()
+
+    expect(result.supportsMove).toBe(false)
+    expect(result.supportsRange).toBe(true)
+    const rangeGet = server.records.find((record) => record.method === 'GET' && record.headers.range)
+    expect(rangeGet?.url).toBe(probePath)
+    expect(rangeGet?.url.endsWith('.tmp')).toBe(true)
+  })
+
+  it('creates remoteBasePath levels relative to the WebDAV root', async () => {
+    const server = await startServer((req, res) => {
+      if (req.method === 'PROPFIND') {
+        res.statusCode = req.url === '/LZManagerArchive' ? 404 : 207
+        res.end(propfindXml([]))
+        return
+      }
+      if (req.method === 'MKCOL' || (req.method === 'PUT' && /\.lz_probe_/.test(req.url || ''))) {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      if (req.method === 'MOVE') {
+        res.statusCode = 405
+        res.end()
+        return
+      }
+      if (req.method === 'DELETE') {
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const result = await makeClient(server.url).testConnection()
+
+    expect(result.ok).toBe(true)
+    expect(server.records.filter((record) => record.method === 'MKCOL').map((record) => record.url))
+      .toEqual(['/LZManagerArchive'])
+  })
+})
+
+describe('manifest 404 / 损坏 / 三路合并 (T6)', () => {
+  it('returns an empty manifest on first 404', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = 404
+      res.end()
+    })
+
+    const result = await makeClient(server.url).readManifestWithFallback('zzz')
+
+    expect(result.rawText).toBeNull()
+    expect(result.manifest.revision).toBe(0)
+    expect(result.manifest.entries).toEqual({})
+  })
+
+  it('falls back to manifest.prev.json when the main manifest is corrupt', async () => {
+    const prev = seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 4)
+    const server = await startServer((req, res) => {
+      if (req.url?.endsWith('/manifest.prev.json')) {
+        res.statusCode = 200
+        res.end(JSON.stringify(prev))
+        return
+      }
+      res.statusCode = 200
+      res.end('{broken')
+    })
+
+    const result = await makeClient(server.url).readManifestWithFallback('zzz')
+
+    expect(result.manifest.revision).toBe(4)
+    expect(result.manifest.entries['安比::A'].archiveId).toBe('arch-a')
+  })
+
+  it('throws CLOUD_MANIFEST_CORRUPTED when main and prev are both corrupt', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = 200
+      res.end('{broken')
+    })
+
+    await expectCloudErrorAsync(
+      () => makeClient(server.url).readManifestWithFallback('zzz'),
+      'CLOUD_MANIFEST_CORRUPTED'
+    )
+  })
+
+  it('merges a second device entry and increments revision monotonically', async () => {
+    const store = createMemoryStore()
+    store.files.set('/LZManagerArchive/zzz/manifest.json', JSON.stringify(
+      seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 5)
+    ))
+    const server = await startServer(store.handler)
+
+    const deviceB = makeClient(server.url, { deviceId: 'device-B' })
+    const merged = await deviceB.commitManifestAtomic('zzz', (draft) => {
+      draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+    })
+
+    expect(merged.revision).toBe(6)
+    expect(merged.writerDeviceId).toBe('device-B')
+    expect(Object.keys(merged.entries).sort()).toEqual(['妮可::B', '安比::A'])
+    expect(merged.entries['安比::A'].archiveId).toBe('arch-a')
+  })
+
+  it('serializes concurrent commits in-process and keeps both entries', async () => {
+    const store = createMemoryStore()
+    const server = await startServer(store.handler)
+    const client = makeClient(server.url)
+
+    await Promise.all([
+      client.commitManifestAtomic('wuwa', (draft) => {
+        draft.entries['安比::A'] = entry('安比::A', 'arch-a')
+      }),
+      client.commitManifestAtomic('wuwa', (draft) => {
+        draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+      })
+    ])
+
+    const remote = await client.getManifest('wuwa')
+    expect(remote.revision).toBe(2)
+    expect(Object.keys(remote.entries).sort()).toEqual(['妮可::B', '安比::A'])
+  })
+})
+
+describe('无 MOVE 后端降级 (T7)', () => {
+  it('PUTs manifest.prev.json before manifest.json when MOVE is unsupported', async () => {
+    const store = createMemoryStore()
+    store.files.set('/LZManagerArchive/zzz/manifest.json', JSON.stringify(
+      seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 2)
+    ))
+    const server = await startServer((req, res) => {
+      if (req.method === 'PROPFIND') {
+        res.statusCode = 207
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8')
+        res.end(propfindXml([
+          { href: `${server.url}/LZManagerArchive`, collection: true },
+          { href: `${server.url}/LZManagerArchive/zzz`, collection: true }
+        ]))
+        return
+      }
+      if (req.method === 'MOVE') {
+        res.statusCode = 405
+        res.end()
+        return
+      }
+      if (req.method === 'DELETE') {
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      if (req.method === 'GET' && req.headers.range) {
+        res.statusCode = 404
+        res.end()
+        return
+      }
+      if (req.method === 'PUT' && /\.lz_probe_/.test(req.url || '')) {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      store.handler(req, res)
+    })
+    const client = makeClient(server.url)
+
+    const probe = await client.testConnection()
+    expect(probe.supportsMove).toBe(false)
+
+    const before = server.records.length
+    await client.commitManifestAtomic('zzz', (draft) => {
+      draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+    })
+
+    const manifestPuts = server.records
+      .slice(before)
+      .filter((record) => record.method === 'PUT' && record.url.includes('/zzz/manifest'))
+      .map((record) => record.url)
+
+    expect(manifestPuts).toEqual([
+      '/LZManagerArchive/zzz/manifest.prev.json',
+      '/LZManagerArchive/zzz/manifest.json'
+    ])
+    expect(JSON.parse(store.files.get('/LZManagerArchive/zzz/manifest.json')!).revision).toBe(3)
+  })
+})
+
+describe('孤儿 blobs 差集清理 (T23)', () => {
+  it('deletes only old unreferenced blobs and protects WAL and recent blobs', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const old = now - 48 * 3600 * 1000
+    const recent = now - 3600 * 1000
+    const manifest = seedManifest({
+      '安比::A': entry('安比::A', 'active-id'),
+      '妮可::C': entry('妮可::C', 'deleted-id', { deleted: true, deletedAt: '2026-01-20T00:00:00.000Z' })
+    }, 2)
+
+    const deletedPaths: string[] = []
+    const server = await startServer((req, res) => {
+      if (req.method === 'GET' && req.url?.endsWith('/manifest.json')) {
+        res.statusCode = 200
+        res.end(JSON.stringify(manifest))
+        return
+      }
+      if (req.method === 'PROPFIND') {
+        res.statusCode = 207
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8')
+        res.end(propfindXml([
+          { href: `${server.url}/LZManagerArchive/zzz/blobs`, collection: true },
+          { href: `${server.url}/LZManagerArchive/zzz/blobs/active-id.7z`, length: 10, mtime: old },
+          { href: `${server.url}/LZManagerArchive/zzz/blobs/deleted-id.7z`, length: 20, mtime: old },
+          { href: `${server.url}/LZManagerArchive/zzz/blobs/orphan-old.7z`, length: 30, mtime: old },
+          { href: `${server.url}/LZManagerArchive/zzz/blobs/orphan-recent.7z`, length: 40, mtime: recent },
+          { href: `${server.url}/LZManagerArchive/zzz/blobs/wal-id.7z`, length: 50, mtime: old }
+        ]))
+        return
+      }
+      if (req.method === 'DELETE') {
+        deletedPaths.push(req.url || '')
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const result = await makeClient(server.url).cleanupOrphanBlobs({
+      gameId: 'zzz',
+      walArchiveIds: ['wal-id'],
+      now
+    })
+
+    expect(result.scannedCount).toBe(5)
+    expect(result.orphanCount).toBe(2)
+    expect(result.deletedCount).toBe(2)
+    expect(result.skippedRecentCount).toBe(1)
+    expect(result.freedBytes).toBe(50)
+    expect(result.errors).toEqual([])
+    expect(deletedPaths.sort()).toEqual([
+      '/LZManagerArchive/zzz/blobs/deleted-id.7z',
+      '/LZManagerArchive/zzz/blobs/orphan-old.7z'
+    ])
+  })
+
+  it('aborts without touching blobs when the manifest is corrupt', async () => {
+    const server = await startServer((req, res) => {
+      if (req.method === 'GET') {
+        res.statusCode = 200
+        res.end('{broken')
+        return
+      }
+      if (req.method === 'PROPFIND') {
+        res.statusCode = 207
+        res.end(propfindXml([]))
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    })
+
+    await expectCloudErrorAsync(
+      () => makeClient(server.url).cleanupOrphanBlobs({ gameId: 'zzz' }),
+      'CLOUD_MANIFEST_CORRUPTED'
+    )
+    expect(server.records.some((record) => record.method === 'DELETE')).toBe(false)
+  })
+})

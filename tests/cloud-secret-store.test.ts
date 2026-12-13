@@ -43,7 +43,7 @@ class FakeSafeStorage implements SafeStorageLike {
   }
 }
 
-function expectCloudError(fn: () => unknown, code: string): void {
+function expectCloudError(fn: () => unknown, code: string, forbiddenText?: string): void {
   let caught: any
   try {
     fn()
@@ -52,6 +52,7 @@ function expectCloudError(fn: () => unknown, code: string): void {
   }
   expect(caught).toBeInstanceOf(CloudSecretStoreError)
   expect(caught.code).toBe(code)
+  if (forbiddenText) expect(caught.message).not.toContain(forbiddenText)
 }
 
 function makeStore(storage = new FakeSafeStorage()) {
@@ -157,7 +158,24 @@ describe('CloudSecretStore', () => {
 
     expectCloudError(
       () => store.setSecrets({ webdavPassword: 'web-pass-123' }),
-      'CLOUD_SAFE_STORAGE_UNAVAILABLE'
+      'CLOUD_SAFE_STORAGE_UNAVAILABLE',
+      'web-pass-123'
+    )
+    expect(fs.existsSync(filePath)).toBe(false)
+  })
+
+  it('reports a non-Buffer encryptString result without writing a file', () => {
+    class NonBufferEncryptStorage extends FakeSafeStorage {
+      public encryptString(): any {
+        return 'not-a-buffer'
+      }
+    }
+    const { store, filePath } = makeStore(new NonBufferEncryptStorage())
+
+    expectCloudError(
+      () => store.setSecrets({ webdavPassword: 'web-pass-123' }),
+      'CLOUD_SAFE_STORAGE_UNAVAILABLE',
+      'web-pass-123'
     )
     expect(fs.existsSync(filePath)).toBe(false)
   })

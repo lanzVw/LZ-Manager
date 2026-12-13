@@ -509,10 +509,14 @@ export function encodeWebDavSegment(segment: string): string {
 export function buildWebDavUrl(baseUrl: string, ...relSegments: string[]): string {
   const u = new URL(baseUrl)
   const baseParts = u.pathname.split('/').filter(Boolean)
-  const extraParts = relSegments
-    .flatMap((s) => s.split('/'))
-    .filter(Boolean)
-    .map(encodeWebDavSegment)
+  const rawParts = relSegments.flatMap((s) => s.split('/')).filter(Boolean)
+  // fail-closed：不静默丢弃 '.'/'..'，否则写请求会落到调用方没预期的路径上
+  for (const part of rawParts) {
+    if (part === '.' || part === '..') {
+      throw new CloudWebDavError('CLOUD_INVALID_PATH', `WebDAV 路径段非法：${part}`)
+    }
+  }
+  const extraParts = rawParts.map(encodeWebDavSegment)
   u.pathname = '/' + [...baseParts, ...extraParts].join('/')
   return u.toString()
 }
