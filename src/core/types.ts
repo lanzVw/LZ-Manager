@@ -882,5 +882,156 @@ export type CloudErrorCode =
   | 'MOD_CLOUD_ARCHIVED'
   | 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED'
 
+// ---------------------------------------------------------------------------
+// 云归档 IPC 契约（preload ↔ 主进程 cloud:* 统一信封，v5 §6）
+// 每个 payload 与 src/main/index.ts 的 handler 实际读取字段一一对应；
+// 返回 data 形状以 handler 的 cloudOk(...) 实参为准。
+// ---------------------------------------------------------------------------
 
+/**
+ * 统一信封：失败时 code 必为 CloudErrorCode，data 只承载结构化 details
+ * （例如 BaseMod 二次确认的 {details}），绝不含错误对象或凭据。
+ */
+export type CloudResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; code: CloudErrorCode; message: string; data?: unknown }
+
+export interface CloudSetSecretsPayload {
+  /** undefined 保持原值，空串清除该密码 */
+  webdavPassword?: string
+  archivePassword?: string
+}
+
+export interface CloudSetSecretsResult {
+  updated: boolean
+}
+
+export interface CloudTestConnectionPayload {
+  configOverride?: Partial<CloudArchiveConfig>
+  /** 仅本次探测使用，不落盘；主进程优先于已保存密码 */
+  tempWebdavPassword?: string
+}
+
+/** 与 cloud-webdav.ts 的 WebDavConnectionResult 逐字段一致；core 内反向 import 会成环，故结构复制 */
+export interface CloudTestConnectionResult {
+  ok: boolean
+  latencyMs: number
+  supportsMove: boolean
+  supportsRange: boolean
+  steps: Array<{ name: string; ok: boolean; detail?: string }>
+}
+
+/** archiveMod 入参：modId = `${characterName}::${modName}` */
+export interface CloudModActionPayload {
+  gameId: string
+  modId: string
+  forceReupload?: boolean
+  confirmDisableBaseMod?: boolean
+}
+
+export interface CloudRestoreModPayload {
+  gameId: string
+  modId: string
+}
+
+export interface CloudArchiveTaskResult {
+  taskId: string
+}
+
+export interface CloudDeleteRemotePayload {
+  gameId: string
+  modId: string
+  /** true 时同时删除本地骨架目录，结果单独透出为 localDeleted */
+  deleteLocalSkeleton?: boolean
+}
+
+export interface CloudDeleteRemoteResult {
+  /** 远端墓碑已提交；成功分支恒为 true */
+  deleted: boolean
+  /** 成功分支总会透出：清单里是否真有该条目（false 表示旧设备残留骨架） */
+  manifestEntryFound: boolean
+  localDeleted?: boolean
+}
+
+export interface CloudPullManifestPayload {
+  gameId: string
+  createSkeletons?: boolean
+}
+
+export interface CloudPullManifestResult {
+  added: number
+  linked: number
+  conflicts: Array<{ modKey: string; reason: string }>
+  revision: number
+}
+
+export interface CloudSyncDirtyMetaPayload {
+  gameId: string
+}
+
+export interface CloudSyncDirtyMetaResult {
+  syncedCount: number
+  /** 即使为空也固定透出，渲染层可稳定渲染逐项失败 */
+  errors: Array<{ modKey: string; error: string }>
+}
+
+export interface CloudCleanupOrphanPayload {
+  gameId: string
+  dryRun?: boolean
+  ignoreGraceWindow?: boolean
+}
+
+/** 与 cloud-webdav.ts 的 CleanupOrphanBlobsResult 逐字段一致 */
+export interface CloudCleanupResult {
+  scannedCount: number
+  orphanCount: number
+  deletedCount: number
+  skippedRecentCount: number
+  freedBytes: number
+  errors: string[]
+}
+
+export interface CloudRetryManualRecoveryPayload {
+  txId: string
+}
+
+export interface CloudRetryResult {
+  recovered: boolean
+}
+
+export interface CloudGetQueueStatePayload {
+  /** 省略时返回全部游戏的任务 */
+  gameId?: string
+}
+
+/** IPC 层增强：失败任务按 taskId 附带依赖等 details，正常任务无该字段 */
+export type CloudQueueTask = CloudTaskState & { details?: Record<string, unknown> }
+
+export interface CloudQueueState {
+  pausedByGame: boolean
+  tasks: CloudQueueTask[]
+  manualRecoveries: WalRecoveryItem[]
+}
+
+export interface CloudCancelTaskPayload {
+  taskId: string
+}
+
+export interface CloudCancelResult {
+  cancelled: boolean
+}
+
+export type CloudStateChangedReason =
+  | 'archived'
+  | 'restored'
+  | 'manifest_pulled'
+  | 'wal_recovered'
+  | 'manual_recovery_needed'
+  | 'remote_deleted'
+
+export interface CloudStateChangedEvent {
+  gameId: string
+  reason: CloudStateChangedReason
+  affectedModIds: string[]
+}
 
