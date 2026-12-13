@@ -117,6 +117,7 @@ export interface ModItem {
   baseModNamespace?: string
   /** 云端归档投影（列表页轻量展示用，完整元数据见 ModDetailedInfo.cloudArchive） */
   cloudStatus?: ModCloudStatus
+  /** 云端包解压后的原始体积（archived 与 local_synced 都投影，供 UI 展示云端体积） */
   cloudArchivedSize?: number
   cloudArchiveId?: string
 }
@@ -630,6 +631,7 @@ export interface ModStorageEntry {
   isBaseMod: boolean
   flags: ModStorageEntryFlags
   cloudArchived?: boolean
+  /** 仅 archived 骨架记录、可计入 cloudSavedBytes 的已节省体积；local_synced 为 undefined */
   cloudArchivedSize?: number
 }
 
@@ -658,7 +660,9 @@ export interface ModStorageReport {
   longPaths: ModStorageEntry[]
   warnings: string[]
   aborted?: boolean
+  /** 本地仅保留骨架的已归档 Mod（cloudArchived === true）数量 */
   cloudArchivedCount?: number
+  /** 已归档骨架所记录的原始资产总字节数之和；只统计 archived，不含仍占本地盘的 local_synced */
   cloudSavedBytes?: number
 }
 
