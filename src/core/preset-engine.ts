@@ -122,7 +122,10 @@ export class PresetEngine {
       failed: [],
       missing: [],
       mode,
-      message
+      message,
+      restored: [],
+      restoreFailed: [],
+      skippedArchived: []
     }
   }
 
@@ -385,7 +388,10 @@ export class PresetEngine {
         disabled: res.disabled,
         failed: res.failed,
         missing: plan.missing,
-        mode
+        mode,
+        restored: [],
+        restoreFailed: [],
+        skippedArchived: []
       }
 
       if (res.failed.length > 0) {

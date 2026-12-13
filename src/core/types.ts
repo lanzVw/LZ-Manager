@@ -27,6 +27,45 @@ export interface AppConfig {
   closeAction?: 'quit' | 'minimize_to_tray' // 点击右上角关闭按钮行为: 'quit' (彻底退出) | 'minimize_to_tray' (最小化到托盘)
   closePromptRemembered?: boolean // 是否已记住关闭选择并不再弹窗提示
   palette?: 'default' | 'clay'
+  /** 云端冷归档配置；缺省视为未启用（旧配置无需迁移） */
+  cloudArchive?: CloudArchiveConfig
+}
+
+export type CloudBackendProfile = 'standard_webdav' | 'openlist_115'
+
+export interface CloudArchiveConfig {
+  enabled: boolean
+  backendProfile: CloudBackendProfile
+  webdavUrl: string // 如 https://dav.example.com/dav 或 http://127.0.0.1:5244/dav
+  remoteBasePath: string // 规范化为以 / 开头、不以 / 结尾，如 /LZManagerArchive
+  username: string
+  deviceId: string // 首次启用时通过 crypto.randomUUID() 生成并持久化
+  uploadLimitKBps: number // 0 = 不限速
+  pauseWhenGameRunning: boolean
+  autoSyncMetaOnChange: boolean // 节流 10s 批量同步 metaDirty
+  compressionLevel: 0 | 1 | 3 // Mod 贴图/模型多为不可压缩二进制，默认 0 级省 CPU
+}
+
+export function createDefaultCloudArchiveConfig(deviceId: string): CloudArchiveConfig {
+  return {
+    enabled: false,
+    backendProfile: 'standard_webdav',
+    webdavUrl: '',
+    remoteBasePath: '/LZManagerArchive',
+    username: '',
+    deviceId,
+    uploadLimitKBps: 2048,
+    pauseWhenGameRunning: true,
+    autoSyncMetaOnChange: true,
+    compressionLevel: 0
+  }
+}
+
+/** 只向渲染层暴露布尔状态，密码本身永不出主进程 */
+export interface CloudSecretStatus {
+  hasWebdavPassword: boolean
+  hasArchivePassword: boolean
+  safeStorageAvailable: boolean
 }
 
 export type ModExclusivityMode = 'section' | 'character' | 'off'
@@ -76,6 +115,10 @@ export interface ModItem {
   /** 是否为基底 Mod（提供 namespace 给其他 Mod 消费） */
   isBaseMod?: boolean
   baseModNamespace?: string
+  /** 云端归档投影（列表页轻量展示用，完整元数据见 ModDetailedInfo.cloudArchive） */
+  cloudStatus?: ModCloudStatus
+  cloudArchivedSize?: number
+  cloudArchiveId?: string
 }
 
 export interface ModDetailedInfo {
@@ -113,6 +156,8 @@ export interface ModDetailedInfo {
   persistInfo?: ModPersistInfo
   /** 基底 Mod 识别结果（非基底 Mod 为 undefined） */
   baseModInfo?: BaseModInfo
+  /** mod.json 中的云端归档元数据（含骨架状态） */
+  cloudArchive?: ModCloudArchiveMeta
 }
 
 export interface PresetModRef {
@@ -159,6 +204,13 @@ export interface PresetApplyFailure {
   error?: string
 }
 
+export interface PresetRestoreFailure {
+  characterName: string
+  modName: string
+  errorCode?: CloudErrorCode
+  error?: string
+}
+
 export interface PresetApplyResult {
   success: boolean
   applied: number
@@ -168,6 +220,12 @@ export interface PresetApplyResult {
   missing: PresetModRef[]
   mode: PresetApplyMode
   message?: string
+  /** 本次应用前从云端成功恢复的 Mod */
+  restored: PresetModRef[]
+  /** 云端恢复失败 / 超时 / 取消 / 游戏运行暂停的 Mod */
+  restoreFailed: PresetRestoreFailure[]
+  /** archivedStrategy === 'skip' 时跳过的已归档 Mod */
+  skippedArchived: PresetModRef[]
 }
 
 export type PresetChangeReason =
@@ -417,6 +475,8 @@ export interface ToggleModResult {
   newFullPath?: string
   /** Option-A 互斥成功停用的同角色其他 Mod，供渲染层做局部补丁 */
   disabledSiblings?: ToggleModSiblingRename[]
+  /** 云归档相关失败时的结构化错误码（如 MOD_CLOUD_ARCHIVED） */
+  errorCode?: CloudErrorCode | string
 }
 
 export interface SetShaderCacheResult {
@@ -569,6 +629,8 @@ export interface ModStorageEntry {
   modId?: number
   isBaseMod: boolean
   flags: ModStorageEntryFlags
+  cloudArchived?: boolean
+  cloudArchivedSize?: number
 }
 
 export interface ModStorageDuplicateGroup {
@@ -596,6 +658,8 @@ export interface ModStorageReport {
   longPaths: ModStorageEntry[]
   warnings: string[]
   aborted?: boolean
+  cloudArchivedCount?: number
+  cloudSavedBytes?: number
 }
 
 export interface RemoveModDirectoryResult {
@@ -603,5 +667,179 @@ export interface RemoveModDirectoryResult {
   recycled?: boolean
   error?: string
 }
+
+// ---------------------------------------------------------------------------
+// 云端冷归档：本地元数据、远端清单、任务与 WAL 契约
+// 所有新增字段均为可选或独立类型，旧配置/旧 mod.json 无需迁移。
+// ---------------------------------------------------------------------------
+
+export type ModCloudStatus = 'archived' | 'local_synced'
+
+/** 写入 <modDir>/mod.json 的 cloudArchive 字段；严禁存储密码或密码派生信息 */
+export interface ModCloudArchiveMeta {
+  schemaVersion: 1
+  /** archived=仅留轻量骨架；local_synced=本地完整且云端已有对应归档 */
+  status: ModCloudStatus
+  archiveId: string // 对应远端 blobs/<archiveId>.7z
+  archiveSha256: string // 加密 .7z 包体的 SHA-256 小写十六进制
+  archiveSize: number
+  unpackedSize: number // 归档业务资产原始总字节数（不含瘦身保留白名单）
+  unpackedFileCount: number
+  contentFingerprint: string // SHA-256(排序后的 "<relPath>\0<size>\0<trunc(mtimeMs)>\n")
+  archivedAt: string
+  metaUpdatedAt: string
+  metaDirty?: boolean // 本地元数据改动未同步至远端 manifest
+  pendingKeyMigrationFrom?: string // local_synced 离线改名/移动后尚未同步的旧 modKey
+}
+
+export interface CloudManifestMetaSnapshot {
+  name?: string
+  originalName?: string
+  author?: string
+  version?: string
+  description?: string
+  sourceUrl?: string
+  modId?: number
+  appearanceSectionId?: string
+  baseMod?: boolean
+  modBroken?: boolean
+  brokenReason?: string
+  brokenDate?: string
+  tags?: Array<{ id: string; name: string; color?: string } | string>
+  coverFileName?: string // 经安全校验的 Mod 目录内相对路径
+}
+
+export interface CloudManifestEntry {
+  modKey: string // "${characterName}::${folderName}"（不含 DISABLED_ 前缀）
+  characterName: string
+  folderName: string
+  displayName: string
+  archiveId: string
+  archiveSha256: string
+  archiveSize: number
+  unpackedSize: number
+  unpackedFileCount: number
+  contentFingerprint: string
+  archivedAt: string
+  metaUpdatedAt: string
+  metaSnapshot: CloudManifestMetaSnapshot
+  deleted?: boolean // 软删除墓碑，防止旧设备复活已删/已迁走条目
+  deletedAt?: string
+}
+
+export interface CloudManifestV1 {
+  schemaVersion: 1
+  gameId: string
+  revision: number // 单调递增
+  updatedAt: string
+  writerDeviceId: string
+  entries: Record<string, CloudManifestEntry> // key = modKey
+}
+
+export type CloudTaskType = 'archive' | 'restore' | 'delete_remote'
+
+export type CloudTaskPhase =
+  | 'queued'
+  | 'paused_by_game'
+  | 'preflight'
+  | 'packing'
+  | 'uploading'
+  | 'finalizing'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'swapping'
+  | 'committing_manifest'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export interface CloudTaskState {
+  taskId: string
+  gameId: string
+  modId: string // "${characterName}::${rawName}"
+  modName: string
+  characterName: string
+  type: CloudTaskType
+  phase: CloudTaskPhase
+  percent: number // 0 ~ 100
+  bytesTransferred: number
+  totalBytes: number
+  speedBps: number
+  instantArchive?: boolean
+  errorCode?: CloudErrorCode
+  errorMessage?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type WalPhase =
+  | 'preparing'
+  | 'uploading'
+  | 'staging'
+  | 'swapping'
+  | 'swapped'
+  | 'needs_manual_recovery'
+
+export interface WalTransaction {
+  schemaVersion: 1
+  txId: string
+  type: 'archive' | 'restore'
+  phase: WalPhase
+  gameId: string
+  modKey: string
+  modDir: string // 目标 Mod 目录绝对路径
+  stageDir: string // 同级兄弟目录，必须以 . 开头
+  backupDir: string // 同级兄弟目录，必须以 . 开头
+  tempArchivePath?: string
+  archiveId: string
+  archiveSha256: string
+  archiveSize: number
+  unpackedSize: number
+  unpackedFileCount: number
+  contentFingerprint: string
+  manifestCommitted: boolean
+  lastError?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface WalRecoveryItem {
+  txId: string
+  gameId: string
+  modKey: string
+  modDir: string
+  backupDir: string
+  type: 'archive' | 'restore'
+  lastError: string
+  createdAt: string
+}
+
+export type CloudErrorCode =
+  | 'CLOUD_NOT_CONFIGURED'
+  | 'CLOUD_SECRETS_MISSING'
+  | 'CLOUD_SAFE_STORAGE_UNAVAILABLE'
+  | 'CLOUD_FIX_RUNNING_CONFLICT'
+  | 'CLOUD_MOD_BUSY'
+  | 'CLOUD_GAME_RUNNING'
+  | 'CLOUD_INVALID_PATH'
+  | 'CLOUD_DISK_SPACE_INSUFFICIENT'
+  | 'CLOUD_NOTHING_TO_ARCHIVE'
+  | 'CLOUD_TOCTOU_MODIFIED'
+  | 'CLOUD_WRONG_PASSWORD'
+  | 'CLOUD_7ZA_FAILED'
+  | 'CLOUD_ARCHIVE_SECURITY_REJECTED'
+  | 'CLOUD_SHA256_MISMATCH'
+  | 'CLOUD_WEBDAV_AUTH_FAILED'
+  | 'CLOUD_WEBDAV_HTTP_ERROR'
+  | 'CLOUD_CROSS_ORIGIN_REDIRECT'
+  | 'CLOUD_PROXY_UNSUPPORTED'
+  | 'CLOUD_MANIFEST_CORRUPTED'
+  | 'CLOUD_FS_LOCKED'
+  | 'CLOUD_MANUAL_RECOVERY_REQUIRED'
+  | 'CLOUD_BASE_MOD_CONFIRM_REQUIRED'
+  | 'MOD_CLOUD_ARCHIVED'
+  | 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED'
+
 
 

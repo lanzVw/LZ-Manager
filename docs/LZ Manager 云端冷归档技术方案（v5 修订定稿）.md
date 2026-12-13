@@ -97,6 +97,18 @@ export function getCloudSecretsPath(): string {
 
 export function getCloudCacheDir(gameId: string): string {
   // %APPDATA%\LZ Manager\cloud-cache\<gameId>
+  // 守卫：空值、路径分隔符、.. 段、盘符/绝对路径形态直接抛错，防止拼出用户目录之外的路径
+  if (
+    !gameId ||
+    gameId === '.' ||
+    gameId === '..' ||
+    /[\\/]/.test(gameId) ||
+    /^[A-Za-z]:/.test(gameId) ||
+    path.isAbsolute(gameId) ||
+    /[\u0000-\u001f]/.test(gameId)
+  ) {
+    throw new Error(`getCloudCacheDir: 非法 gameId "${gameId}"`)
+  }
   return path.join(getLzUserDataDir(), 'cloud-cache', gameId)
 }
 
@@ -136,7 +148,8 @@ export function resolvePathInsideRoot(modRoot: string, targetPath: string): stri
     const root = path.resolve(modRoot)
     const resolved = path.resolve(String(targetPath))
     const rel = path.relative(root, resolved)
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null
+    // 只认真正的父级跳转；根内合法名 "..foo" 不应被 startsWith('..') 误杀
+    if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return null
     return resolved
   } catch {
     return null
