@@ -590,6 +590,158 @@ describe('传输底座 (T5)', () => {
   })
 })
 
+describe('流式下载', () => {
+  it('按字节写入目标文件并由 Content-Length 驱动进度', async () => {
+    const payload = Buffer.from('lz-download-'.repeat(20_000), 'utf8')
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      // 分块写出，验证下载不会依赖一次性读完
+      for (let offset = 0; offset < payload.length; offset += 7000) {
+        res.write(payload.subarray(offset, offset + 7000))
+      }
+      res.end()
+    })
+    const dir = tempDir('lz-webdav-dl-')
+    const target = path.join(dir, 'nested', 'blob.7z')
+    const progress: Array<[number, number]> = []
+
+    await makeClient(server.url).downloadFile('zzz/blobs/a.7z', target, (bytes, total) => {
+      progress.push([bytes, total])
+    })
+
+    expect(fs.readFileSync(target)).toEqual(payload)
+    expect(progress.length).toBeGreaterThan(0)
+    const [lastBytes, lastTotal] = progress[progress.length - 1]
+    expect(lastBytes).toBe(payload.length)
+    expect(lastTotal).toBe(payload.length)
+    // 不留临时半包
+    expect(fs.readdirSync(path.dirname(target))).toEqual(['blob.7z'])
+  })
+
+  it('404 拒绝下载且不创建目标文件', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 404
+      res.end('not found')
+    })
+    const dir = tempDir('lz-webdav-dl404-')
+    const target = path.join(dir, 'blob.7z')
+
+    await expectCloudErrorAsync(
+      () => makeClient(server.url).downloadFile('zzz/blobs/missing.7z', target),
+      'CLOUD_WEBDAV_HTTP_ERROR'
+    )
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+
+  it('预先取消与下载中途取消都抛 AbortError 且不残留文件', async () => {
+    const server = await startServer(async (_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '200000')
+      res.write(Buffer.alloc(100000, 1))
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      res.end(Buffer.alloc(100000, 2))
+    })
+    const dir = tempDir('lz-webdav-abort-')
+
+    const preAbort = new AbortController()
+    preAbort.abort()
+    const preTarget = path.join(dir, 'pre.7z')
+    let preError: any
+    try {
+      await makeClient(server.url).downloadFile('zzz/blobs/pre.7z', preTarget, undefined, preAbort.signal)
+    } catch (err) {
+      preError = err
+    }
+    expect(preError?.name).toBe('AbortError')
+    expect(fs.existsSync(preTarget)).toBe(false)
+
+    const midAbort = new AbortController()
+    const midTarget = path.join(dir, 'mid.7z')
+    let midError: any
+    try {
+      await makeClient(server.url).downloadFile(
+        'zzz/blobs/mid.7z',
+        midTarget,
+        () => midAbort.abort(),
+        midAbort.signal
+      )
+    } catch (err) {
+      midError = err
+    }
+    expect(midError?.name).toBe('AbortError')
+    expect(fs.existsSync(midTarget)).toBe(false)
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+
+  it('无 Content-Length（chunked）时 total 为 0 且内容完整', async () => {
+    const payload = Buffer.from('chunked-download-payload', 'utf8')
+    const server = await startServer(async (_req, res) => {
+      res.statusCode = 200
+      // 不设置 Content-Length，Node 自动使用 chunked transfer-encoding
+      res.write(payload.subarray(0, 8))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      res.end(payload.subarray(8))
+    })
+    const dir = tempDir('lz-webdav-chunked-')
+    const target = path.join(dir, 'chunked.bin')
+    const totals = new Set<number>()
+
+    await makeClient(server.url).downloadFile('zzz/blobs/chunked.7z', target, (_bytes, total) => {
+      totals.add(total)
+    })
+
+    expect(fs.readFileSync(target)).toEqual(payload)
+    expect([...totals]).toEqual([0])
+  })
+
+  it('响应中途静默超过阈值时拒绝下载并清理临时文件', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '1000')
+      // 只发一小段后保持静默，模拟服务器卡死；阈值用既有 responseStallTimeoutMs 注入缩短
+      res.write(Buffer.alloc(10, 1))
+    })
+    const dir = tempDir('lz-webdav-stall-')
+    const target = path.join(dir, 'stall.7z')
+    const started = Date.now()
+    let caught: any
+    try {
+      await makeClient(server.url, { responseStallTimeoutMs: 100 }).downloadFile('zzz/blobs/stall.7z', target)
+    } catch (err) {
+      caught = err
+    }
+
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    // 与缓冲分支的超时映射同口径，不得新造错误文案
+    expect(caught.message).toContain('网络错误或超时')
+    expect(Date.now() - started).toBeLessThan(1_500)
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(dir).filter((name) => name.includes('.part-'))).toEqual([])
+  })
+
+  it('Content-Length 未收满即断开时拒绝下载且不留半包', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '1000')
+      res.write(Buffer.alloc(10, 1))
+      // 直接断开连接，客户端不能把不足 Content-Length 的半包当成功
+      setTimeout(() => res.destroy(), 20)
+    })
+    const dir = tempDir('lz-webdav-truncated-')
+    const target = path.join(dir, 'truncated.7z')
+
+    await expectCloudErrorAsync(
+      () => makeClient(server.url, { responseStallTimeoutMs: 2_000 }).downloadFile('zzz/blobs/trunc.7z', target),
+      'CLOUD_WEBDAV_HTTP_ERROR'
+    )
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(dir).filter((name) => name.includes('.part-'))).toEqual([])
+  })
+})
+
 describe('manifest 404 / 损坏 / 三路合并 (T6)', () => {
   it('returns an empty manifest on first 404', async () => {
     const server = await startServer((req, res) => {

@@ -602,7 +602,16 @@ export class CloudArchiveService {
   }
 
   private lockKey(gameId: string, dir: string): string {
-    return `${gameId}\0${path.resolve(dir)}`
+    const resolved = path.resolve(dir)
+    const parent = path.dirname(resolved)
+    let base = path.basename(resolved)
+    // 启用/停用只是目录改名，同一条目会以两种 basename 出现；与 mod-engine 的
+    // DISABLED_DISABLED_ 循环剥离容错同口径，否则跨形态入队无法命中同一把锁。
+    // WAL 的 backupDir 形如 .__lzt_bak_*，不以 DISABLED_ 开头，归一后仍是自身。
+    while (base.startsWith('DISABLED_')) {
+      base = base.slice('DISABLED_'.length)
+    }
+    return `${gameId}\0${path.join(parent, base)}`
   }
 
   public hasRunningDiskTaskForGame(gameId: string): boolean {

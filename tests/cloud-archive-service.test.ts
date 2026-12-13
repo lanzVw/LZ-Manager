@@ -1113,6 +1113,28 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
     expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
   })
 
+  it('锁键剥离 DISABLED_ 前缀：归档骨架与启用形态互相命中', async () => {
+    const charDir = path.join(tmpRoot, 'mods', 'zzz', '角色M')
+    const disabledDir = path.join(charDir, 'DISABLED_ModN')
+    const enabledDir = path.join(charDir, 'ModN')
+    manualWalTx('manual-disabled', disabledDir)
+    // 显式路径入队要求目录真实存在；这里只验证锁键跨形态命中
+    fs.mkdirSync(enabledDir, { recursive: true })
+
+    const h = setup()
+    h.service.refreshManualLocks()
+
+    expect(h.service.isModLocked('zzz', disabledDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', enabledDir)).toBe(true)
+    expectErrorCode(() => h.service.enqueueArchive({
+      gameId: 'zzz',
+      characterName: '角色M',
+      modName: 'ModN',
+      modFullPath: enabledDir
+    }), 'CLOUD_MOD_BUSY')
+    expect(h.service.hasRunningCloudTasks()).toBe(false)
+  })
+
   it('锁定中的 Mod 禁止归档/恢复入队，且不产生任务；未锁定的正常 Mod 不受影响', async () => {
     const modDir = path.join(tmpRoot, 'mods', 'zzz', '角色M', 'ModM')
     manualWalTx('manual-guard', modDir)

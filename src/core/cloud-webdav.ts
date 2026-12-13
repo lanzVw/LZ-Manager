@@ -116,6 +116,8 @@ interface RequestSpec {
   signal?: AbortSignal
   /** 上传进度：按从本地文件读出的字节数回调（含限速前的读入量） */
   onProgress?: (bytes: number, total: number) => void
+  /** 下载落盘路径：响应体直接流式写入文件，绝不整包缓冲进内存 */
+  downloadPath?: string
 }
 
 export interface PutFileOptions {
@@ -124,9 +126,9 @@ export interface PutFileOptions {
   onProgress?: (bytes: number, total: number) => void
 }
 
-function createAbortError(): Error {
+function createAbortError(message = '上传已取消'): Error {
   // 不能复用 CloudWebDavError：调用方需要靠 name === 'AbortError' 区分“主动暂停”与真实传输失败
-  const err = new Error('上传已取消')
+  const err = new Error(message)
   err.name = 'AbortError'
   return err
 }
@@ -357,6 +359,28 @@ export class CloudWebDavClient {
       onProgress: options.onProgress
     })
     this.ensureSuccess(res, 'PUT')
+  }
+
+  /**
+   * 流式下载到本地文件：与 putFile 共用同一套代理/重定向/鉴权管线。
+   * 先写同目录临时文件，完整收完后原子改名，失败或取消时只清理临时文件，
+   * 不会留下半包，也不会提前破坏已存在的旧文件。
+   */
+  public async downloadFile(
+    relPath: string,
+    localFile: string,
+    onProgress?: (bytes: number, total: number) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const res = await this.sendWithRedirects(this.buildUrl(relPath), {
+      method: 'GET',
+      headers: {},
+      downloadPath: localFile,
+      onProgress,
+      signal
+    })
+    // 非 2xx 时响应体没有被写入任何文件，这里沿用 GET 的统一错误映射
+    this.ensureSuccess(res, 'GET')
   }
 
   /** 404 返回 null；401/403/5xx/网络错误照常抛错 */
@@ -779,6 +803,8 @@ export class CloudWebDavClient {
       let source: fs.ReadStream | null = null
       let throttle: ThrottleTransform | null = null
       let abortListener: (() => void) | null = null
+      /** 下载分支专用的取消清理（销毁响应流、写流并删除临时文件） */
+      let downloadAbort: (() => void) | null = null
 
       const clearTimers = () => {
         if (stallTimer) clearTimeout(stallTimer)
@@ -821,6 +847,112 @@ export class CloudWebDavClient {
       req.on('response', (res) => {
         req.setTimeout(0)
         clearTimers()
+
+        if (spec.downloadPath) {
+          const status = res.statusCode || 0
+          if (status < 200 || status >= 300) {
+            // 非 2xx（含重定向）不落盘；排空响应体后把状态交回统一错误映射
+            res.on('end', () => {
+              finish(null, { statusCode: status, headers: res.headers, body: Buffer.alloc(0) })
+            })
+            res.on('error', (err) => finish(err))
+            res.resume()
+            return
+          }
+
+          const targetPath = spec.downloadPath
+          const tempPath = `${targetPath}.part-${randomUUID().slice(0, 8)}`
+          const rawLength = res.headers['content-length']
+          const parsedLength = Number(rawLength)
+          const total = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : 0
+          let fileStream: fs.WriteStream | null = null
+          let writtenBytes = 0
+          let failed = false
+
+          const failDownload = (err: Error) => {
+            if (failed || settled) return
+            failed = true
+            if (responseStallTimer) {
+              clearTimeout(responseStallTimer)
+              responseStallTimer = null
+            }
+            res.destroy()
+            // Windows 上 destroy 后文件描述符未必已释放，立刻 unlink 可能 EPERM 并留下孤儿
+            // 临时文件；必须等写流 close（macOS 上几乎立即触发，本机测不出这个竞态）
+            const streamClosed = new Promise<void>((resolve) => {
+              if (!fileStream || fileStream.closed) {
+                resolve()
+                return
+              }
+              fileStream.once('close', () => resolve())
+              fileStream.destroy()
+            })
+            // 必须等临时文件删完再 reject，否则调用方 catch 后仍能看到残留半包
+            streamClosed
+              .then(() => fs.promises.unlink(toWinLongPath(tempPath)))
+              .catch(() => undefined)
+              .then(() => finish(err))
+          }
+
+          // 阈值与缓冲分支同源：responseStallTimeoutMs 构造参数，默认 60s；
+          // 逐 data 事件续期，服务器静默超过阈值即按既有 stall 语义失败
+          const armDownloadStall = () => {
+            if (responseStallTimer) clearTimeout(responseStallTimer)
+            responseStallTimer = setTimeout(() => {
+              failDownload(new Error('response stall timeout'))
+            }, responseStallTimeoutMs)
+          }
+          downloadAbort = () => failDownload(createAbortError('下载已取消'))
+          armDownloadStall()
+
+          fs.promises
+            .mkdir(path.dirname(toWinLongPath(targetPath)), { recursive: true })
+            .then(() => {
+              if (failed || settled) return
+              fileStream = fs.createWriteStream(toWinLongPath(tempPath))
+              fileStream.on('error', (err) => failDownload(err))
+              res.on('data', (chunk: Buffer) => {
+                if (failed || settled) return
+                writtenBytes += chunk.length
+                armDownloadStall()
+                if (!spec.onProgress) return
+                try {
+                  spec.onProgress(writtenBytes, total)
+                } catch {
+                  // 进度回调异常不得中断下载
+                }
+              })
+              res.on('error', (err) => failDownload(err))
+              res.on('aborted', () => failDownload(new Error('下载连接提前中断')))
+              fileStream.on('finish', () => {
+                if (failed || settled) return
+                if (responseStallTimer) {
+                  clearTimeout(responseStallTimer)
+                  responseStallTimer = null
+                }
+                // 连接中途断开时 res.complete 为 false；长度与 Content-Length 不符同样不能算成功
+                if (!res.complete || (total > 0 && writtenBytes !== total)) {
+                  failDownload(new Error('下载未完整接收'))
+                  return
+                }
+                const stream = fileStream as fs.WriteStream
+                // rename 同样要等 fd 关闭：Windows 上重命名打开中的文件会 EPERM
+                const streamClosed = stream.closed
+                  ? Promise.resolve()
+                  : new Promise<void>((resolve) => stream.once('close', () => resolve()))
+                streamClosed
+                  .then(() => fs.promises.rename(toWinLongPath(tempPath), toWinLongPath(targetPath)))
+                  .then(() => {
+                    finish(null, { statusCode: status, headers: res.headers, body: Buffer.alloc(0) })
+                  })
+                  .catch((err: Error) => failDownload(err))
+              })
+              res.pipe(fileStream)
+            })
+            .catch((err: Error) => failDownload(err))
+          return
+        }
+
         const chunks: Buffer[] = []
         let receivedBytes = 0
         const maxResponseBytes = this.options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
@@ -856,7 +988,10 @@ export class CloudWebDavClient {
           finish(createAbortError())
           return
         }
-        abortListener = () => finish(createAbortError())
+        abortListener = () => {
+          if (downloadAbort) downloadAbort()
+          else finish(createAbortError())
+        }
         spec.signal.addEventListener('abort', abortListener, { once: true })
       }
 
