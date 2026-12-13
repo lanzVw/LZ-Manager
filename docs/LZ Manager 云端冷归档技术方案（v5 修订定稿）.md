@@ -736,6 +736,9 @@ export async function inspectArchiveSecurity(
 ```
 
 **`7za l -slt` 执行与安全约束**：
+
+> 默认上限作用域：旧位置签名（第二参为 `string`/`null`）的 `maxEntries`/`maxDepth` 默认不限（保持 GameBanana 既有安装行为）；仅 `options` 对象形态默认 `15_000`/`12`，调用方显式传值优先。
+
 - **关闭 stdin 防阻塞**：必须使用 `spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true })`（或等效关闭 stdin 的子进程调用），严禁保留可写的 `stdin` 管道——否则密码错误或坏包导致 `7za` 弹 `Enter password:` 时进程将永久死锁。
 - **密码与编码参数**：当 `options.password !== undefined` 时传入 `` `-p${options.password}` ``；当 `options.sccUtf8` 为 true 时传入 `'-sccUTF-8'` 与 `'-y'`；路径通过 `toWinLongPath(archivePath)` 传入（实机兼容性见 §8.1 待确认-1）。
 - **日志与错误脱敏**：捕获异常或子进程 stderr 后，立即经 `redactSecretError(msg, [password])` 将 `-p...` 与密码明文替换为 `-p***`。

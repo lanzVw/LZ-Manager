@@ -22,6 +22,12 @@ import {
   getLzDownloadRoot,
   LEGACY_QAQM_TEMP_DOWNLOAD_DIR_NAME
 } from "./user-paths";
+import {
+  assertNoLinksInDir,
+  inspectArchiveSecurity,
+  resolve7zaPath,
+  resolveUnrarPath
+} from "./archive-security";
 
 /**
  * P0 Verified Exact GameBanana Game ID Mappings
@@ -88,47 +94,6 @@ function resolveGameBananaGameId(gameInput) {
     return parseInt(raw, 10);
   }
   throw new Error(`不支持的游戏标识: "${gameInput}"。有效选项: ${Object.keys(GAME_ID_MAP).join(", ")}`);
-}
-
-/**
- * Resolve 7za executable path with fallback lookup
- * @param {string} [customPath]
- * @returns {string|null}
- */
-function resolve7zaPath(customPath = null) {
-  if (customPath && fs.existsSync(customPath)) {
-    return customPath;
-  }
-  const candidates = [
-    path.join(process.resourcesPath || "", "resources", "binaries", "7za.exe"),
-    path.join(process.resourcesPath || "", "binaries", "7za.exe"),
-    path.join(__dirname, "..", "..", "resources", "binaries", "7za.exe"),
-    path.join(__dirname, "resources", "binaries", "7za.exe"),
-    path.join(process.cwd(), "resources", "binaries", "7za.exe"),
-    path.join(process.resourcesPath || "", "7za.exe")
-  ];
-  for (const cand of candidates) {
-    if (cand && fs.existsSync(cand)) {
-      return cand;
-    }
-  }
-  // 找不到时必须返回 null 让调用方明确报错，而不是返回一个肯定不存在的路径
-  return null;
-}
-
-function resolveUnrarPath(customPath = null) {
-  if (customPath && fs.existsSync(customPath)) {
-    return customPath;
-  }
-  const candidates = [
-    path.join(process.resourcesPath || "", "resources", "binaries", "UnRAR.exe"),
-    path.join(process.resourcesPath || "", "binaries", "UnRAR.exe"),
-    path.join(__dirname, "..", "..", "resources", "binaries", "UnRAR.exe"),
-    path.join(__dirname, "resources", "binaries", "UnRAR.exe"),
-    path.join(process.cwd(), "resources", "binaries", "UnRAR.exe"),
-    path.join(process.resourcesPath || "", "UnRAR.exe")
-  ];
-  return candidates.find((c) => c && fs.existsSync(c)) || null;
 }
 
 /**
@@ -909,226 +874,6 @@ function verifyMd5Checksum(filePath, expectedMd5) {
   });
 }
 
-/**
- * 递归检查目录内是否存在符号链接 / 硬链接式跳转（junction）。
- * RAR 预检无法完全覆盖链接条目，解压后在文件系统层面兜底：
- * 发现任何链接立即拒绝安装，防止恶意压缩包把内容写到 Mod 目录之外。
- */
-export function assertNoLinksInDir(dir) {
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch (_) {
-      continue;
-    }
-    for (const entry of entries) {
-      const full = path.join(current, entry.name);
-      let isLink = entry.isSymbolicLink();
-      if (!isLink) {
-        // junction 在部分 Node 版本不表现为 symlink，用 readlink 探测兜底
-        try {
-          fs.readlinkSync(full);
-          isLink = true;
-        } catch (_) {
-          /* 非链接 */
-        }
-      }
-      if (isLink) {
-        throw new Error(`压缩包内包含符号链接/联接点条目，已拒绝安装: ${path.relative(dir, full)}`);
-      }
-      if (entry.isDirectory()) {
-        stack.push(full);
-      }
-    }
-  }
-}
-
-/**
- * 4. 7za Security Pre-Inspection
- * Runs `7za.exe l -slt <archive>` and validates every entry:
- * - NO ../ or ..\\ traversal
- * - NO absolute paths (/, \\, C:, UNC)
- * - NO Alternate Data Stream colons (:)
- * - NO Symlinks or Hardlinks (Attributes L, lrwxrwxrwx, Symbolic Link property)
- *
- * @param {string} archivePath
- * @param {string} [sevenZipPath]
- * @param {string} [format]
- * @param {AbortSignal} [signal]
- * @returns {Promise<{ safe: boolean, entriesCount: number, entries: Array }>}
- */
-async function inspectArchiveSecurity(archivePath, sevenZipPath, format = "zip", signal?: AbortSignal) {
-  if (!fs.existsSync(archivePath)) {
-    throw new Error(`待预检的归档文件不存在: ${archivePath}`);
-  }
-
-  const isRar = format === "rar" || archivePath.toLowerCase().endsWith(".rar");
-  const entries = [];
-
-  if (isRar) {
-    const unrarBin = resolveUnrarPath();
-    if (!unrarBin) {
-      throw new Error("未找到用于解压 RAR 格式的 UnRAR.exe 可执行文件");
-    }
-    let stdout;
-    try {
-      const res = await execFileAsync(unrarBin, ["vb", archivePath], {
-        windowsHide: true,
-        maxBuffer: 32 * 1024 * 1024,
-        signal
-      });
-      stdout = res.stdout;
-    } catch (err: any) {
-      if (signal?.aborted || err?.name === 'AbortError') throw err;
-      throw new Error(`UnRAR 预检执行失败: ${err.message}`);
-    }
-    const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    for (const l of lines) {
-      entries.push({ Path: l });
-    }
-  } else {
-    const bin = resolve7zaPath(sevenZipPath);
-    if (!bin || !fs.existsSync(bin)) {
-      throw new Error(`7za.exe 可执行文件未找到: ${bin}`);
-    }
-
-    let stdout;
-    try {
-      const res = await execFileAsync(bin, ["l", "-slt", archivePath], {
-        windowsHide: true,
-        maxBuffer: 32 * 1024 * 1024,
-        signal
-      });
-      stdout = res.stdout;
-    } catch (err: any) {
-      if (signal?.aborted || err?.name === 'AbortError') throw err;
-      throw new Error(`7za 预检执行失败: ${err.message}`);
-    }
-
-    // Parse 7za l -slt output
-    const lines = stdout.split(/\r?\n/);
-    let inEntries = false;
-    let current = null;
-
-    for (const line of lines) {
-      if (line.startsWith("----------")) {
-        inEntries = true;
-        current = {};
-        continue;
-      }
-      if (!inEntries) continue;
-
-      if (line.trim() === "") {
-        if (current && current.Path) {
-          entries.push(current);
-          current = {};
-        }
-        continue;
-      }
-
-      const eqIdx = line.indexOf(" = ");
-      if (eqIdx !== -1) {
-        const key = line.substring(0, eqIdx).trim();
-        const val = line.substring(eqIdx + 3).trim();
-        if (key === "Path" && current.Path) {
-          entries.push(current);
-          current = {};
-        }
-        current[key] = val;
-      }
-    }
-    if (current && current.Path) {
-      entries.push(current);
-    }
-  }
-
-  if (entries.length === 0) {
-    throw new Error("压缩包为空或无法识别内部文件条目");
-  }
-
-  // Perform rigorous security inspection for every entry
-  for (const entry of entries) {
-    const relPath = entry.Path;
-    if (!relPath) continue;
-
-    // 1. Path traversal check (../, ..\, or path segment equals '..')
-    const segments = relPath.split(/[/\\]/);
-    if (
-      segments.some((seg) => seg === "..") ||
-      relPath.includes("../") ||
-      relPath.includes("..\\")
-    ) {
-      const err: any = new Error(`[安全拦截] 压缩包内包含非法路径穿越条目: "${relPath}"`);
-      err.code = "SECURITY_PATH_TRAVERSAL";
-      err.entry = entry;
-      throw err;
-    }
-
-    // 2. Absolute path check (starts with /, \, Windows drive letter, UNC)
-    if (
-      relPath.startsWith("/") ||
-      relPath.startsWith("\\") ||
-      /^[a-zA-Z]:/.test(relPath) ||
-      /^\\\\/.test(relPath)
-    ) {
-      const err: any = new Error(`[安全拦截] 压缩包内包含绝对路径条目: "${relPath}"`);
-      err.code = "SECURITY_ABSOLUTE_PATH";
-      err.entry = entry;
-      throw err;
-    }
-
-    // 3. Alternate Data Streams (ADS) colon check
-    if (relPath.includes(":")) {
-      const err: any = new Error(`[安全拦截] 压缩包内包含冒号 (可能包含 Windows ADS 伪装或特殊流): "${relPath}"`);
-      err.code = "SECURITY_ADS_COLON";
-      err.entry = entry;
-      throw err;
-    }
-
-    // 4. Null byte and illegal control characters check
-    if (/[\x00-\x1F]/.test(relPath)) {
-      const err: any = new Error(`[安全拦截] 压缩包内包含控制字符或空字节: "${relPath}"`);
-      err.code = "SECURITY_CONTROL_CHAR";
-      err.entry = entry;
-      throw err;
-    }
-
-    // 5. Path normalization sandbox escape check
-    const normalized = path.normalize(relPath);
-    if (normalized.startsWith("..") || path.isAbsolute(normalized)) {
-      const err: any = new Error(`[安全拦截] 路径规范化检测逃逸沙箱: "${relPath}"`);
-      err.code = "SECURITY_SANDBOX_ESCAPE";
-      err.entry = entry;
-      throw err;
-    }
-
-    // 6. Symlink & Hardlink check
-    const isSymlinkAttr =
-      (entry.Attributes && entry.Attributes.includes("L")) ||
-      (entry.Attributes && entry.Attributes.trim().startsWith("l")) ||
-      entry["Symbolic Link"] ||
-      entry["Hard Link"] ||
-      entry["Is Symbolic Link"] === "+" ||
-      entry["Is Hard Link"] === "+" ||
-      (entry.Characteristics && entry.Characteristics.toLowerCase().includes("symlink"));
-
-    if (isSymlinkAttr) {
-      const err: any = new Error(`[安全拦截] 压缩包内包含被禁用的符号链接或硬链接条目: "${relPath}"`);
-      err.code = "SECURITY_LINK_FORBIDDEN";
-      err.entry = entry;
-      throw err;
-    }
-  }
-
-  return {
-    safe: true,
-    entriesCount: entries.length,
-    entries
-  };
-}
 
 const DOWNLOAD_STALL_TIMEOUT_MS = 60000;
 const DOWNLOAD_CHUNK_MIN_SIZE = 1 * 1024 * 1024;        // <1MB 不分片
@@ -3081,6 +2826,7 @@ export {
   getModDetails,
   verifyArchiveMagic,
   verifyMd5Checksum,
+  assertNoLinksInDir,
   inspectArchiveSecurity,
   downloadFile,
   identifyModRoot,
