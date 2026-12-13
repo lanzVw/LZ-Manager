@@ -247,6 +247,25 @@ describePosix('archive-security 7za 预检', () => {
     )
   })
 
+  it('keeps legacy signature unlimited by default while options form enforces maxDepth', async () => {
+    const dir = tempDir()
+    const archive = path.join(dir, 'archive.7z')
+    fs.writeFileSync(archive, '')
+    const deepPath = `${Array.from({ length: 13 }, (_, i) => `d${i}`).join('/')}/file.ini`
+    const bin = writeFake7za(dir, {
+      stdout: listing([{ path: deepPath, size: 1 }])
+    })
+
+    const legacy = await inspectArchiveSecurity(archive, bin)
+    expect(legacy.maxDepthObserved).toBe(14)
+
+    await expectArchiveError(
+      () => inspectArchiveSecurity(archive, { sevenZipPath: bin }),
+      'CLOUD_ARCHIVE_SECURITY_REJECTED',
+      'SECURITY_DEPTH_EXCEEDED'
+    )
+  })
+
   it('estimates cluster-aligned usage and rejects when free disk is insufficient', async () => {
     const dir = tempDir()
     const archive = path.join(dir, 'archive.7z')
