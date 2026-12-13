@@ -118,6 +118,9 @@ describe('cloud archive paths', () => {
     expect(() => getCloudCacheDir('a/b')).toThrow(/getCloudCacheDir/)
     expect(() => getCloudCacheDir('a\\b')).toThrow(/getCloudCacheDir/)
     expect(() => getCloudCacheDir('..')).toThrow(/getCloudCacheDir/)
+    expect(() => getCloudCacheDir('.')).toThrow(/getCloudCacheDir/)
+    expect(() => getCloudCacheDir('C:x')).toThrow(/getCloudCacheDir/)
+    expect(() => getCloudCacheDir('/abs')).toThrow(/getCloudCacheDir/)
     expect(() => getCloudCacheDir('')).toThrow(/getCloudCacheDir/)
   })
 
