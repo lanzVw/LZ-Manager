@@ -385,9 +385,9 @@ function assertSingleSegment(value: string, label: string): string {
   return value
 }
 
-function assertPassword(value: string | null, label: string): string {
+function assertPassword(value: string | null, label: string, missingMessage?: string): string {
   if (typeof value !== 'string' || value.length === 0) {
-    throw new CloudArchiveServiceError('CLOUD_SECRETS_MISSING', `${label}未配置`)
+    throw new CloudArchiveServiceError('CLOUD_SECRETS_MISSING', missingMessage || `${label}未配置`)
   }
   if (/[\r\n\0]/.test(value)) {
     throw new CloudArchiveServiceError('CLOUD_SECRETS_MISSING', `${label}包含非法控制字符`)
@@ -517,6 +517,25 @@ export class CloudArchiveService {
       confirmBaseModDisable: false,
       forceReupload: false
     })
+  }
+
+  /**
+   * 公开归档动作入口：先校验凭据再入队。
+   *
+   * 凭据缺失必须在建任务之前拒绝——否则任务会在 preflight 阶段失败，
+   * 用户只看到「已开始云端归档」却没有任何后续提示（渲染层不为非确认类失败弹错）。
+   * 这里先 await 凭据、再走 enqueueArchive 的同步守卫，保证守卫段与入队之间不再让出事件循环，
+   * 单飞/忙碌判定仍是原子的。runTask 内保留 assertCredentials 作为纵深防御。
+   */
+  public async archive(input: CloudArchiveModInput): Promise<string> {
+    await this.assertCredentials()
+    return this.enqueueArchive(input)
+  }
+
+  /** 恢复动作入口；凭据预检语义同 archive */
+  public async restore(input: CloudRestoreModInput): Promise<string> {
+    await this.assertCredentials()
+    return this.enqueueRestore(input)
   }
 
   public waitForTask(taskId: string): Promise<CloudTaskState> {
@@ -1304,7 +1323,13 @@ export class CloudArchiveService {
     const webdavPassword = await this.credentials.getWebDavPassword()
     const archivePassword = await this.credentials.getArchivePassword()
     assertPassword(webdavPassword, 'WebDAV 密码')
-    return { archivePassword: assertPassword(archivePassword, '归档密码') }
+    return {
+      archivePassword: assertPassword(
+        archivePassword,
+        '归档密码',
+        '归档密码未配置，请先在设置页保存归档包密码'
+      )
+    }
   }
 
   private async executeArchive(task: InternalTask): Promise<void> {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CloudQueueTask, ModCloudStatus } from '../../core/types'
 import { cloudErrorOf, useCloud } from '../contexts/CloudContext'
+import { useToast } from '../components/ui/Toast'
 
 /** 调用方只需给出云端寻址所需的三段信息；角色名/Mod 名必须是盘上单级目录名 */
 export interface CloudModTarget {
@@ -34,6 +35,7 @@ const TERMINAL_PHASES: ReadonlySet<string> = new Set(['completed', 'failed', 'ca
  */
 export function useCloudModActions(gameId?: string) {
   const { tasks, archiveMod, restoreMod, cancelTask } = useCloud()
+  const toast = useToast()
   const [baseModConfirm, setBaseModConfirm] = useState<BaseModConfirmState | null>(null)
 
   // 只关心本 hook 发起、且尚未观察到终态的任务；任务态本身由 CloudProvider 维护
@@ -52,21 +54,25 @@ export function useCloudModActions(gameId?: string) {
     for (const task of Object.values(tasks)) {
       if (!pending.has(task.taskId) || !TERMINAL_PHASES.has(task.phase)) continue
       pending.delete(task.taskId)
-      if (
-        task.phase === 'failed' &&
-        task.errorCode === 'CLOUD_BASE_MOD_CONFIRM_REQUIRED' &&
-        task.details
-      ) {
+      if (task.phase !== 'failed') continue
+      if (task.errorCode === 'CLOUD_BASE_MOD_CONFIRM_REQUIRED' && task.details) {
         setBaseModConfirm({
           modId: task.modId,
           modName: task.modName,
           details: task.details,
           taskId: task.taskId
         })
+        continue
       }
-      // 其余失败不在这里弹错：异步任务失败可能发生在页面之外，避免离开页面后仍冒 Toast
+      // 凭据缺失已被入口预检拦下并直接回执；其余异步失败（磁盘不足、7za、WebDAV 等）
+      // 只会体现在任务终态上，若不在此提示用户就看不到任何反馈。
+      // 只处理本 hook 发起且仍在待决集合里的任务，离开页面后任务由队列面板继续展示。
+      toast.error(
+        task.type === 'restore' ? '云端恢复失败' : '云端归档失败',
+        task.errorMessage || '任务未能完成，请稍后重试'
+      )
     }
-  }, [tasks])
+  }, [tasks, toast])
 
   const archive = useCallback(
     async (target: CloudModTarget): Promise<CloudActionOutcome> => {

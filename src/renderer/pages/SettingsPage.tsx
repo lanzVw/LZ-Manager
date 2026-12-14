@@ -1929,7 +1929,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-text mb-1.5">
-                    归档包密码（可选）
+                    归档包密码（必填）
                   </label>
                   <div className="flex items-center gap-2">
                     <Input
@@ -1951,6 +1951,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       清除
                     </Button>
                   </div>
+                  <p className="mt-1.5 text-[11px] text-text-muted">
+                    用于加密归档包，未设置时无法云端归档与恢复。
+                  </p>
                 </div>
               </div>
 

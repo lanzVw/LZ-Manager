@@ -428,7 +428,7 @@ cloudArchiveService.refreshManualLocks()
 // 预设“先恢复再应用”：只等待任务终态，任务排队/暂停/取消都由服务内部处理
 presetEngine.setRestoreModHandler(async (req) => {
   try {
-    const taskId = cloudArchiveService.enqueueRestore({
+    const taskId = await cloudArchiveService.restore({
       gameId: req.gameId,
       characterName: req.characterName,
       modName: req.modName
@@ -1204,7 +1204,7 @@ function setupIpc() {
       }
       // BaseMod 依赖确认由服务在任务 preflight 阶段抛出 CLOUD_BASE_MOD_CONFIRM_REQUIRED，
       // 错误详情（dependents/namespace）随任务状态提供给队列面板
-      const taskId = cloudArchiveService.enqueueArchive({
+      const taskId = await cloudArchiveService.archive({
         gameId: payload.gameId,
         characterName: parsed.characterName,
         modName: parsed.modName,
@@ -1232,7 +1232,7 @@ function setupIpc() {
       if (!parsed || typeof payload?.gameId !== 'string') {
         return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的 Mod 标识' })
       }
-      const taskId = cloudArchiveService.enqueueRestore({
+      const taskId = await cloudArchiveService.restore({
         gameId: payload.gameId,
         characterName: parsed.characterName,
         modName: parsed.modName

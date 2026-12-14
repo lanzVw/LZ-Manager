@@ -782,6 +782,34 @@ describe('CloudArchiveService 前置守卫', () => {
     expect(h.disabledCalls).toHaveLength(0)
   })
 
+  it('归档密码未设置时 archive 入口在建任务前拒绝，IPC 可直接返回 ok:false', async () => {
+    const h = setup({ creds: { getArchivePassword: async () => null } })
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+
+    await expect(h.service.archive({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    })).rejects.toMatchObject({
+      code: 'CLOUD_SECRETS_MISSING',
+      message: '归档密码未配置，请先在设置页保存归档包密码'
+    })
+
+    expect(h.service.listTasks()).toHaveLength(0)
+    expect(h.packCalls).toHaveLength(0)
+    expect(h.disabledCalls).toHaveLength(0)
+  })
+
+  it('归档密码未设置时 restore 入口同样在建任务前拒绝', async () => {
+    const h = setup({ creds: { getArchivePassword: async () => null } })
+    fs.mkdirSync(path.join(h.roots.zzz, '角色A', 'DISABLED_ModA'), { recursive: true })
+
+    await expect(h.service.restore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    })).rejects.toMatchObject({ code: 'CLOUD_SECRETS_MISSING' })
+
+    expect(h.service.listTasks()).toHaveLength(0)
+    expect(h.downloadCalls).toHaveLength(0)
+  })
+
   it('游戏运行时停在 paused_by_game，恢复后继续；取消则不打包', async () => {
     const phases: string[] = []
     const h2 = setup({
