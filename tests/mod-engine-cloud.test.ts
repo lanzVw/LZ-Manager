@@ -305,3 +305,73 @@ describe('元数据写入：tags 双写与 metaDirty', () => {
     expect(readMeta(modDir).cloudArchive.metaDirty).toBe(true)
   })
 })
+
+describe('clearCloudArchiveMeta：远端删档后的本地元数据清理', () => {
+  it('local_synced 清理后不再有 cloudArchive，其余元数据保留', () => {
+    const modDir = makeMod('角色A', 'Synced', {
+      name: '同步中',
+      description: '保留我',
+      cloudArchive: cloudMeta('local_synced')
+    })
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'Synced')).toBe(true)
+
+    const meta = readMeta(modDir)
+    expect(Object.prototype.hasOwnProperty.call(meta, 'cloudArchive')).toBe(false)
+    expect(meta.name).toBe('同步中')
+    expect(meta.description).toBe('保留我')
+    expect(typeof meta.updatedAt).toBe('string')
+  })
+
+  it('archived 清理后骨架目录与 mod.ini 仍在，只是不再指向云端归档', () => {
+    const modDir = makeMod('角色A', 'Archived', { cloudArchive: cloudMeta('archived') })
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'Archived')).toBe(true)
+
+    expect(fs.existsSync(modDir)).toBe(true)
+    expect(fs.existsSync(path.join(modDir, 'mod.ini'))).toBe(true)
+    expect(Object.prototype.hasOwnProperty.call(readMeta(modDir), 'cloudArchive')).toBe(false)
+  })
+
+  it('能按 DISABLED_ 前缀找到停用的 Mod 目录', () => {
+    const modDir = makeMod('角色A', 'DISABLED_Paused', { cloudArchive: cloudMeta('archived') })
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'Paused')).toBe(true)
+    expect(Object.prototype.hasOwnProperty.call(readMeta(modDir), 'cloudArchive')).toBe(false)
+  })
+
+  it('mod.json 损坏时只返回 false，不抛错也不改写文件', () => {
+    const modDir = makeMod('角色A', 'Broken', { cloudArchive: cloudMeta('local_synced') })
+    const metaPath = path.join(modDir, 'mod.json')
+    fs.writeFileSync(metaPath, '{ not json', 'utf8')
+
+    expect(() => engine.clearCloudArchiveMeta(modsRoot, '角色A', 'Broken')).not.toThrow()
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'Broken')).toBe(false)
+    expect(fs.readFileSync(metaPath, 'utf8')).toBe('{ not json')
+  })
+
+  it('目录或 mod.json 缺失时安全跳过', () => {
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', '不存在')).toBe(false)
+
+    const modDir = makeMod('角色A', 'NoMeta')
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'NoMeta')).toBe(false)
+    expect(fs.existsSync(modDir)).toBe(true)
+  })
+
+  it('角色名试图越界时被路径守卫拦下', () => {
+    expect(() => engine.clearCloudArchiveMeta(modsRoot, '..', 'AnyMod')).not.toThrow()
+    expect(engine.clearCloudArchiveMeta(modsRoot, '..', 'AnyMod')).toBe(false)
+  })
+
+  it('显式 modRoot 不是引擎当前 Mod 根时仍按同一守卫清理', () => {
+    // 云端删除可能针对非激活游戏，调用方传入的是该游戏的 Mod 根
+    const otherRoot = path.join(tmpRoot, 'OtherMods')
+    const modDir = path.join(otherRoot, '角色B', 'Other')
+    fs.mkdirSync(modDir, { recursive: true })
+    fs.writeFileSync(path.join(modDir, 'mod.ini'), '; ini')
+    fs.writeFileSync(path.join(modDir, 'mod.json'), JSON.stringify({ cloudArchive: cloudMeta('local_synced') }), 'utf8')
+
+    expect(engine.clearCloudArchiveMeta(otherRoot, '角色B', 'Other')).toBe(true)
+    expect(Object.prototype.hasOwnProperty.call(readMeta(modDir), 'cloudArchive')).toBe(false)
+  })
+})

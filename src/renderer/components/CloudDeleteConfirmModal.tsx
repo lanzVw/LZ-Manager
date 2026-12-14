@@ -62,7 +62,7 @@ export const CloudDeleteConfirmModal: React.FC<CloudDeleteConfirmModalProps> = (
           {archived
             ? '该 Mod 已归档至云端，本地仅剩骨架。'
             : '该 Mod 在云端有备份，本地仍是完整文件。'}
-          「仅删除本地」会保留云端归档，之后可从云端恢复；「同时删除」会连云端归档一并删除，不可恢复。
+          「仅删除本地」会把本地目录移入系统回收站，云端归档保留，之后可从云端恢复；「同时删除」会连云端归档一并删除，不可恢复。
         </span>
       </div>
       <p className="text-xs text-danger/90 flex items-center gap-1.5">

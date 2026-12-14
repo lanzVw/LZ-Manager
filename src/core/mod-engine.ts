@@ -8,6 +8,7 @@ import { readTextAuto, writeTextWithEncoding } from './text-encoding'
 import { parseIniNamespace, parseShaderCacheValue, parseD3dxCacheRules, containsNamespaceReference, evaluateBaseModHealth } from './base-mod'
 import { getHttpFetch } from './http-client'
 import { LEGACY_PERSIST_BACKUP_SUFFIX, LZ_PERSIST_BACKUP_SUFFIX } from './ini-backup'
+import { resolvePathInsideRoot } from './user-paths'
 
 /** 内容哈希，用于市场截图去重（同一张图可能既在根目录又出现在市场接口里） */
 function hashBuffer(buf: Buffer): string {
@@ -244,6 +245,74 @@ export class ModEngine {
     } catch (err: any) {
       // 迁移标记丢失会导致下次 syncDirtyMeta 漏迁旧键，必须留痕但不能中断已完成的改名
       console.warn(`[ModEngine] 记录云端键迁移失败: ${err?.message || String(err)}`)
+    }
+  }
+
+  /**
+   * 远端归档被删除后清除本地 mod.json.cloudArchive，避免骨架继续指向已删 archiveId。
+   * 目录不存在 / mod.json 缺失或损坏都只 warn 并返回 false：远端墓碑已经提交，
+   * 本地元数据清理失败不能反推成「远端删除失败」。
+   * cloudArchive 只存在于 mod.json，tags.json 不承载该字段，因此无需做 tags 双写。
+   */
+  public clearCloudArchiveMeta(modRoot: string, characterName: string, modName: string): boolean {
+    const root = typeof modRoot === 'string' ? modRoot.trim() : ''
+    if (!root) {
+      console.warn('[ModEngine] 清理云端元数据跳过：未提供 Mod 根目录')
+      return false
+    }
+    const safeChar = this.sanitizeSegment(characterName)
+    let baseName = this.sanitizeSegment(modName)
+    while (baseName.startsWith('DISABLED_')) baseName = baseName.slice('DISABLED_'.length)
+    if (!safeChar || !baseName) {
+      console.warn('[ModEngine] 清理云端元数据跳过：角色名或 Mod 名非法')
+      return false
+    }
+    // 云端删除可能针对非当前激活游戏，this.modFolderPath 不一定等于显式 modRoot；
+    // 先走既有实例守卫，未命中时再按显式 root 做同口径校验。
+    const resolve = (target: string): string | null =>
+      this.resolveInsideModRoot(target) || resolvePathInsideRoot(root, target)
+    const charDir = resolve(path.join(root, safeChar))
+    if (!charDir || !fs.existsSync(charDir)) {
+      console.warn(`[ModEngine] 清理云端元数据跳过：角色目录不存在 (${safeChar})`)
+      return false
+    }
+    let modDir: string | null = null
+    for (const candidate of [path.join(charDir, baseName), path.join(charDir, `DISABLED_${baseName}`)]) {
+      const safeDir = resolve(candidate)
+      if (safeDir && fs.existsSync(safeDir)) {
+        modDir = safeDir
+        break
+      }
+    }
+    if (!modDir) {
+      console.warn(`[ModEngine] 清理云端元数据跳过：Mod 目录不存在 (${safeChar}/${baseName})`)
+      return false
+    }
+    const metaPath = path.join(modDir, 'mod.json')
+    if (!fs.existsSync(metaPath)) {
+      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不存在 (${safeChar}/${baseName})`)
+      return false
+    }
+    let meta: any
+    try {
+      meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+    } catch (err: any) {
+      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不可读 (${safeChar}/${baseName}): ${err?.message || String(err)}`)
+      return false
+    }
+    if (!isRecord(meta)) {
+      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不是对象 (${safeChar}/${baseName})`)
+      return false
+    }
+    if (!Object.prototype.hasOwnProperty.call(meta, 'cloudArchive')) return true
+    try {
+      delete meta.cloudArchive
+      meta.updatedAt = new Date().toISOString()
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
+      return true
+    } catch (err: any) {
+      console.warn(`[ModEngine] 清理云端元数据失败 (${safeChar}/${baseName}): ${err?.message || String(err)}`)
+      return false
     }
   }
 

@@ -879,6 +879,9 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         toast.success(mode === 'local_and_remote' ? '已删除本地与云端归档' : '已移入回收站，云端归档保留')
         setCloudDeleteTarget(null)
         refreshMaintenance()
+      } else if (res?.needsCloudConfirm || res?.errorCode === 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED') {
+        // 已带 mode 仍被拦截说明元数据刚变过；弹窗本来就开着，保留原目标让用户重选，不再叠一层
+        setCloudDeleteTarget(target)
       } else {
         toast.error('删除失败', res?.error || '未知错误')
       }
@@ -886,6 +889,32 @@ export const ModsPage: React.FC<ModsPageProps> = ({
       toast.error('删除失败', err?.message || String(err))
     } finally {
       setCloudActionBusy(false)
+    }
+  }
+
+  // 通用删除确认不带 cloudDeleteMode 调用：列表里的 cloudStatus 可能已过期，
+  // 主进程发现关联云端归档会拦下，这里改走云端二选一，避免用户不知情删掉有备份的 Mod
+  const handleTrashConfirm = async () => {
+    if (!trashTarget || busy) return
+    const target = trashTarget
+    setBusy(true)
+    try {
+      const r = await window.lz.trashMod(target.fullPath)
+      if (r?.success) {
+        setPinnedMods(removeModPin(target.fullPath))
+        toast.success('已移入回收站')
+        setTrashTarget(null)
+        refreshMaintenance()
+      } else if (r?.needsCloudConfirm || r?.errorCode === 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED') {
+        setTrashTarget(null)
+        setCloudDeleteTarget(target)
+      } else {
+        toast.error('移入回收站失败', r?.error || '未知错误')
+      }
+    } catch (e: any) {
+      toast.error('移入回收站失败', e.message)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -1832,11 +1861,7 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         <Input value={renameName} onChange={(e) => setRenameName(e.target.value)} autoFocus onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void performRename() }} />
         {renameTarget?.originalName && renameTarget.originalName !== renameTarget.name && <div className="mt-3 text-xs text-text-muted">原名：{renameTarget.originalName} <button type="button" className="text-primary hover:underline cursor-pointer" onClick={() => void performRename(true)}>恢复原名</button></div>}
       </Modal>
-      <Modal isOpen={Boolean(trashTarget)} onClose={() => setTrashTarget(null)} title="移入回收站" variant="danger" confirmText="移入回收站" cancelText="取消" loading={busy} onConfirm={async () => {
-        if (!trashTarget || busy) return
-        setBusy(true)
-        try { const r = await window.lz.trashMod(trashTarget.fullPath); if (r?.success) { setPinnedMods(removeModPin(trashTarget.fullPath)); toast.success('已移入回收站'); setTrashTarget(null); refreshMaintenance() } else toast.error('移入回收站失败', r?.error || '未知错误') } catch (e: any) { toast.error('移入回收站失败', e.message) } finally { setBusy(false) }
-      }}>确定将「{trashTarget?.name}」移入回收站吗？</Modal>
+      <Modal isOpen={Boolean(trashTarget)} onClose={() => setTrashTarget(null)} title="移入回收站" variant="danger" confirmText="移入回收站" cancelText="取消" loading={busy} onConfirm={() => void handleTrashConfirm()}>确定将「{trashTarget?.name}」移入回收站吗？</Modal>
       {cloudDeleteTarget && (
         <CloudDeleteConfirmModal
           modName={cloudDeleteTarget.name}
@@ -1863,6 +1888,11 @@ export const ModsPage: React.FC<ModsPageProps> = ({
           <p className="text-xs text-text-muted leading-relaxed">
             仅删除云端备份，本地 Mod 文件保留。云端归档删除后无法恢复。
           </p>
+          {remoteDeleteTarget?.cloudStatus === 'archived' && (
+            <p className="text-xs text-text-muted leading-relaxed">
+              该 Mod 本地只剩骨架；删除云端归档后骨架会保留为普通本地目录，可自行清理。
+            </p>
+          )}
         </div>
       </Modal>
       <CloudBaseModConfirmModal

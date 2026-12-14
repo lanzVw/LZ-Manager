@@ -1295,6 +1295,11 @@ function setupIpc() {
           ? await removeLocalModDir(game, entry?.characterName || parsed.characterName, entry?.folderName || bareName)
           : false
       }
+      // 远端墓碑已提交；本地目录仍在时清掉 cloudArchive，
+      // 让残留骨架变成无云归属的普通目录，而不是继续指向已删除的 archiveId
+      if (game?.modFolderPath && localDir && localDeleted !== true) {
+        modEngine.clearCloudArchiveMeta(game.modFolderPath, parsed.characterName, bareName)
+      }
       broadcastCloudStateChanged({ gameId, reason: 'remote_deleted', affectedModIds: [modKey] })
       return cloudOk({
         deleted: true,
@@ -2142,17 +2147,21 @@ function setupIpc() {
   ipcMain.handle('mods:openCharacterFolder', (_, charName: string) => {
     const g = configStore.getActiveGame()
     if (!g || !g.modFolderPath) return { success: false, error: '未选择游戏或未配置Mod路径' }
-    const canonicalName = normalizeCharacterName(charName, g.id)
-    const charPath = path.join(g.modFolderPath, canonicalName)
-    if (!fs.existsSync(charPath)) {
+    // normalizeCharacterName 对未知名原样返回，必须再消毒并校验是否仍在 Mods 根内，
+    // 否则渲染进程传 "../.." 就能让主进程创建/打开盘上任意目录
+    const canonicalName = modEngine.sanitizePathSegment(normalizeCharacterName(charName, g.id))
+    if (!canonicalName) return { success: false, error: '无效的角色名称' }
+    const safeCharPath = resolvePathInsideRoot(g.modFolderPath, path.join(g.modFolderPath, canonicalName))
+    if (!safeCharPath) return { success: false, error: '非法角色目录路径' }
+    if (!fs.existsSync(safeCharPath)) {
       try {
-        fs.mkdirSync(charPath, { recursive: true })
+        fs.mkdirSync(safeCharPath, { recursive: true })
       } catch (err: any) {
         return { success: false, error: err.message }
       }
     }
-    shell.openPath(charPath)
-    return { success: true, path: charPath }
+    shell.openPath(safeCharPath)
+    return { success: true, path: safeCharPath }
   })
 
   ipcMain.handle('characters:getAvatars', (_, gameId?: string) => {

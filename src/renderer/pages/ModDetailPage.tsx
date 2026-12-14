@@ -67,6 +67,7 @@ import { GameBananaDetailDrawer } from '../components/GameBananaDetailDrawer'
 import { PersistValueControl } from '../components/PersistValueControl'
 import { CloudBaseModConfirmModal, CloudDeleteConfirmModal, type CloudDeleteMode } from '../components/CloudDeleteConfirmModal'
 import { useCloudModActions } from '../hooks/useCloudModActions'
+import { useCloud } from '../contexts/CloudContext'
 
 interface ModDetailPageProps {
   modFullPath: string
@@ -194,6 +195,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   const [cloudActionBusy, setCloudActionBusy] = useState<boolean>(false)
   const [baseModConfirmBusy, setBaseModConfirmBusy] = useState<boolean>(false)
   const cloudActions = useCloudModActions(activeGame?.id)
+  const cloudStateEvent = useCloud().lastStateEvent
   const [author, setAuthor] = useState<string>('')
   const [version, setVersion] = useState<string>('Version 1.0')
   const [description, setDescription] = useState<string>('')
@@ -358,6 +360,18 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
       }
     }
   }
+
+  // 云端任务结束 / 远端删档后主进程会广播状态；详情页若停在受影响的 Mod 上必须重载，
+  // 否则云端面板会一直显示过期的 cloudArchive。经 ref 调用避免把未 memo 的 loadDetails 放进依赖。
+  const loadDetailsRef = useRef(loadDetails)
+  loadDetailsRef.current = loadDetails
+  const detailModKey = details ? `${details.characterName}::${details.name}` : ''
+  useEffect(() => {
+    if (!cloudStateEvent || !detailModKey) return
+    if (activeGame?.id && cloudStateEvent.gameId !== activeGame.id) return
+    if (!cloudStateEvent.affectedModIds?.includes(detailModKey)) return
+    void loadDetailsRef.current()
+  }, [cloudStateEvent, detailModKey, activeGame?.id])
 
   // 切换外观分区
   const handleMoveSection = async (nextSecId: string) => {
@@ -2467,6 +2481,11 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           <p className="text-xs text-text-muted leading-relaxed">
             仅删除云端备份，本地 Mod 文件保留。云端归档删除后无法恢复。
           </p>
+          {cloudStatus === 'archived' && (
+            <p className="text-xs text-text-muted leading-relaxed">
+              该 Mod 本地只剩骨架；删除云端归档后骨架会保留为普通本地目录，可自行清理。
+            </p>
+          )}
         </div>
       </Modal>
 
