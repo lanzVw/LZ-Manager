@@ -17,8 +17,9 @@ import {
 
 const SECRET = '{{SECRET_7zq2m8vk}}'
 const WRONG_SECRET = '{{SECRET_k9v3x2tp}}'
-// 假 7za 依赖 shebang + 可执行位；Windows 上无法这样模拟，真实 7za.exe 行为留 M5 实机验证
+// 假 7za 依赖 shebang + 可执行位，Windows 上无法这样模拟；真实随包 7za.exe 的用例在文件末尾单独用 describeWin32
 const describePosix = process.platform === 'win32' ? describe.skip : describe
+const describeWin32 = process.platform === 'win32' ? describe : describe.skip
 
 const createdDirs: string[] = []
 let workRoot = ''
@@ -532,5 +533,39 @@ describe('cloud-archive-7z 密码与日志脱敏', () => {
     expect(sanitize7zArgs(['a', '-pTopSecret', '-mx=1'], ['TopSecret'])).toEqual([
       'a', '-p***', '-mx=1'
     ])
+  })
+})
+
+// win32 上的真实二进制回归门禁：真实随包 resources/binaries/7za.exe，不注入假 7za。
+// 夹具必须含业务文件（只有 mod.json 会被 CLOUD_NOTHING_TO_ARCHIVE 拦下）；21.07 在此
+// emoji 文件名夹具上以 exit 7 失败，26.06 才能通过，因此该用例能防止随包二进制回退。
+// 显式传绝对路径：resolve7zaPath 在 vitest 下会命中 cwd 相对候选，而 7za 子进程 cwd 是 modDir。
+describeWin32('cloud-archive-7z 随包 7za 真实打包（win32）', () => {
+  it('随包 7za 能打包含 emoji 文件名的业务资产并往返还原', async () => {
+    const bundled7za = path.resolve('resources', 'binaries', '7za.exe')
+    const modDir = makeMod('win32-emoji')
+    writeFileAt(modDir, 'mod.json', '{"name":"emoji"}')
+    writeFileAt(modDir, 'tags.json', '[]')
+    writeFileAt(modDir, 'main.ini', 'ini-payload')
+    const emojiRel = '贴图/表情😀-テスト.txt'
+    const emojiContent = 'emoji😀payload'
+    writeFileAt(modDir, emojiRel, emojiContent)
+
+    const archivePath = archivePathFor('win32-emoji.7z')
+    const packed = await packModArchive({
+      modDir, archivePath, password: SECRET, compressionLevel: 1, sevenZipPath: bundled7za
+    })
+
+    expect(packed.unpackedFileCount).toBe(2)
+    expect(packed.sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(fs.statSync(archivePath).size).toBeGreaterThan(0)
+
+    const stageDir = path.join(workRoot, 'stage-win32-emoji')
+    const extracted = await extractModArchive({
+      archivePath, stageDir, password: SECRET, sevenZipPath: bundled7za
+    })
+    expect(extracted.entriesCount).toBeGreaterThanOrEqual(4)
+    expect(fs.readFileSync(path.join(stageDir, emojiRel), 'utf8')).toBe(emojiContent)
+    expect(fs.readFileSync(path.join(stageDir, 'main.ini'), 'utf8')).toBe('ini-payload')
   })
 })
