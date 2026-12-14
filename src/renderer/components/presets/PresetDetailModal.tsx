@@ -183,6 +183,15 @@ export const PresetDetailModal: React.FC<PresetDetailModalProps> = ({
           <PlanStat label="引用失效" value={plan.missing.length} tone="text-danger" />
         </div>
 
+        {plan.archivedToRestore.length > 0 && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <span>
+              {plan.archivedToRestore.length} 个 Mod 已归档至云端，本地仅剩骨架。点「应用方案」后可选择先恢复再应用，或跳过这些 Mod。
+            </span>
+          </div>
+        )}
+
         {plan.missing.length > 0 && (
           <div className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] leading-relaxed text-danger">
             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />

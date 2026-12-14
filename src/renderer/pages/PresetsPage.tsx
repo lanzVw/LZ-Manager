@@ -1,15 +1,43 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Layers, Plus, Sliders } from 'lucide-react'
-import type { ModItem, Preset, PresetApplyMode } from '../../core/types'
+import type { ModItem, Preset, PresetApplyMode, PresetArchivedStrategy, PresetModRef, PresetRestoreFailure } from '../../core/types'
 import { planPresetApply, type PresetPlan } from '../../core/preset-plan'
 import { Button } from '../components/ui/Button'
 import { HoverHint } from '../components/ui/HoverHint'
 import { Modal } from '../components/ui/Modal'
 import { ScrollContainer } from '../components/ui/ScrollContainer'
+import { SegmentedControl, SegmentedControlItem } from '../components/ui/SegmentedControl'
 import { useToast } from '../components/ui/Toast'
 import { PresetCard } from '../components/presets/PresetCard'
 import { PresetDetailModal } from '../components/presets/PresetDetailModal'
 import { PresetEditorModal } from '../components/presets/PresetEditorModal'
+
+const ARCHIVED_STRATEGY_ITEMS: SegmentedControlItem<PresetArchivedStrategy>[] = [
+  { id: 'skip', label: '跳过已归档 Mod', hint: '不恢复云端归档，这些 Mod 保持现状' },
+  { id: 'restore-first', label: '先从云端恢复再应用', hint: '会联网逐个下载，耗时取决于归档体积' }
+]
+
+const modRefLabel = (ref: { characterName: string; modName: string }): string =>
+  `${ref.characterName}/${ref.modName}`
+
+/** 已归档项的处理结果必须和普通 Mod 的启停结果分开说明，否则界面会把「部分未处理」误报成完全成功 */
+const buildArchivedNote = (
+  skipped: PresetModRef[],
+  restoreFailed: PresetRestoreFailure[]
+): string => {
+  const parts: string[] = []
+  if (skipped.length > 0) {
+    parts.push(`已跳过 ${skipped.length} 个已归档 Mod：${skipped.map(modRefLabel).join('、')}`)
+  }
+  if (restoreFailed.length > 0) {
+    parts.push(
+      `恢复失败 ${restoreFailed.length} 个：${restoreFailed
+        .map((item) => `${modRefLabel(item)}（${item.error || item.errorCode || '云端恢复失败'}）`)
+        .join('；')}`
+    )
+  }
+  return parts.join(' · ')
+}
 
 interface PresetsPageProps {
   activeGame: any
@@ -35,6 +63,9 @@ export const PresetsPage: React.FC<PresetsPageProps> = ({
   const [overwriteTarget, setOverwriteTarget] = useState<Preset | null>(null)
   const [applyingId, setApplyingId] = useState<string | null>(null)
   const [mutatingId, setMutatingId] = useState<string | null>(null)
+  // 计划里有归档 Mod 时必须先让用户决定是否联网恢复；默认 skip，避免静默触发下载
+  const [strategyTarget, setStrategyTarget] = useState<{ preset: Preset; mode: PresetApplyMode; archivedCount: number } | null>(null)
+  const [archivedStrategy, setArchivedStrategy] = useState<PresetArchivedStrategy>('skip')
   const loadSeqRef = useRef(0)
 
   const gameId = activeGame?.id || ''
@@ -145,13 +176,27 @@ export const PresetsPage: React.FC<PresetsPageProps> = ({
     }
   }
 
-  const runApply = async (presetId: string, mode: PresetApplyMode, presetName: string) => {
+  const runApply = async (
+    presetId: string,
+    mode: PresetApplyMode,
+    presetName: string,
+    strategy: PresetArchivedStrategy
+  ) => {
     setApplyingId(presetId)
     try {
-      const res = await window.flairx.applyPreset(presetId, { mode })
+      const res = await window.flairx.applyPreset(presetId, { mode, archivedStrategy: strategy })
+      const skipped = res.skippedArchived || []
+      const restoreFailed = res.restoreFailed || []
       if (res.success) {
         const summary = `启用 ${res.enabled} 项 · 停用 ${res.disabled} 项`
-        if (res.missing.length > 0) {
+        const archivedNote = buildArchivedNote(skipped, restoreFailed)
+        if (restoreFailed.length > 0 || skipped.length > 0) {
+          const handledSummary = res.missing.length > 0 ? `${summary} · ${res.missing.length} 个引用不存在，已跳过` : summary
+          toast.warning(
+            `方案「${presetName}」已应用，但有 ${skipped.length + restoreFailed.length} 个归档 Mod 未处理`,
+            [handledSummary, archivedNote].filter(Boolean).join(' · ')
+          )
+        } else if (res.missing.length > 0) {
           toast.warning(
             `方案「${presetName}」已应用`,
             `${summary} · ${res.missing.length} 个引用不存在，已跳过`
@@ -161,7 +206,9 @@ export const PresetsPage: React.FC<PresetsPageProps> = ({
         }
         setDetailPresetId(null)
       } else {
-        toast.error('应用方案失败', res.message || '请稍后重试')
+        // success=false 也可能只是归档恢复失败；引擎返回的 message 不够逐项，补上逐项原因
+        const detail = buildArchivedNote(skipped, restoreFailed)
+        toast.error('应用方案失败', [res.message || '请稍后重试', detail].filter(Boolean).join(' · '))
       }
       await loadPresets()
       onRefreshMods()
@@ -170,6 +217,24 @@ export const PresetsPage: React.FC<PresetsPageProps> = ({
     } finally {
       setApplyingId(null)
     }
+  }
+
+  const requestApply = (preset: Preset, mode: PresetApplyMode, plan: PresetPlan) => {
+    if (plan.archivedToRestore.length > 0) {
+      // 详情弹窗先收起，避免策略弹窗叠在它上面；取消策略只取消本次应用
+      setDetailPresetId(null)
+      setArchivedStrategy('skip')
+      setStrategyTarget({ preset, mode, archivedCount: plan.archivedToRestore.length })
+      return
+    }
+    void runApply(preset.id, mode, preset.name, 'skip')
+  }
+
+  const handleStrategyConfirm = () => {
+    if (!strategyTarget) return
+    const { preset, mode } = strategyTarget
+    setStrategyTarget(null)
+    void runApply(preset.id, mode, preset.name, archivedStrategy)
   }
 
   const handleCardApply = (preset: Preset) => {
@@ -182,12 +247,12 @@ export const PresetsPage: React.FC<PresetsPageProps> = ({
       setDetailPresetId(preset.id)
       return
     }
-    void runApply(preset.id, 'replace', preset.name)
+    requestApply(preset, 'replace', plan)
   }
 
   const handleDetailApply = (mode: PresetApplyMode) => {
     if (!detailPreset) return
-    void runApply(detailPreset.id, mode, detailPreset.name)
+    requestApply(detailPreset, mode, planPresetApply(detailPreset, modsData, mode))
   }
 
   const handleDuplicate = async (preset: Preset) => {
@@ -354,6 +419,37 @@ export const PresetsPage: React.FC<PresetsPageProps> = ({
         onRefreshMods={onRefreshMods}
         onApply={handleDetailApply}
       />
+
+      <Modal
+        isOpen={strategyTarget !== null}
+        onClose={() => {
+          if (applyingId) return
+          setStrategyTarget(null)
+        }}
+        onConfirm={handleStrategyConfirm}
+        title="存在已归档的 Mod"
+        confirmText="应用方案"
+        cancelText="取消"
+        loading={applyingId !== null && applyingId === strategyTarget?.preset.id}
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-text-muted leading-relaxed">
+            方案「{strategyTarget?.preset.name}」中有 {strategyTarget?.archivedCount} 个 Mod 已归档至云端，本地仅剩骨架，直接启用会是空壳。
+          </p>
+          <SegmentedControl<PresetArchivedStrategy>
+            items={ARCHIVED_STRATEGY_ITEMS}
+            value={archivedStrategy}
+            onChange={setArchivedStrategy}
+            size="sm"
+            fullWidth
+          />
+          <p className="text-xs text-text-muted leading-relaxed">
+            {archivedStrategy === 'restore-first'
+              ? '将逐个从云端恢复这些 Mod，再按方案应用；恢复失败的项会单独提示，其余 Mod 仍会照常应用。'
+              : '这些 Mod 会保持归档状态，本次应用不会改动它们。'}
+          </p>
+        </div>
+      </Modal>
 
       <Modal
         isOpen={overwriteTarget !== null}
