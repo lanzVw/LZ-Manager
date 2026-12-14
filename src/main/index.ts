@@ -2343,7 +2343,15 @@ function setupIpc() {
   })
 
   ipcMain.handle('mods:openFolder', (_, modFullPath: string) => {
-    return shell.openPath(modFullPath)
+    // 渲染进程可以传任意字符串；只放行任一游戏 Mods 目录内部的路径，
+    // 否则 shell.openPath 会变成打开磁盘任意位置（甚至可执行文件）的入口
+    const game = findGameForModPath(modFullPath)
+    const safePath = game ? resolvePathInsideRoot(game.modFolderPath, modFullPath) : null
+    if (!safePath) {
+      console.warn('[LZ Main] mods:openFolder rejected')
+      return '拒绝打开：路径不在任何游戏的 Mods 目录内'
+    }
+    return shell.openPath(safePath)
   })
 
   ipcMain.handle('mods:setAsCover', (_, modFullPath: string, imagePath: string) => {

@@ -3,6 +3,8 @@ import {
   AlertOctagon,
   AlertTriangle,
   ArrowUpCircle,
+  Cloud,
+  CloudOff,
   FolderInput,
   Image as ImageIcon,
   Layers,
@@ -10,11 +12,30 @@ import {
   XCircle,
   Zap
 } from 'lucide-react'
-import { ModConflictSummary, AppearanceSection } from '../../../core/types'
+import { ModConflictSummary, AppearanceSection, CloudQueueTask } from '../../../core/types'
 import { toFileUrl } from '../../utils/fileUrl'
 import { Card } from '../ui/Card'
+import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Select } from '../ui/Select'
+
+// 进度条只展示非终态任务；文案与主进程 phase 一一对应，缺项时回退显示原始 phase
+const CLOUD_PHASE_LABELS: Record<string, string> = {
+  queued: '排队中',
+  paused_by_game: '游戏运行中已暂停',
+  preflight: '预检查中',
+  packing: '打包中',
+  uploading: '上传中',
+  finalizing: '收尾中',
+  downloading: '下载中',
+  verifying: '校验中',
+  extracting: '解压中',
+  swapping: '交换中',
+  committing_manifest: '提交清单',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消'
+}
 
 export interface ModCardProps {
   mod: any
@@ -24,6 +45,9 @@ export interface ModCardProps {
   selectedChar: string
   sections: AppearanceSection[]
   pinned?: boolean
+  /** 由列表页统一从 useCloudModActions 取一次后下发，避免每张卡片各自订阅云任务表 */
+  activeTask?: CloudQueueTask
+  onCancelCloudTask?: (taskId: string) => void
   onContextMenu?: (event: React.MouseEvent) => void
   onSelect: (modFullPath: string) => void
   onToggle: (charName: string, modName: string, currentState: boolean) => void
@@ -40,6 +64,8 @@ const ModCardBase: React.FC<ModCardProps> = ({
   selectedChar,
   sections,
   pinned,
+  activeTask,
+  onCancelCloudTask,
   onContextMenu,
   onSelect,
   onToggle,
@@ -112,6 +138,26 @@ const ModCardBase: React.FC<ModCardProps> = ({
               <Layers className="w-3 h-3" />
               <span>基底 Mod</span>
             </div>
+          )}
+          {mod.cloudStatus === 'archived' && (
+            <Badge
+              variant="primary"
+              className="shadow-xs"
+              title="本地仅保留轻量骨架，完整文件保存在云端"
+            >
+              <CloudOff className="w-3 h-3" />
+              已归档
+            </Badge>
+          )}
+          {mod.cloudStatus === 'local_synced' && (
+            <Badge
+              variant="success"
+              className="shadow-xs"
+              title="本地文件完整，云端已有对应备份"
+            >
+              <Cloud className="w-3 h-3" />
+              云端备份
+            </Badge>
           )}
         </div>
 
@@ -225,6 +271,42 @@ const ModCardBase: React.FC<ModCardProps> = ({
             <FolderInput className="w-3.5 h-3.5 text-primary align-neg-125" />
           </button>
         </div>
+
+        {/* 云任务进度：列表页通过 activeTask 下发，终态任务不会传进来 */}
+        {activeTask && (
+          <div
+            className="space-y-1 border-t border-black/[0.05] dark:border-white/[0.06] pt-1.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px] text-text-muted">
+              <span className="flex items-center space-x-1 min-w-0">
+                <Cloud className="w-3 h-3 shrink-0 text-primary" />
+                <span className="truncate">
+                  {CLOUD_PHASE_LABELS[activeTask.phase] || activeTask.phase}
+                </span>
+              </span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                <span className="tabular-nums-strict">{Math.round(activeTask.percent)}%</span>
+                {onCancelCloudTask && (
+                  <button
+                    type="button"
+                    onClick={() => onCancelCloudTask(activeTask.taskId)}
+                    className="text-danger hover:underline cursor-pointer"
+                    title="取消该云端任务（交换窗口内的取消可能被延后处理）"
+                  >
+                    取消
+                  </button>
+                )}
+              </span>
+            </div>
+            <div className="h-1 rounded-full bg-black/[0.06] dark:bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full bg-primary transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, activeTask.percent))}%` }}
+              />
+            </div>
+          </div>
+        )}
       </div>
     </Card>
   )

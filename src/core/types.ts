@@ -702,6 +702,10 @@ export interface RemoveModDirectoryResult {
   success: boolean
   recycled?: boolean
   error?: string
+  /** 主进程云拦截时透出的错误码（MOD_CLOUD_DELETE_CONFIRM_REQUIRED 等），前端据此切换二选一弹窗 */
+  errorCode?: string
+  /** 主进程要求先确认云端备份去留，前端不得直接提示失败 */
+  needsCloudConfirm?: boolean
 }
 
 // ---------------------------------------------------------------------------

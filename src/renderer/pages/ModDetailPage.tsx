@@ -39,7 +39,11 @@ import {
   Wrench,
   History,
   Play,
-  Pencil
+  Pencil,
+  Cloud,
+  CloudOff,
+  CloudUpload,
+  CloudDownload
 } from 'lucide-react'
 import { parseIniHotkeys, ParsedHotkey } from '../overlay/iniParser'
 import { getHotkeyDescription, getHotkeyTypeLabel, isModifierKey, isNonKeyboardHotkey } from '../overlay/hotkeyPresentation'
@@ -61,6 +65,8 @@ import { SegmentedControl } from '../components/ui/SegmentedControl'
 import { useToast } from '../components/ui/Toast'
 import { GameBananaDetailDrawer } from '../components/GameBananaDetailDrawer'
 import { PersistValueControl } from '../components/PersistValueControl'
+import { CloudBaseModConfirmModal, CloudDeleteConfirmModal, type CloudDeleteMode } from '../components/CloudDeleteConfirmModal'
+import { useCloudModActions } from '../hooks/useCloudModActions'
 
 interface ModDetailPageProps {
   modFullPath: string
@@ -183,6 +189,11 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   const [deleteImageTarget, setDeleteImageTarget] = useState<string | null>(null)
   const [showDeleteModModal, setShowDeleteModModal] = useState<boolean>(false)
   const [deletingMod, setDeletingMod] = useState<boolean>(false)
+  const [showCloudDeleteModal, setShowCloudDeleteModal] = useState<boolean>(false)
+  const [showDeleteRemoteModal, setShowDeleteRemoteModal] = useState<boolean>(false)
+  const [cloudActionBusy, setCloudActionBusy] = useState<boolean>(false)
+  const [baseModConfirmBusy, setBaseModConfirmBusy] = useState<boolean>(false)
+  const cloudActions = useCloudModActions(activeGame?.id)
   const [author, setAuthor] = useState<string>('')
   const [version, setVersion] = useState<string>('Version 1.0')
   const [description, setDescription] = useState<string>('')
@@ -979,6 +990,10 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         } else {
           onBack()
         }
+      } else if (res?.needsCloudConfirm || res?.errorCode === 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED') {
+        // 详情加载后云端元数据可能已被其他窗口改动，主进程拦截时改走二选一，不提示失败
+        setShowDeleteModModal(false)
+        setShowCloudDeleteModal(true)
       } else {
         toast.error('删除模组失败', res?.error || '无法删除模组文件夹')
       }
@@ -986,6 +1001,75 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
       toast.error('删除异常', err.message || '操作失败')
     } finally {
       setDeletingMod(false)
+    }
+  }
+
+  // 详情接口不返回列表页的 cloudStatus，云端状态投影在 mod.json 的 cloudArchive.status 上
+  const cloudStatus = details?.cloudArchive?.status
+  const cloudTarget = details
+    ? { characterName: details.characterName, modName: details.name, cloudStatus }
+    : null
+  const cloudTask = details ? cloudActions.taskForMod(details.characterName, details.name) : undefined
+
+  const handleCloudDeleteMod = async (mode: CloudDeleteMode) => {
+    if (!details || cloudActionBusy) return
+    setCloudActionBusy(true)
+    try {
+      const res = await window.lz.deleteMod(modFullPath, { cloudDeleteMode: mode })
+      if (res?.success) {
+        toast.success(
+          '模组已删除',
+          mode === 'local_and_remote'
+            ? `${details.name} 的本地文件与云端归档均已删除`
+            : `${details.name} 已移入回收站，云端归档保留`
+        )
+        setShowCloudDeleteModal(false)
+        if (onDeleteSuccess) {
+          onDeleteSuccess()
+        } else {
+          onBack()
+        }
+      } else {
+        toast.error('删除模组失败', res?.error || '无法删除模组文件夹')
+      }
+    } catch (err: any) {
+      toast.error('删除异常', err.message || '操作失败')
+    } finally {
+      setCloudActionBusy(false)
+    }
+  }
+
+  const handleCloudArchiveAction = async (mode: 'archive' | 'restore') => {
+    if (!cloudTarget || cloudActionBusy) return
+    setCloudActionBusy(true)
+    try {
+      const result = mode === 'archive'
+        ? await cloudActions.archive(cloudTarget)
+        : await cloudActions.restore(cloudTarget)
+      if (result.ok) {
+        toast.success(mode === 'archive' ? '已开始云端归档' : '已开始从云端恢复')
+      } else {
+        toast.error('云端操作失败', result.message)
+      }
+    } finally {
+      setCloudActionBusy(false)
+    }
+  }
+
+  const handleDeleteRemoteArchive = async () => {
+    if (!cloudTarget || cloudActionBusy) return
+    setCloudActionBusy(true)
+    try {
+      const result = await cloudActions.deleteRemote(cloudTarget, false)
+      if (result.ok) {
+        toast.success('已删除云端归档，本地文件保留')
+        setShowDeleteRemoteModal(false)
+        await loadDetails()
+      } else {
+        toast.error('删除云端归档失败', result.message)
+      }
+    } finally {
+      setCloudActionBusy(false)
     }
   }
 
@@ -1228,7 +1312,11 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
             <Button
               variant="secondary"
               size="md"
-              onClick={() => setShowDeleteModModal(true)}
+              onClick={() => {
+                // 云端 Mod 的本地/远端去留由同一个弹窗一次决定，不再叠加普通删除确认
+                if (details?.cloudArchive?.status) setShowCloudDeleteModal(true)
+                else setShowDeleteModModal(true)
+              }}
               className="border-border hover:border-danger/40 hover:bg-danger/10 hover:text-danger text-text-muted transition-colors cursor-pointer"
               title="将该模组目录安全移至 Windows 回收站"
               icon={<Trash2 className="w-4 h-4 text-danger/80" />}
@@ -1271,6 +1359,56 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         {/* Tab 1: 模组规格与封面 (主 Tab) */}
         {activeDetailTab === 'overview' && (
           <div className="space-y-6 animate-in fade-in duration-fast">
+            {/* 云端冷归档状态与动作 */}
+            <div className="p-4 rounded-card bg-surface border border-black/[0.06] dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-cds-sm">
+              <div className="flex items-start space-x-3 min-w-0">
+                <div className="p-2 rounded-control bg-primary/10 text-primary border border-primary/20 shrink-0">
+                  <Cloud className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold text-text tracking-wide flex items-center gap-2">
+                    <span>云端冷归档</span>
+                    {cloudStatus === 'archived' && <Badge variant="primary">已归档</Badge>}
+                    {cloudStatus === 'local_synced' && <Badge variant="success">云端备份</Badge>}
+                  </h3>
+                  <p className="text-[11px] text-text-muted mt-1 leading-relaxed">
+                    {cloudTask
+                      ? `云端任务进行中 · ${Math.round(cloudTask.percent)}%`
+                      : cloudStatus === 'archived'
+                        ? '本地仅保留轻量骨架，完整文件保存在云端，需要时可直接恢复。'
+                        : cloudStatus === 'local_synced'
+                          ? '本地文件完整，云端已有对应备份；再次归档会重新上传当前文件。'
+                          : '尚未归档。归档后可将完整文件移至云端，本机只保留骨架。'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={cloudActionBusy}
+                  disabled={Boolean(cloudTask)}
+                  onClick={() => void handleCloudArchiveAction(cloudStatus === 'archived' ? 'restore' : 'archive')}
+                  icon={cloudStatus === 'archived'
+                    ? <CloudDownload className="w-3.5 h-3.5" />
+                    : <CloudUpload className="w-3.5 h-3.5" />}
+                >
+                  {cloudStatus === 'archived' ? '从云端恢复' : cloudStatus === 'local_synced' ? '重新归档' : '云端归档'}
+                </Button>
+                {cloudStatus && (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={Boolean(cloudTask) || cloudActionBusy}
+                    onClick={() => setShowDeleteRemoteModal(true)}
+                    icon={<CloudOff className="w-3.5 h-3.5" />}
+                  >
+                    删除云端归档
+                  </Button>
+                )}
+              </div>
+            </div>
+
             {/* Conflict Diagnostic Banner */}
             {conflictSummary && (
           <div className="p-4 rounded-card bg-danger/10 border border-danger/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
@@ -2301,6 +2439,53 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           </p>
         </div>
       </Modal>
+
+      {showCloudDeleteModal && details && (
+        <CloudDeleteConfirmModal
+          modName={details.name}
+          archived={cloudStatus === 'archived'}
+          busy={cloudActionBusy}
+          onCancel={() => { if (!cloudActionBusy) setShowCloudDeleteModal(false) }}
+          onChoose={(mode) => { void handleCloudDeleteMod(mode) }}
+        />
+      )}
+
+      <Modal
+        isOpen={showDeleteRemoteModal}
+        onClose={() => { if (!cloudActionBusy) setShowDeleteRemoteModal(false) }}
+        title="删除云端归档"
+        variant="danger"
+        confirmText="删除云端归档"
+        cancelText="取消"
+        loading={cloudActionBusy}
+        onConfirm={handleDeleteRemoteArchive}
+      >
+        <div className="space-y-2">
+          <p className="text-sm text-text leading-relaxed">
+            确定删除「<strong className="text-primary font-bold font-mono">{details?.name}</strong>」的云端归档吗？
+          </p>
+          <p className="text-xs text-text-muted leading-relaxed">
+            仅删除云端备份，本地 Mod 文件保留。云端归档删除后无法恢复。
+          </p>
+        </div>
+      </Modal>
+
+      <CloudBaseModConfirmModal
+        confirm={cloudActions.baseModConfirm}
+        busy={baseModConfirmBusy}
+        onCancel={cloudActions.dismissBaseModConfirm}
+        onConfirm={async () => {
+          if (baseModConfirmBusy) return
+          setBaseModConfirmBusy(true)
+          try {
+            const result = await cloudActions.confirmBaseMod()
+            if (result.ok) toast.success('已确认停用基底 Mod，开始归档')
+            else toast.error('归档失败', result.message)
+          } finally {
+            setBaseModConfirmBusy(false)
+          }
+        }}
+      />
 
       {/* Move Mod Modal */}
       {details && (

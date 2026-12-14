@@ -15,6 +15,7 @@ import { formatFileSize } from '../utils/gamebanana-format'
 import { Badge } from './ui/Badge'
 import { Button } from './ui/Button'
 import { Modal } from './ui/Modal'
+import { CloudDeleteConfirmModal, type CloudDeleteMode } from './CloudDeleteConfirmModal'
 import { ScrollContainer } from './ui/ScrollContainer'
 import { SegmentedControl } from './ui/SegmentedControl'
 import { useToast } from './ui/Toast'
@@ -63,6 +64,8 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
   const [filterTab, setFilterTab] = useState<StorageFilterTab>('all')
   const [showWarnings, setShowWarnings] = useState<boolean>(false)
   const [showCharTotals, setShowCharTotals] = useState<boolean>(true)
+  // 云端备份的本地/远端去留二选一；与 reducer 的 deleteTarget 分开，避免两层确认同时存在
+  const [cloudDeleteTarget, setCloudDeleteTarget] = useState<ModStorageEntry | null>(null)
 
   const scanSeqRef = useRef<number>(0)
   const deleteSeqRef = useRef<number>(0)
@@ -174,15 +177,14 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
     onSelectMod(entry.fullPath)
   }
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleting || scanning) return
-    const target = deleteTarget
-    if (isEntryExpired(target)) {
-      dispatch({ type: 'CLOSE_DELETE_CONFIRM' })
-      toast.warning('快照已过期', '该 Mod 路径已变更或已被移除，请先重新扫描')
-      return
-    }
-
+  /**
+   * 统一执行回收站删除。云端 Mod 未指定 cloudDeleteMode 时主进程会返回 needsCloudConfirm，
+   * 这里不提示失败，交给调用方切换到二选一弹窗后带 mode 重试。
+   */
+  const executeTrash = async (
+    target: ModStorageEntry,
+    cloudDeleteMode?: CloudDeleteMode
+  ): Promise<'success' | 'error' | 'needs_cloud'> => {
     const delSeq = ++deleteSeqRef.current
     const scanSeqAtStart = state.scanSeq
     const gameIdAtStart = activeGameId
@@ -195,13 +197,16 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
     })
 
     try {
-      const res = await window.flairx.trashMod(target.fullPath)
+      const res = await window.flairx.trashMod(
+        target.fullPath,
+        cloudDeleteMode ? { cloudDeleteMode } : undefined
+      )
       if (
         delSeq !== deleteSeqRef.current ||
         scanSeqAtStart !== scanSeqRef.current ||
         activeGameIdRef.current !== gameIdAtStart
       ) {
-        return
+        return 'error'
       }
       if (res?.success) {
         dispatch({
@@ -216,20 +221,53 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
           `${target.characterName} / ${target.modName}（建议重新扫描以更新统计）`
         )
         onRefreshMods()
-      } else {
-        dispatch({ type: 'DELETE_ERROR', delSeq, gameId: gameIdAtStart })
-        toast.error('移入回收站失败', res?.error || '未能移入系统回收站，目录已保留')
+        return 'success'
       }
+      dispatch({ type: 'DELETE_ERROR', delSeq, gameId: gameIdAtStart })
+      if (res?.needsCloudConfirm || res?.errorCode === 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED') {
+        return 'needs_cloud'
+      }
+      toast.error('移入回收站失败', res?.error || '未能移入系统回收站，目录已保留')
+      return 'error'
     } catch (err: any) {
       if (
         delSeq !== deleteSeqRef.current ||
         activeGameIdRef.current !== gameIdAtStart
       ) {
-        return
+        return 'error'
       }
       dispatch({ type: 'DELETE_ERROR', delSeq, gameId: gameIdAtStart })
       toast.error('移入回收站失败', err?.message || String(err))
+      return 'error'
     }
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting || scanning) return
+    const target = deleteTarget
+    if (isEntryExpired(target)) {
+      dispatch({ type: 'CLOSE_DELETE_CONFIRM' })
+      toast.warning('快照已过期', '该 Mod 路径已变更或已被移除，请先重新扫描')
+      return
+    }
+
+    const outcome = await executeTrash(target)
+    if (outcome === 'needs_cloud') {
+      dispatch({ type: 'CLOSE_DELETE_CONFIRM' })
+      setCloudDeleteTarget(target)
+    }
+  }
+
+  const handleCloudConfirmDelete = async (mode: CloudDeleteMode) => {
+    if (!cloudDeleteTarget || deleting) return
+    const target = cloudDeleteTarget
+    if (isEntryExpired(target)) {
+      setCloudDeleteTarget(null)
+      toast.warning('快照已过期', '该 Mod 路径已变更或已被移除，请先重新扫描')
+      return
+    }
+    const outcome = await executeTrash(target, mode)
+    if (outcome === 'success' || outcome === 'error') setCloudDeleteTarget(null)
   }
 
   const renderEntryRow = (entry: ModStorageEntry, keySuffix: string = '') => {
@@ -350,7 +388,9 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
                 size="xs"
                 onClick={(e) => {
                   e.stopPropagation()
-                  dispatch({ type: 'OPEN_DELETE_CONFIRM', entry })
+                  // 已归档条目本地只剩骨架，直接进入云端二选一，避免先弹一次普通确认再被主进程拦截
+                  if (entry.cloudArchived) setCloudDeleteTarget(entry)
+                  else dispatch({ type: 'OPEN_DELETE_CONFIRM', entry })
                 }}
                 disabled={scanning || deleting}
                 title="将该 Mod 移入系统回收站（需二次确认，失败绝不永久删除）"
@@ -621,6 +661,15 @@ export const StorageHealthModal: React.FC<StorageHealthModalProps> = ({
             : undefined
         }
       />
+      {cloudDeleteTarget && (
+        <CloudDeleteConfirmModal
+          modName={`${cloudDeleteTarget.characterName} / ${cloudDeleteTarget.modName}`}
+          archived={Boolean(cloudDeleteTarget.cloudArchived)}
+          busy={deleting}
+          onCancel={() => { if (!deleting) setCloudDeleteTarget(null) }}
+          onChoose={(mode) => { void handleCloudConfirmDelete(mode) }}
+        />
+      )}
     </>
   )
 }
