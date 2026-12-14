@@ -184,15 +184,24 @@ export function normalizeHrefPath(href: string): string {
   return decodeURIComponent(pathOnly).replace(/\/+$/, '') || '/'
 }
 
-/** openlist_115 按包体估算收尾等待，standard_webdav 固定 2 分钟 */
+/**
+ * 收尾等待按包体估算：openlist_115 沿用 [10min, 60min] 夹取；
+ * standard_webdav 以调用方的固定值（默认 120s）为下限，大包按同一吞吐估算放宽到上限。
+ *
+ * 为什么 standard 也要放宽：OpenList+115 接入时 backendProfile 常是 standard_webdav，
+ * 实测 308MB 包体送完后收尾约 118s，紧贴 120s 上限会偶发 finalize timeout。
+ * 小包不套用 FINALIZE_TIMEOUT_MIN_MS——把 120s 抬到 600s 只会让真正卡死的上传白等 10 分钟。
+ */
 export function computeFinalizeTimeoutMs(
   backendProfile: CloudBackendProfile,
   totalBytes: number,
   standardFinalizeTimeoutMs: number = DEFAULT_STANDARD_FINALIZE_TIMEOUT_MS
 ): number {
-  if (backendProfile !== 'openlist_115') return standardFinalizeTimeoutMs
   const estimated = Math.ceil(totalBytes / OPENLIST_SUSTAINED_BYTES_PER_SECOND) * 1000
-  return Math.min(FINALIZE_TIMEOUT_MAX_MS, Math.max(FINALIZE_TIMEOUT_MIN_MS, estimated))
+  if (backendProfile === 'openlist_115') {
+    return Math.min(FINALIZE_TIMEOUT_MAX_MS, Math.max(FINALIZE_TIMEOUT_MIN_MS, estimated))
+  }
+  return Math.max(standardFinalizeTimeoutMs, Math.min(FINALIZE_TIMEOUT_MAX_MS, estimated))
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -334,7 +343,7 @@ export class CloudWebDavClient {
   private options: CloudWebDavClientOptions
   private transport: WebDavTransportDeps
   private supportsMove: boolean
-  /** 本实例已确认存在的父集合（相对 buildUrl 根），避免每次 PUT 重复 MKCOL */
+  /** 本实例已确认存在的集合（相对 webdavUrl 根，含 remoteBasePath 各段），避免每次 PUT 重复 MKCOL */
   private ensuredCollections = new Set<string>()
 
   constructor(options: CloudWebDavClientOptions) {
@@ -358,17 +367,21 @@ export class CloudWebDavClient {
 
   /**
    * WebDAV 不会为 PUT 隐式创建目录：目标集合不存在时服务端返回 409
-   * （OpenList+115 实测，单段只建子集合同样 409）。因此按相对路径逐段 MKCOL，
-   * 405/301 由 mkcol() 视为已存在；其余失败照常抛出，不能吞成上传成功。
+   * （OpenList+115 实测，单段只建子集合同样 409）。因此从 webdavUrl 根开始逐段 MKCOL，
+   * remoteBasePath 自身也包含在内——全新远端根不会被服务端自动创建，漏建时首个 MKCOL/PUT 即 409。
+   * 根层级必须走 buildRootUrl，不能经 buildUrl 再拼一次 remoteBasePath。
+   * 405/301 由 mkcol 视为已存在；其余失败照常抛出，不能吞成上传成功。
    */
   private async ensureParentCollections(relPath: string): Promise<void> {
-    const segments = relPath.split('/').filter(Boolean)
-    if (segments.length <= 1) return
+    const baseSegments = this.options.remoteBasePath.split('/').filter(Boolean)
+    const relSegments = relPath.split('/').filter(Boolean)
+    // 最后一段是文件本身，只创建父集合
+    const segments = [...baseSegments, ...relSegments.slice(0, -1)]
     let prefix = ''
-    for (let i = 0; i < segments.length - 1; i += 1) {
-      prefix = prefix ? `${prefix}/${segments[i]}` : segments[i]
+    for (const segment of segments) {
+      prefix = prefix ? `${prefix}/${segment}` : segment
       if (this.ensuredCollections.has(prefix)) continue
-      await this.mkcol(prefix)
+      await this.mkcolFromRoot(prefix)
       this.ensuredCollections.add(prefix)
     }
   }
@@ -467,7 +480,16 @@ export class CloudWebDavClient {
   }
 
   public async mkcol(relPath: string): Promise<boolean> {
-    const res = await this.sendWithRedirects(this.buildUrl(relPath), {
+    return this.sendMkcol(this.buildUrl(relPath))
+  }
+
+  /** 相对 webdavUrl 根建集合：remoteBasePath 各段自身的创建不能经 buildUrl 二次拼接 */
+  private async mkcolFromRoot(rootRelPath: string): Promise<boolean> {
+    return this.sendMkcol(this.buildRootUrl(rootRelPath))
+  }
+
+  private async sendMkcol(url: string): Promise<boolean> {
+    const res = await this.sendWithRedirects(url, {
       method: 'MKCOL',
       headers: { 'Content-Length': '0' }
     })
@@ -521,20 +543,23 @@ export class CloudWebDavClient {
       }
       push('url', true, directLoopback ? 'loopback 直连' : '代理策略已解析')
 
+      const baseParts = this.options.remoteBasePath.split('/').filter(Boolean)
       const baseEntries = await this.propfind('', '0')
       if (baseEntries.length === 0) {
-        const parts = this.options.remoteBasePath.split('/').filter(Boolean)
         let current: string[] = []
-        for (const part of parts) {
+        for (const part of baseParts) {
           current = [...current, part]
-          const created = await this.sendWithRedirects(this.buildRootUrl(...current), {
-            method: 'MKCOL',
-            headers: { 'Content-Length': '0' }
-          })
-          if (!(created.statusCode >= 200 && created.statusCode < 300) &&
-              created.statusCode !== 405 && created.statusCode !== 301) {
-            this.ensureSuccess(created, 'MKCOL')
-          }
+          const prefix = current.join('/')
+          await this.mkcolFromRoot(prefix)
+          this.ensuredCollections.add(prefix)
+        }
+      } else {
+        // 基址已存在：WebDAV 中集合存在必然带父集合，整条链记入缓存，
+        // 否则后续 putText 探针会再对 remoteBasePath 发一次多余的 MKCOL
+        let current: string[] = []
+        for (const part of baseParts) {
+          current = [...current, part]
+          this.ensuredCollections.add(current.join('/'))
         }
       }
       push('base-directory', true)

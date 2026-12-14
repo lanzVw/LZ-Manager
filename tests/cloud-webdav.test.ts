@@ -376,7 +376,22 @@ describe('传输底座 (T5)', () => {
     expect(computeFinalizeTimeoutMs('openlist_115', twoGb)).toBeGreaterThan(600_000)
     expect(computeFinalizeTimeoutMs('openlist_115', twoGb)).toBeLessThan(3_600_000)
     expect(computeFinalizeTimeoutMs('openlist_115', tenGb)).toBe(3_600_000)
-    expect(computeFinalizeTimeoutMs('standard_webdav', twoGb, 120_000)).toBe(120_000)
+  })
+
+  it('standard_webdav 小包保持固定收尾时间，大包按包体放宽', () => {
+    const fourMb = 4 * 1024 * 1024
+    const threeHundredTwentyMb = 320 * 1024 * 1024
+    const tenGb = 10 * 1024 * 1024 * 1024
+
+    // 小包：估算低于固定值，不应被 FINALIZE_TIMEOUT_MIN_MS 抬到 10 分钟
+    expect(computeFinalizeTimeoutMs('standard_webdav', fourMb)).toBe(120_000)
+    expect(computeFinalizeTimeoutMs('standard_webdav', 0, 80)).toBe(80)
+
+    // 大包：等于按 1.5MiB/s 估算并夹取到上限的结果
+    const estimated = Math.ceil(threeHundredTwentyMb / (1.5 * 1024 * 1024)) * 1000
+    expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBe(estimated)
+    expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBeGreaterThan(120_000)
+    expect(computeFinalizeTimeoutMs('standard_webdav', tenGb)).toBe(3_600_000)
   })
 
   it('clears the send stall timer before waiting for the finalize response', async () => {
@@ -599,8 +614,8 @@ describe('传输底座 (T5)', () => {
 })
 
 /** 严格父集合校验：未建集合内的 PUT/MKCOL 一律 409，复现 OpenList+115 的真实行为 */
-function createStrictParentDav() {
-  const collections = new Set<string>(['/LZManagerArchive'])
+function createStrictParentDav(initialCollections: string[] = ['/LZManagerArchive']) {
+  const collections = new Set<string>(initialCollections)
   const files = new Map<string, Buffer>()
   const parentOf = (url: string) => url.slice(0, url.lastIndexOf('/')) || '/'
   return {
@@ -654,7 +669,12 @@ describe('父集合预创建（409 修复）', () => {
     await client.putFile('zzz/blobs/a.7z', localFile)
 
     const mkcols = server.records.filter((record) => record.method === 'MKCOL').map((record) => record.url)
-    expect(mkcols).toEqual(['/LZManagerArchive/zzz', '/LZManagerArchive/zzz/blobs'])
+    // remoteBasePath 自身也逐段确认（已存在时服务端回 405）；全新远端根靠这一步才不会 409
+    expect(mkcols).toEqual([
+      '/LZManagerArchive',
+      '/LZManagerArchive/zzz',
+      '/LZManagerArchive/zzz/blobs'
+    ])
     const putIndex = server.records.findIndex((record) => record.method === 'PUT')
     const lastMkcolIndex = server.records.map((record) => record.method).lastIndexOf('MKCOL')
     expect(putIndex).toBeGreaterThan(lastMkcolIndex)
@@ -665,7 +685,7 @@ describe('父集合预创建（409 修复）', () => {
     fs.writeFileSync(secondFile, Buffer.from('second-blob'))
     await client.putFile('zzz/blobs/b.7z', secondFile)
     // 集合已确认存在时不再重复请求
-    expect(server.records.filter((record) => record.method === 'MKCOL')).toHaveLength(2)
+    expect(server.records.filter((record) => record.method === 'MKCOL')).toHaveLength(3)
   })
 
   it('putText 写清单前创建 <gameId> 集合', async () => {
@@ -676,10 +696,44 @@ describe('父集合预创建（409 修复）', () => {
     await client.putText('zzz/manifest.json', '{"schemaVersion":1,"entries":{}}', 'application/json')
 
     expect(server.records.map((record) => `${record.method} ${record.url}`)).toEqual([
+      'MKCOL /LZManagerArchive',
       'MKCOL /LZManagerArchive/zzz',
       'PUT /LZManagerArchive/zzz/manifest.json'
     ])
     expect(dav.files.get('/LZManagerArchive/zzz/manifest.json')!.toString('utf8'))
+      .toBe('{"schemaVersion":1,"entries":{}}')
+  })
+
+  it('全新远端根：putFile 先建根自身再建 gameId/blobs，随后 PUT 成功', async () => {
+    const dav = createStrictParentDav(['/'])
+    const server = await startServer(dav.handler)
+    const dir = tempDir('lz-cloud-fresh-root-')
+    const localFile = path.join(dir, 'blob.7z')
+    const payload = Buffer.from('fresh-root-payload')
+    fs.writeFileSync(localFile, payload)
+    const client = makeClient(server.url, { remoteBasePath: '/fresh-root' })
+
+    await client.putFile('zzz/blobs/a.7z', localFile)
+
+    expect(server.records.filter((record) => record.method === 'MKCOL').map((record) => record.url))
+      .toEqual(['/fresh-root', '/fresh-root/zzz', '/fresh-root/zzz/blobs'])
+    expect(dav.files.get('/fresh-root/zzz/blobs/a.7z')!.equals(payload)).toBe(true)
+  })
+
+  it('全新多段远端根：putText 先逐段建根再写清单', async () => {
+    const dav = createStrictParentDav(['/'])
+    const server = await startServer(dav.handler)
+    const client = makeClient(server.url, { remoteBasePath: '/a/b' })
+
+    await client.putText('zzz/manifest.json', '{"schemaVersion":1,"entries":{}}', 'application/json')
+
+    expect(server.records.map((record) => `${record.method} ${record.url}`)).toEqual([
+      'MKCOL /a',
+      'MKCOL /a/b',
+      'MKCOL /a/b/zzz',
+      'PUT /a/b/zzz/manifest.json'
+    ])
+    expect(dav.files.get('/a/b/zzz/manifest.json')!.toString('utf8'))
       .toBe('{"schemaVersion":1,"entries":{}}')
   })
 
