@@ -334,6 +334,8 @@ export class CloudWebDavClient {
   private options: CloudWebDavClientOptions
   private transport: WebDavTransportDeps
   private supportsMove: boolean
+  /** 本实例已确认存在的父集合（相对 buildUrl 根），避免每次 PUT 重复 MKCOL */
+  private ensuredCollections = new Set<string>()
 
   constructor(options: CloudWebDavClientOptions) {
     this.options = options
@@ -354,9 +356,27 @@ export class CloudWebDavClient {
     return buildWebDavUrl(this.options.webdavUrl, ...relSegments)
   }
 
+  /**
+   * WebDAV 不会为 PUT 隐式创建目录：目标集合不存在时服务端返回 409
+   * （OpenList+115 实测，单段只建子集合同样 409）。因此按相对路径逐段 MKCOL，
+   * 405/301 由 mkcol() 视为已存在；其余失败照常抛出，不能吞成上传成功。
+   */
+  private async ensureParentCollections(relPath: string): Promise<void> {
+    const segments = relPath.split('/').filter(Boolean)
+    if (segments.length <= 1) return
+    let prefix = ''
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      prefix = prefix ? `${prefix}/${segments[i]}` : segments[i]
+      if (this.ensuredCollections.has(prefix)) continue
+      await this.mkcol(prefix)
+      this.ensuredCollections.add(prefix)
+    }
+  }
+
   /** 普通 JSON/XML 写入；never chunked */
   public async putText(relPath: string, text: string, contentType = 'application/octet-stream'): Promise<void> {
     const body = Buffer.from(text, 'utf8')
+    await this.ensureParentCollections(relPath)
     const res = await this.sendWithRedirects(this.buildUrl(relPath), {
       method: 'PUT',
       headers: { 'Content-Type': contentType, 'Content-Length': String(body.length) },
@@ -374,6 +394,7 @@ export class CloudWebDavClient {
     const options: PutFileOptions = typeof contentTypeOrOptions === 'string'
       ? { contentType: contentTypeOrOptions }
       : contentTypeOrOptions
+    await this.ensureParentCollections(relPath)
     const stats = await fs.promises.stat(toWinLongPath(localFile))
     const byteRate = (this.options.uploadLimitKBps || 0) > 0 ? this.options.uploadLimitKBps! * 1024 : undefined
     const res = await this.sendWithRedirects(this.buildUrl(relPath), {

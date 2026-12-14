@@ -349,7 +349,7 @@ describe('传输底座 (T5)', () => {
 
     await makeClient(server.url).putFile('zzz/blobs/a.7z', localFile)
 
-    const upload = server.records[0]
+    const upload = server.records.find((record) => record.method === 'PUT')!
     expect(upload.headers['content-length']).toBe(String(payload.length))
     expect(upload.headers['transfer-encoding']).toBeUndefined()
     expect(upload.body.equals(payload)).toBe(true)
@@ -399,8 +399,9 @@ describe('传输底座 (T5)', () => {
 
     await client.putFile('zzz/blobs/a.7z', localFile)
 
-    expect(server.records).toHaveLength(1)
-    expect(server.records[0].body.equals(payload)).toBe(true)
+    const puts = server.records.filter((record) => record.method === 'PUT')
+    expect(puts).toHaveLength(1)
+    expect(puts[0].body.equals(payload)).toBe(true)
   })
 
   it('does not mistake a throttled upload for a send stall', async () => {
@@ -423,8 +424,9 @@ describe('传输底座 (T5)', () => {
 
     await client.putFile('zzz/blobs/a.7z', localFile)
 
-    expect(server.records).toHaveLength(1)
-    expect(server.records[0].body.equals(payload)).toBe(true)
+    const puts = server.records.filter((record) => record.method === 'PUT')
+    expect(puts).toHaveLength(1)
+    expect(puts[0].body.equals(payload)).toBe(true)
   })
 
   it('reports upload progress monotonically and includes the final byte count', async () => {
@@ -448,13 +450,19 @@ describe('传输底座 (T5)', () => {
       expect(samples[i].bytes).toBeGreaterThanOrEqual(samples[i - 1].bytes)
     }
     expect(samples.at(-1)!.bytes).toBe(payload.length)
-    expect(server.records[0].body.length).toBe(payload.length)
+    expect(server.records.find((record) => record.method === 'PUT')!.body.length).toBe(payload.length)
   })
 
   it('aborts an in-flight upload with AbortError semantics and no credentials in the message', async () => {
     let markBodyRead!: () => void
     const bodyRead = new Promise<void>((resolve) => { markBodyRead = resolve })
-    const server = await startServer(() => {
+    const server = await startServer((req, res) => {
+      // 父集合预创建要正常返回，才能真正停在 PUT 上等待取消
+      if (req.method === 'MKCOL') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
       markBodyRead()
       // 故意不响应，等待客户端取消
     })
@@ -587,6 +595,113 @@ describe('传输底座 (T5)', () => {
     expect(result.ok).toBe(true)
     expect(server.records.filter((record) => record.method === 'MKCOL').map((record) => record.url))
       .toEqual(['/LZManagerArchive'])
+  })
+})
+
+/** 严格父集合校验：未建集合内的 PUT/MKCOL 一律 409，复现 OpenList+115 的真实行为 */
+function createStrictParentDav() {
+  const collections = new Set<string>(['/LZManagerArchive'])
+  const files = new Map<string, Buffer>()
+  const parentOf = (url: string) => url.slice(0, url.lastIndexOf('/')) || '/'
+  return {
+    collections,
+    files,
+    handler: (req: RecordedRequest, res: http.ServerResponse) => {
+      const url = req.url || ''
+      if (req.method === 'MKCOL') {
+        if (collections.has(url)) {
+          res.statusCode = 405
+          res.end()
+          return
+        }
+        if (!collections.has(parentOf(url))) {
+          res.statusCode = 409
+          res.end()
+          return
+        }
+        collections.add(url)
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      if (req.method === 'PUT') {
+        if (!collections.has(parentOf(url))) {
+          res.statusCode = 409
+          res.end()
+          return
+        }
+        files.set(url, req.body)
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    }
+  }
+}
+
+describe('父集合预创建（409 修复）', () => {
+  it('PUT 文件前逐段 MKCOL 父集合，同一实例不重复创建', async () => {
+    const dav = createStrictParentDav()
+    const server = await startServer(dav.handler)
+    const dir = tempDir('lz-cloud-mkcol-')
+    const localFile = path.join(dir, 'blob.7z')
+    const payload = Buffer.from('blob-payload-409')
+    fs.writeFileSync(localFile, payload)
+    const client = makeClient(server.url)
+
+    await client.putFile('zzz/blobs/a.7z', localFile)
+
+    const mkcols = server.records.filter((record) => record.method === 'MKCOL').map((record) => record.url)
+    expect(mkcols).toEqual(['/LZManagerArchive/zzz', '/LZManagerArchive/zzz/blobs'])
+    const putIndex = server.records.findIndex((record) => record.method === 'PUT')
+    const lastMkcolIndex = server.records.map((record) => record.method).lastIndexOf('MKCOL')
+    expect(putIndex).toBeGreaterThan(lastMkcolIndex)
+    expect(server.records[putIndex].url).toBe('/LZManagerArchive/zzz/blobs/a.7z')
+    expect(server.records[putIndex].body.equals(payload)).toBe(true)
+
+    const secondFile = path.join(dir, 'b.7z')
+    fs.writeFileSync(secondFile, Buffer.from('second-blob'))
+    await client.putFile('zzz/blobs/b.7z', secondFile)
+    // 集合已确认存在时不再重复请求
+    expect(server.records.filter((record) => record.method === 'MKCOL')).toHaveLength(2)
+  })
+
+  it('putText 写清单前创建 <gameId> 集合', async () => {
+    const dav = createStrictParentDav()
+    const server = await startServer(dav.handler)
+    const client = makeClient(server.url)
+
+    await client.putText('zzz/manifest.json', '{"schemaVersion":1,"entries":{}}', 'application/json')
+
+    expect(server.records.map((record) => `${record.method} ${record.url}`)).toEqual([
+      'MKCOL /LZManagerArchive/zzz',
+      'PUT /LZManagerArchive/zzz/manifest.json'
+    ])
+    expect(dav.files.get('/LZManagerArchive/zzz/manifest.json')!.toString('utf8'))
+      .toBe('{"schemaVersion":1,"entries":{}}')
+  })
+
+  it('MKCOL 真失败时抛错且不发起 PUT，不吞成上传成功', async () => {
+    const server = await startServer((req, res) => {
+      if (req.method === 'MKCOL') {
+        res.statusCode = 403
+        res.end()
+        return
+      }
+      res.statusCode = 201
+      res.end()
+    })
+    const dir = tempDir('lz-cloud-mkcol-fail-')
+    const localFile = path.join(dir, 'blob.7z')
+    fs.writeFileSync(localFile, Buffer.from('x'))
+
+    await expectCloudErrorAsync(
+      () => makeClient(server.url).putFile('zzz/blobs/a.7z', localFile),
+      'CLOUD_WEBDAV_AUTH_FAILED'
+    )
+    expect(server.records.some((record) => record.method === 'PUT')).toBe(false)
   })
 })
 
