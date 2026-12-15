@@ -133,6 +133,24 @@ function createAbortError(message = '上传已取消'): Error {
   return err
 }
 
+type TimeoutErrorCode =
+  | 'ERR_LZ_STALL_TIMEOUT'
+  | 'ERR_LZ_FINALIZE_TIMEOUT'
+  | 'ERR_LZ_RESPONSE_STALL_TIMEOUT'
+
+const TIMEOUT_CODE_REASONS: Record<TimeoutErrorCode, string> = {
+  ERR_LZ_STALL_TIMEOUT: '发送停滞超时（stall timeout）',
+  ERR_LZ_FINALIZE_TIMEOUT: '收尾等待超时（finalize timeout）',
+  ERR_LZ_RESPONSE_STALL_TIMEOUT: '响应停滞超时（response stall timeout）'
+}
+
+function createTimeoutError(code: TimeoutErrorCode, rawMessage: string): Error {
+  // 内部超时与底层网络错误都经 mapWebDavTransportError 映射，必须用 code 区分具体阶段
+  const err = new Error(rawMessage) as Error & { code?: string }
+  err.code = code
+  return err
+}
+
 interface ProxyDirective {
   type: 'DIRECT' | 'PROXY' | 'HTTPS'
   host?: string
@@ -224,8 +242,16 @@ function decodeXmlText(text: string): string {
     .replace(/&amp;/g, '&')
 }
 
+/**
+ * 令牌桶容量：至少保留 64KB 最小突发；高限速时容量必须覆盖单个 50ms tick 的补充量，
+ * 否则 tick 末封顶会把稳态吞吐压到 capacity/0.05，设定 2048KB/s 也跑不满。
+ */
+export function computeThrottleCapacity(bytesPerSecond: number): number {
+  return Math.max(64 * 1024, Math.ceil((bytesPerSecond * 50) / 1000))
+}
+
 /** 64KB 分片令牌桶；uploadLimitKBps <= 0 时调用方不接此流 */
-class ThrottleTransform extends Transform {
+export class ThrottleTransform extends Transform {
   private readonly bytesPerSecond: number
   private readonly timer: NodeJS.Timeout
   private tokens = 0
@@ -237,7 +263,7 @@ class ThrottleTransform extends Transform {
   constructor(bytesPerSecond: number) {
     super()
     this.bytesPerSecond = bytesPerSecond
-    this.capacity = 64 * 1024
+    this.capacity = computeThrottleCapacity(bytesPerSecond)
     this.tokens = this.capacity
     this.timer = setInterval(() => {
       this.tokens = Math.min(this.capacity, this.tokens + this.bytesPerSecond / 20)
@@ -337,6 +363,42 @@ function manifestLockKey(
     .replace(/\\/g, '/')
     .replace(/^\/+|\/+$/g, '')
   return `${normalizeRemoteBase(options.webdavUrl)}\0${root}\0${gameId}`
+}
+
+/** 底层错误只保留 code 或简短原因；绝不从请求头/配置拼接内容，并抹去可能的凭据片段 */
+function describeTransportCause(err: Error, code: string): string {
+  if (code && /^[A-Za-z0-9_.-]{1,48}$/.test(code)) return code
+  const rawMessage = typeof err?.message === 'string' ? err.message : ''
+  const firstLine = rawMessage.split(/\r?\n/)[0].trim()
+  if (!firstLine) return ''
+  const scrubbed = firstLine
+    .replace(/\/\/[^/\s@]+@/g, '//***@')
+    .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9+/=._-]+/gi, '$1 ***')
+  return scrubbed.length > 80 ? `${scrubbed.slice(0, 80)}…` : scrubbed
+}
+
+export function mapWebDavTransportError(err: Error, method: string): CloudWebDavError {
+  if (err instanceof CloudWebDavError) return err
+  const raw = err as Error & { code?: unknown }
+  const code = typeof raw?.code === 'string' ? raw.code : ''
+  if (code === 'CERT_HAS_EXPIRED' || code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
+    return new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', 'WebDAV TLS 证书校验失败')
+  }
+  const timeoutReason = TIMEOUT_CODE_REASONS[code as TimeoutErrorCode]
+  if (timeoutReason) {
+    return new CloudWebDavError(
+      'CLOUD_WEBDAV_HTTP_ERROR',
+      `${method} 请求失败（网络错误或超时：${timeoutReason}）`
+    )
+  }
+  const cause = describeTransportCause(err, code)
+  if (cause) {
+    return new CloudWebDavError(
+      'CLOUD_WEBDAV_HTTP_ERROR',
+      `${method} 请求失败（网络错误或超时：${cause}）`
+    )
+  }
+  return new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `${method} 请求失败（网络错误或超时）`)
 }
 
 export class CloudWebDavClient {
@@ -896,7 +958,7 @@ export class CloudWebDavClient {
         if (err) {
           req.destroy()
           // 主动取消保持 AbortError 语义，不能映射成普通网络错误
-          reject(err.name === 'AbortError' ? err : this.mapTransportError(err, spec.method))
+          reject(err.name === 'AbortError' ? err : mapWebDavTransportError(err, spec.method))
         } else {
           resolve(res!)
         }
@@ -906,14 +968,14 @@ export class CloudWebDavClient {
         if (stallTimer) clearTimeout(stallTimer)
         stallTimer = null
         req.setTimeout(finalizeTimeoutMs, () => {
-          finish(new Error('finalize timeout'))
+          finish(createTimeoutError('ERR_LZ_FINALIZE_TIMEOUT', 'finalize timeout'))
         })
       }
 
       const armStall = () => {
         if (stallTimer) clearTimeout(stallTimer)
         stallTimer = setTimeout(() => {
-          finish(new Error('stall timeout'))
+          finish(createTimeoutError('ERR_LZ_STALL_TIMEOUT', 'stall timeout'))
         }, stallTimeoutMs)
       }
 
@@ -972,7 +1034,7 @@ export class CloudWebDavClient {
           const armDownloadStall = () => {
             if (responseStallTimer) clearTimeout(responseStallTimer)
             responseStallTimer = setTimeout(() => {
-              failDownload(new Error('response stall timeout'))
+              failDownload(createTimeoutError('ERR_LZ_RESPONSE_STALL_TIMEOUT', 'response stall timeout'))
             }, responseStallTimeoutMs)
           }
           downloadAbort = () => failDownload(createAbortError('下载已取消'))
@@ -1031,7 +1093,7 @@ export class CloudWebDavClient {
         const maxResponseBytes = this.options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
         const armResponseStall = () => {
           if (responseStallTimer) clearTimeout(responseStallTimer)
-          responseStallTimer = setTimeout(() => finish(new Error('response stall timeout')), responseStallTimeoutMs)
+          responseStallTimer = setTimeout(() => finish(createTimeoutError('ERR_LZ_RESPONSE_STALL_TIMEOUT', 'response stall timeout')), responseStallTimeoutMs)
         }
         armResponseStall()
         res.on('data', (chunk: Buffer) => {
@@ -1258,15 +1320,6 @@ export class CloudWebDavClient {
       throw new CloudWebDavError('CLOUD_WEBDAV_AUTH_FAILED', 'WebDAV 鉴权失败，请检查用户名与密码')
     }
     throw new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `${action} 失败（HTTP ${res.statusCode}）`)
-  }
-
-  private mapTransportError(err: Error, method: string): CloudWebDavError {
-    if (err instanceof CloudWebDavError) return err
-    const code = (err as any)?.code
-    if (code === 'CERT_HAS_EXPIRED' || code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
-      return new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', 'WebDAV TLS 证书校验失败')
-    }
-    return new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `${method} 请求失败（网络错误或超时）`)
   }
 
   private parsePropfind(xml: string): WebDavPropfindEntry[] {

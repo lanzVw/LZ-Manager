@@ -7,9 +7,12 @@ import type { AddressInfo } from 'net'
 import {
   CloudWebDavClient,
   CloudWebDavError,
+  ThrottleTransform,
   buildWebDavUrl,
   computeFinalizeTimeoutMs,
+  computeThrottleCapacity,
   encodeWebDavSegment,
+  mapWebDavTransportError,
   normalizeHrefPath
 } from '../src/core/cloud-webdav'
 import type { CloudManifestV1 } from '../src/core/types'
@@ -655,6 +658,202 @@ function createStrictParentDav(initialCollections: string[] = ['/LZManagerArchiv
     }
   }
 }
+
+describe('上传错误原因保留与令牌桶吞吐 (U1)', () => {
+  it('maps socket errors with an error code and keeps the legacy message shape', () => {
+    const mapped = mapWebDavTransportError(
+      Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+      'PUT'
+    )
+    expect(mapped).toBeInstanceOf(CloudWebDavError)
+    expect(mapped.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(mapped.message).toContain('PUT')
+    expect(mapped.message).toContain('网络错误或超时')
+    expect(mapped.message).toContain('ECONNRESET')
+  })
+
+  it('includes common Node network error codes or a brief socket reason', () => {
+    for (const code of ['ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ERR_SOCKET_CLOSED']) {
+      const mapped = mapWebDavTransportError(Object.assign(new Error('transport failed'), { code }), 'PUT')
+      expect(mapped.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+      expect(mapped.message).toContain(code)
+    }
+    const reason = mapWebDavTransportError(new Error('socket hang up'), 'PUT')
+    expect(reason.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(reason.message).toContain('网络错误或超时')
+    expect(reason.message).toContain('socket hang up')
+  })
+
+  it('keeps TLS mapping and does not leak credentials from error text', () => {
+    const tlsMapped = mapWebDavTransportError(
+      Object.assign(new Error('cert expired'), { code: 'CERT_HAS_EXPIRED' }),
+      'GET'
+    )
+    expect(tlsMapped.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(tlsMapped.message).toBe('WebDAV TLS 证书校验失败')
+
+    const scrubbed = mapWebDavTransportError(
+      new Error('connect failed: https://alice:dummy-pass@example.com/path\nAuthorization: Basic dGVzdDp0ZXN0'),
+      'PUT'
+    )
+    expect(scrubbed.message).not.toContain('alice')
+    expect(scrubbed.message).not.toContain('dummy-pass')
+    expect(scrubbed.message).not.toContain('dGVzdDp0ZXN0')
+    expect(scrubbed.message).toContain('网络错误或超时')
+  })
+
+  it('maps send stall, finalize and response stall timeouts to distinct messages', () => {
+    const stall = mapWebDavTransportError(
+      Object.assign(new Error('stall timeout'), { code: 'ERR_LZ_STALL_TIMEOUT' }),
+      'PUT'
+    )
+    const finalize = mapWebDavTransportError(
+      Object.assign(new Error('finalize timeout'), { code: 'ERR_LZ_FINALIZE_TIMEOUT' }),
+      'PUT'
+    )
+    const responseStall = mapWebDavTransportError(
+      Object.assign(new Error('response stall timeout'), { code: 'ERR_LZ_RESPONSE_STALL_TIMEOUT' }),
+      'GET'
+    )
+    for (const mapped of [stall, finalize, responseStall]) {
+      expect(mapped).toBeInstanceOf(CloudWebDavError)
+      expect(mapped.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+      expect(mapped.message).toContain('网络错误或超时')
+      expect(mapped.message).toContain('超时')
+    }
+    expect(stall.message).toContain('发送停滞超时')
+    expect(stall.message).toContain('stall timeout')
+    expect(finalize.message).toContain('收尾等待超时')
+    expect(finalize.message).toContain('finalize timeout')
+    expect(responseStall.message).toContain('响应停滞超时')
+    expect(responseStall.message).toContain('response stall timeout')
+    expect(new Set([stall.message, finalize.message, responseStall.message]).size).toBe(3)
+  })
+
+  it('surfaces the finalize timeout reason from a real silent finalize response', async () => {
+    const server = await startServer(() => {
+      // 故意不响应，等待客户端 finalize 超时
+    })
+    let caught: any
+    try {
+      await makeClient(server.url, {
+        stallTimeoutMs: 5_000,
+        standardFinalizeTimeoutMs: 60,
+        responseStallTimeoutMs: 5_000
+      }).getTextOrNull('x')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(caught.message).toContain('收尾等待超时')
+    expect(caught.message).toContain('finalize timeout')
+  })
+
+  it('surfaces the response stall reason from a real stalled download', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '1000')
+      res.write(Buffer.alloc(10, 1))
+    })
+    const dir = tempDir('lz-webdav-stall-msg-')
+    const target = path.join(dir, 'stall.7z')
+    let caught: any
+    try {
+      await makeClient(server.url, { responseStallTimeoutMs: 60 }).downloadFile('zzz/blobs/stall.7z', target)
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(caught.message).toContain('网络错误或超时')
+    expect(caught.message).toContain('响应停滞超时')
+    expect(caught.message).toContain('response stall timeout')
+  })
+
+  it('sizes the token bucket to cover a full 50ms refill above 64KB burst', () => {
+    expect(computeThrottleCapacity(40 * 1024)).toBe(64 * 1024)
+    expect(computeThrottleCapacity(2 * 1024 * 1024)).toBe(Math.ceil((2 * 1024 * 1024 * 50) / 1000))
+    expect(computeThrottleCapacity(2 * 1024 * 1024)).toBe(104858)
+  })
+
+  it('releases a full 50ms refill at 2048KB/s instead of capping at 64KB', async () => {
+    vi.useFakeTimers()
+    try {
+      const bytesPerSecond = 2048 * 1024
+      const throttle = new ThrottleTransform(bytesPerSecond)
+      let delivered = 0
+      throttle.on('data', (chunk: Buffer) => { delivered += chunk.length })
+      throttle.write(Buffer.alloc(1024 * 1024, 0x5a))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(delivered).toBe(computeThrottleCapacity(bytesPerSecond))
+
+      const perStep: number[] = []
+      for (let i = 0; i < 5; i += 1) {
+        const before = delivered
+        await vi.advanceTimersByTimeAsync(50)
+        perStep.push(delivered - before)
+      }
+      for (const step of perStep) {
+        // 旧实现容量固定 64KB，每 tick 最多放行 65536B，必然在此失败
+        expect(step).toBeGreaterThan(65536)
+        expect(step).toBeGreaterThanOrEqual(104857)
+        expect(step).toBeLessThanOrEqual(104858)
+      }
+      const steady = perStep.reduce((total, step) => total + step, 0)
+      const expected = (bytesPerSecond / 20) * perStep.length
+      expect(Math.abs(steady - expected)).toBeLessThanOrEqual(2)
+      throttle.destroy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the 64KB initial burst and 2048B per tick at 40KB/s', async () => {
+    vi.useFakeTimers()
+    try {
+      const throttle = new ThrottleTransform(40 * 1024)
+      let delivered = 0
+      throttle.on('data', (chunk: Buffer) => { delivered += chunk.length })
+      throttle.write(Buffer.alloc(80 * 1024, 0x33))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(delivered).toBe(64 * 1024)
+
+      const perStep: number[] = []
+      for (let i = 0; i < 8; i += 1) {
+        const before = delivered
+        await vi.advanceTimersByTimeAsync(50)
+        perStep.push(delivered - before)
+      }
+      expect(perStep).toEqual([2048, 2048, 2048, 2048, 2048, 2048, 2048, 2048])
+      expect(delivered).toBe(80 * 1024)
+
+      const beforeIdle = delivered
+      await vi.advanceTimersByTimeAsync(500)
+      expect(delivered).toBe(beforeIdle)
+      throttle.destroy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps uploads without a positive limit unthrottled', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 201
+      res.end()
+    })
+    const dir = tempDir('lz-cloud-no-limit-')
+    const localFile = path.join(dir, 'blob.bin')
+    const payload = Buffer.alloc(256 * 1024, 0x44)
+    fs.writeFileSync(localFile, payload)
+
+    await makeClient(server.url, { uploadLimitKBps: 0 }).putFile('zzz/blobs/a.7z', localFile)
+
+    const put = server.records.find((record) => record.method === 'PUT')!
+    expect(put.headers['content-length']).toBe(String(payload.length))
+    expect(put.body.equals(payload)).toBe(true)
+  })
+})
 
 describe('父集合预创建（409 修复）', () => {
   it('PUT 文件前逐段 MKCOL 父集合，同一实例不重复创建', async () => {
