@@ -17,7 +17,18 @@ import { migrateModPins } from './utils/pinned-state'
 import { buildToggleRenames } from './utils/mods-patch'
 import { omitUpdateEntry } from './utils/modUpdateFilter'
 import type { ModsUpdatesMap } from './utils/modUpdateFilter'
-import type { BaseModDependent, ToggleModResult } from '../core/types'
+import type { BaseModDependent, GameRuntimeState, StopGameResult, ToggleModResult } from '../core/types'
+
+function makeIdleRuntime(gameId: string | null): GameRuntimeState {
+  return {
+    gameId,
+    status: 'idle',
+    canStop: false,
+    canForceStop: false,
+    ownedProcess: null,
+    message: ''
+  }
+}
 
 /**
  * 云端恢复人工处理横幅。
@@ -469,6 +480,139 @@ export default function App() {
 
   const [launchingGame, setLaunchingGame] = useState<boolean>(false)
 
+  // 游戏生命周期运行时状态：只接受绑定当前激活游戏的快照/事件
+  const [gameRuntimeState, setGameRuntimeState] = useState<GameRuntimeState>(() => makeIdleRuntime(null))
+  // 按 gameId 记录进行中的停止/强杀请求：切换游戏时旧游戏的 loading 不会串到新游戏，
+  // 旧请求的迟到 Promise 也只清理它自己的 gameId
+  const [stoppingGameIds, setStoppingGameIds] = useState<Set<string>>(() => new Set())
+  const [forceStopGameIds, setForceStopGameIds] = useState<Set<string>>(() => new Set())
+  const stoppingGameIdsRef = useRef<Set<string>>(new Set())
+  const forceStopGameIdsRef = useRef<Set<string>>(new Set())
+  const runtimeStateSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const refreshRuntimeState = useCallback(async () => {
+    const expectedGameId = activeGameIdRef.current ?? null
+    const seq = ++runtimeStateSeqRef.current
+    try {
+      const state = await window.flairx.getGameRuntimeState()
+      if (!mountedRef.current) return
+      if (seq !== runtimeStateSeqRef.current) return
+      if ((activeGameIdRef.current ?? null) !== expectedGameId) return
+      if (expectedGameId && state.gameId !== expectedGameId) return
+      setGameRuntimeState(state)
+    } catch (err) {
+      console.error('Failed to load game runtime state:', err)
+    }
+  }, [])
+
+  useEffect(() => {
+    refreshRuntimeState()
+    const unsub = window.flairx.onGameRuntimeChanged?.((state) => {
+      if (!mountedRef.current) return
+      const currentId = activeGameIdRef.current ?? null
+      // 切换游戏瞬间可能收到旧游戏的事件，丢弃不属于当前游戏的更新
+      if (state.gameId !== currentId) return
+      runtimeStateSeqRef.current++
+      setGameRuntimeState(state)
+    })
+    return () => {
+      unsub?.()
+    }
+  }, [activeGameId, refreshRuntimeState])
+
+  const activeRuntimeState =
+    activeGameId && gameRuntimeState.gameId === activeGameId
+      ? gameRuntimeState
+      : makeIdleRuntime(activeGameId ?? null)
+  const activeStoppingGame = Boolean(activeGameId && stoppingGameIds.has(activeGameId))
+  const activeForceStopLoading = Boolean(activeGameId && forceStopGameIds.has(activeGameId))
+
+  const showStopResultToast = (res: StopGameResult) => {
+    if (res.ok) {
+      if (res.code === 'forced_terminated') {
+        toast.success('游戏已强制结束')
+      } else if (res.code === 'closed_gracefully') {
+        toast.success('游戏已退出')
+      } else if (res.code === 'already_exited') {
+        toast.info('游戏已退出')
+      }
+      return
+    }
+    if (res.code === 'timeout_awaiting_confirm') {
+      toast.warning('游戏未响应关闭请求', res.message || '游戏可能正在保存或等待确认')
+      return
+    }
+    if (res.code === 'permission_denied') {
+      toast.error('无法结束游戏', res.message || '游戏可能以管理员权限运行或受保护')
+      return
+    }
+    if (res.code === 'not_owned') {
+      toast.error('无法结束游戏', res.message || '该游戏当前不由 LZ Manager 追踪，无法结束')
+      return
+    }
+    toast.error('结束游戏失败', res.message || '未知错误')
+  }
+
+  const handleStopGame = async () => {
+    if (!activeGameId || stoppingGameIdsRef.current.has(activeGameId)) return
+    const startedGameId = activeGameId
+    stoppingGameIdsRef.current.add(startedGameId)
+    setStoppingGameIds(new Set(stoppingGameIdsRef.current))
+    try {
+      const res = await window.flairx.stopGame()
+      if (!mountedRef.current || activeGameIdRef.current !== startedGameId) return
+      showStopResultToast(res)
+    } catch (err: any) {
+      if (!mountedRef.current || activeGameIdRef.current !== startedGameId) return
+      toast.error('结束游戏异常', err?.message || '未知错误')
+    } finally {
+      stoppingGameIdsRef.current.delete(startedGameId)
+      if (mountedRef.current) setStoppingGameIds(new Set(stoppingGameIdsRef.current))
+    }
+  }
+
+  const handleConfirmForceStop = async () => {
+    if (!activeGameId || forceStopGameIdsRef.current.has(activeGameId)) return
+    const startedGameId = activeGameId
+    forceStopGameIdsRef.current.add(startedGameId)
+    setForceStopGameIds(new Set(forceStopGameIdsRef.current))
+    try {
+      const res = await window.flairx.confirmForceStopGame()
+      if (!mountedRef.current || activeGameIdRef.current !== startedGameId) return
+      showStopResultToast(res)
+    } catch (err: any) {
+      if (!mountedRef.current || activeGameIdRef.current !== startedGameId) return
+      toast.error('强制结束游戏异常', err?.message || '未知错误')
+    } finally {
+      forceStopGameIdsRef.current.delete(startedGameId)
+      if (mountedRef.current) setForceStopGameIds(new Set(forceStopGameIdsRef.current))
+    }
+  }
+
+  const handleCancelStop = async () => {
+    const startedGameId = activeGameIdRef.current ?? null
+    if (!startedGameId) return
+    try {
+      const state = await window.flairx.cancelStopGame()
+      if (!mountedRef.current) return
+      if ((activeGameIdRef.current ?? null) !== startedGameId) return
+      if (state.gameId !== startedGameId) return
+      setGameRuntimeState(state)
+    } catch (err: any) {
+      if (!mountedRef.current) return
+      if ((activeGameIdRef.current ?? null) !== startedGameId) return
+      toast.error('取消结束游戏失败', err?.message || '未知错误')
+    }
+  }
+
   // 启动游戏
   const handleLaunchGame = async () => {
     if (launchingGame) return
@@ -491,7 +635,7 @@ export default function App() {
     } catch (err: any) {
       toast.error('启动异常', err?.message || '未知错误')
     } finally {
-      setTimeout(() => setLaunchingGame(false), 2000)
+      if (mountedRef.current) setLaunchingGame(false)
     }
   }
 
@@ -538,8 +682,11 @@ export default function App() {
         closeAction={config?.closeAction || 'minimize_to_tray'}
         closePromptRemembered={config?.closePromptRemembered ?? false}
         launchingGame={launchingGame}
+        runtimeState={activeRuntimeState}
+        stoppingGame={activeStoppingGame}
         onSelectGame={handleSelectGame}
         onLaunchGame={handleLaunchGame}
+        onStopGame={handleStopGame}
         onLaunchLoader={handleLaunchLoader}
         onReloadMods={handleReloadMods}
       />
@@ -648,6 +795,31 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* 正常关闭超时后的强杀二次确认：绝不静默强杀 */}
+      <Modal
+        isOpen={Boolean(activeGameId) && activeRuntimeState.status === 'awaiting_force_confirm'}
+        onClose={handleCancelStop}
+        title="强制结束游戏？"
+        variant="danger"
+        confirmText="强制结束游戏"
+        cancelText="取消"
+        loading={activeForceStopLoading}
+        onConfirm={handleConfirmForceStop}
+      >
+        <div className="space-y-2 text-xs text-text-muted leading-relaxed">
+          <p>
+            {activeGame?.name ? `《${activeGame.name}》` : '游戏'}
+            未响应关闭请求，可能正在保存或等待确认。
+          </p>
+          <p>
+            强制结束会立即终止游戏进程，
+            <span className="font-semibold text-danger">可能丢失未保存的游戏进度，或损坏缓存与存档</span>，
+            仅建议在游戏已经卡死、无法自行退出时使用。
+          </p>
+          <p>建议先点击「取消」，回到游戏内手动保存并退出。</p>
+        </div>
+      </Modal>
 
       {/* 停用基底 Mod 前的依赖确认 */}
       <Modal

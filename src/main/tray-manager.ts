@@ -1,6 +1,7 @@
 import { app, Tray, Menu, BrowserWindow, nativeImage, Notification, MenuItemConstructorOptions } from 'electron'
 import path from 'path'
 import fs from 'fs'
+import type { GameRuntimeState } from '../core/types'
 
 export interface TrayCallbacks {
   onToggleOverlay: () => void
@@ -8,6 +9,7 @@ export interface TrayCallbacks {
   onLaunchGame: () => void
   getActiveGame?: () => { id: string; name: string; shortName?: string } | null
   getAllGames?: () => Array<{ id: string; name: string; shortName?: string; hidden?: boolean }>
+  getRuntimeState?: () => GameRuntimeState | null
   onSwitchGame?: (gameId: string) => void
   onOpenSettings?: () => void
   getCloseAction?: () => 'quit' | 'minimize_to_tray'
@@ -69,6 +71,10 @@ export class TrayManager {
 
     const activeGame = this.callbacks.getActiveGame ? this.callbacks.getActiveGame() : null
     const allGames = (this.callbacks.getAllGames ? this.callbacks.getAllGames() : []).filter((g) => !g.hidden)
+    const runtimeState = this.callbacks.getRuntimeState ? this.callbacks.getRuntimeState() : null
+    const runtimeStatus = runtimeState && runtimeState.gameId === (activeGame ? activeGame.id : null)
+      ? runtimeState.status
+      : 'idle'
 
     const gameLabel = activeGame ? (activeGame.shortName || activeGame.name) : ''
     const tooltip = gameLabel
@@ -110,10 +116,7 @@ export class TrayManager {
       { type: 'separator' },
 
       // 3. 运行环境与 Mod 控制
-      {
-        label: gameLabel ? `启动游戏 (${gameLabel})` : '启动游戏',
-        click: () => this.callbacks.onLaunchGame()
-      },
+      this.buildLaunchMenuItem(gameLabel, runtimeStatus),
       {
         label: '重载 Mod 效果',
         accelerator: 'F10',
@@ -153,6 +156,29 @@ export class TrayManager {
 
     const contextMenu = Menu.buildFromTemplate(template)
     this.tray.setContextMenu(contextMenu)
+  }
+
+  /** 托盘启动项必须与运行时状态一致，避免点击后被主进程拒绝且无任何提示 */
+  private buildLaunchMenuItem(
+    gameLabel: string,
+    runtimeStatus: GameRuntimeState['status']
+  ): MenuItemConstructorOptions {
+    if (runtimeStatus === 'launching') {
+      return { label: '正在启动游戏...', enabled: false }
+    }
+    if (runtimeStatus === 'running_owned') {
+      return {
+        label: '游戏正在运行 · 打开主界面结束',
+        click: () => this.showMainWindow()
+      }
+    }
+    if (runtimeStatus === 'closing' || runtimeStatus === 'awaiting_force_confirm') {
+      return { label: '正在退出游戏...', enabled: false }
+    }
+    return {
+      label: gameLabel ? `启动游戏 (${gameLabel})` : '启动游戏',
+      click: () => this.callbacks.onLaunchGame()
+    }
   }
 
   private setupWindowInterception() {

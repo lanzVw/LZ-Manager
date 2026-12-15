@@ -1058,3 +1058,60 @@ export interface CloudStateChangedEvent {
   affectedModIds: string[]
 }
 
+
+// ===== 结束游戏（进程归属与停止结果） =====
+
+/** GameProcessHelper list 返回的单个进程快照 */
+export interface GameProcessInfo {
+  pid: number
+  name: string
+  exePath: string
+  creationTimeMs: number
+  accessible: boolean
+}
+
+/** 已确认归属的游戏本体进程身份；关闭/强杀前必须用它重新校验，防 PID 复用与 TOCTOU */
+export interface GameProcessFingerprint {
+  pid: number
+  processName: string
+  exePath: string
+  creationTimeMs: number
+}
+
+export type GameRuntimeStatus =
+  | 'idle'
+  | 'launching'
+  | 'running_owned'
+  | 'closing'
+  | 'awaiting_force_confirm'
+
+/** 供顶栏按钮与悬浮窗消费的运行时状态契约 */
+export interface GameRuntimeState {
+  gameId: string | null
+  status: GameRuntimeStatus
+  canStop: boolean
+  canForceStop: boolean
+  ownedProcess: GameProcessFingerprint | null
+  message: string
+}
+
+export type GameStopOutcome =
+  | 'closed_gracefully'
+  | 'forced_terminated'
+  | 'already_exited'
+  | 'timeout_awaiting_confirm'
+
+export type GameStopErrorCode =
+  | 'permission_denied'
+  | 'not_owned'
+  | 'identity_mismatch'
+  | 'no_window'
+  | 'failed'
+
+export type StopGameResultCode = GameStopOutcome | GameStopErrorCode
+
+export interface StopGameResult {
+  ok: boolean
+  code: StopGameResultCode
+  message?: string
+}

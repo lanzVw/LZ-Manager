@@ -5,6 +5,7 @@ import {
   Sliders,
   Settings,
   Play,
+  Power,
   RotateCw,
   Minus,
   Square,
@@ -21,6 +22,7 @@ import { HoverHint } from './ui/HoverHint'
 import { Select } from './ui/Select'
 import { SegmentedControl } from './ui/SegmentedControl'
 import { CloseConfirmModal } from './ui/CloseConfirmModal'
+import type { GameRuntimeState } from '../../core/types'
 
 import zzzLogo from '../assets/games/zzz_logo.png'
 import endfieldLogo from '../assets/games/endfield_logo.png'
@@ -54,8 +56,11 @@ interface HeaderProps {
   closeAction?: 'quit' | 'minimize_to_tray'
   closePromptRemembered?: boolean
   launchingGame?: boolean
+  runtimeState?: GameRuntimeState
+  stoppingGame?: boolean
   onSelectGame: (gameId: string) => void
   onLaunchGame: () => void
+  onStopGame?: () => void
   onLaunchLoader: () => void
   onReloadMods?: () => void
 }
@@ -68,8 +73,11 @@ export const Header: React.FC<HeaderProps> = ({
   closeAction = 'minimize_to_tray',
   closePromptRemembered = false,
   launchingGame = false,
+  runtimeState,
+  stoppingGame = false,
   onSelectGame,
   onLaunchGame,
+  onStopGame,
   onLaunchLoader,
   onReloadMods
 }) => {
@@ -78,7 +86,18 @@ export const Header: React.FC<HeaderProps> = ({
   const [showCloseModal, setShowCloseModal] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const dropdownTriggerRef = useRef<HTMLButtonElement>(null)
+  const runtimeStatus = runtimeState?.status ?? 'idle'
+  const isStopping =
+    stoppingGame || runtimeStatus === 'closing' || runtimeStatus === 'awaiting_force_confirm'
+  const isOwned = runtimeStatus === 'running_owned'
+  const isLaunching = launchingGame || runtimeStatus === 'launching'
+
   const launchMenuRef = useRef<HTMLDivElement>(null)
+
+  // 离开 idle 或进入启动中后收起启动菜单，避免箭头已隐藏仍残留浮层
+  useEffect(() => {
+    if (runtimeStatus !== 'idle' || isLaunching) setDropdownOpen(false)
+  }, [runtimeStatus, isLaunching])
 
   const handleCloseClick = () => {
     if (closePromptRemembered) {
@@ -233,29 +252,50 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="sr-only">唤起游戏内置悬浮窗</span>
           </button>
 
-          {/* Play Split Button - The ONLY solid primary button in Header */}
+          {/* Play / Stop Button - The ONLY solid button in Header */}
+          {isStopping ? (
+            <button
+              type="button"
+              disabled
+              className="btn-play-danger h-8 inline-flex items-center gap-1.5 px-3 font-semibold text-xs tracking-wide opacity-80 cursor-wait"
+              title="正在退出游戏"
+            >
+              <RotateCw className="w-3.5 h-3.5 animate-spin align-neg-125" />
+              <span>正在退出...</span>
+            </button>
+          ) : isOwned ? (
+            <button
+              type="button"
+              onClick={onStopGame}
+              className="btn-play-danger h-8 inline-flex items-center gap-1.5 px-3 font-semibold text-xs tracking-wide cursor-pointer"
+              title="结束由 LZ Manager 启动的当前游戏"
+            >
+              <Power className="w-3.5 h-3.5 align-neg-125" />
+              <span>结束游戏</span>
+            </button>
+          ) : (
           <div ref={dropdownRef} className="relative inline-flex items-stretch">
             <div
               className={`btn-play h-8 inline-flex items-stretch overflow-hidden ${
-                launchingGame ? 'opacity-80 cursor-wait' : ''
+                isLaunching ? 'opacity-80 cursor-wait' : ''
               }`}
             >
               {/* 左侧主按钮 */}
               <button
                 type="button"
                 onClick={onLaunchGame}
-                disabled={launchingGame}
+                disabled={isLaunching}
                 className={`inline-flex items-center gap-1.5 px-3 font-semibold text-xs tracking-wide cursor-pointer transition-colors hover:bg-white/10 active:bg-white/20 ${
-                  launchingGame ? 'cursor-wait' : ''
+                  isLaunching ? 'cursor-wait' : ''
                 }`}
                 title="启动当前游戏"
               >
-                {launchingGame ? (
+                {isLaunching ? (
                   <RotateCw className="w-3.5 h-3.5 animate-spin align-neg-125" />
                 ) : (
                   <Play className="w-3.5 h-3.5 fill-current align-neg-125" />
                 )}
-                <span>{launchingGame ? '启动中...' : '开始游戏'}</span>
+                <span>{isLaunching ? '启动中...' : '开始游戏'}</span>
               </button>
 
               {/* 中间微细分割线 */}
@@ -266,9 +306,9 @@ export const Header: React.FC<HeaderProps> = ({
                 ref={dropdownTriggerRef}
                 type="button"
                 onClick={() => setDropdownOpen((prev) => !prev)}
-                disabled={launchingGame}
+                disabled={isLaunching}
                 className={`inline-flex items-center justify-center w-7 cursor-pointer transition-colors hover:bg-white/10 active:bg-white/20 ${
-                  launchingGame ? 'cursor-wait' : ''
+                  isLaunching ? 'cursor-wait' : ''
                 }`}
                 title="启动选项"
                 aria-haspopup="menu"
@@ -332,6 +372,7 @@ export const Header: React.FC<HeaderProps> = ({
               </div>
             )}
           </div>
+          )}
         </div>
 
         {/* Window Controls: 任务栏最小化、最大化、关闭 */}

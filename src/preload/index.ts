@@ -48,8 +48,10 @@ import type {
   PresetChangeReason,
   PresetMutationResult,
   PresetPruneResult,
+  GameRuntimeState,
   RemoveModDirectoryResult,
   SetShaderCacheResult,
+  StopGameResult,
   ToggleModResult
 } from '../core/types'
 
@@ -345,6 +347,15 @@ const flairxApi = {
   launchGame: (asAdmin?: boolean): Promise<{ success: boolean; error?: string; message?: string }> =>
     ipcRenderer.invoke('game:launch', asAdmin),
   launchLoader: () => ipcRenderer.invoke('game:launchLoader'),
+  getGameRuntimeState: (): Promise<GameRuntimeState> => ipcRenderer.invoke('game:getRuntimeState'),
+  stopGame: (): Promise<StopGameResult> => ipcRenderer.invoke('game:stop'),
+  confirmForceStopGame: (): Promise<StopGameResult> => ipcRenderer.invoke('game:confirmForceStop'),
+  cancelStopGame: (): Promise<GameRuntimeState> => ipcRenderer.invoke('game:cancelStop'),
+  onGameRuntimeChanged: (callback: (state: GameRuntimeState) => void) => {
+    const listener = (_: any, state: GameRuntimeState) => callback(state)
+    ipcRenderer.on('game:runtimeChanged', listener)
+    return () => ipcRenderer.removeListener('game:runtimeChanged', listener)
+  },
   reloadModsF10: () => ipcRenderer.invoke('game:reloadModsF10'),
   triggerHotkey: (keys: string[], targetProcName?: string) =>
     ipcRenderer.invoke('game:triggerHotkey', keys, targetProcName),
