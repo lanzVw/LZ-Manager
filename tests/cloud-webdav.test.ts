@@ -853,6 +853,198 @@ describe('上传错误原因保留与令牌桶吞吐 (U1)', () => {
     expect(put.headers['content-length']).toBe(String(payload.length))
     expect(put.body.equals(payload)).toBe(true)
   })
+
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])(
+    'does not resolve prototype key %s as a timeout reason',
+    (code) => {
+      const mapped = mapWebDavTransportError(Object.assign(new Error(`boom ${code}`), { code }), 'PUT')
+      expect(mapped).toBeInstanceOf(CloudWebDavError)
+      expect(mapped.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+      expect(mapped.message).toBe('PUT 请求失败（网络错误或超时）')
+      expect(mapped.message).not.toContain('function')
+      expect(mapped.message).not.toContain('[object')
+    }
+  )
+
+  it('does not echo unknown or credential-shaped error codes', () => {
+    for (const code of ['SECRET_LIKE_CODE_123', 'alice:pa/ss@example.com', 'Basic BASIC_CODE_SECRET']) {
+      const mapped = mapWebDavTransportError(Object.assign(new Error('transport failed'), { code }), 'PUT')
+      expect(mapped).toBeInstanceOf(CloudWebDavError)
+      expect(mapped.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+      expect(mapped.message).toBe('PUT 请求失败（网络错误或超时）')
+    }
+  })
+
+  it('falls back to a whitelisted code on a wrapped cause with bounded depth', () => {
+    const wrapped = Object.assign(new Error('connect failed: https://alice:pa/ss@example.com/path'), {
+      cause: Object.assign(new Error('inner'), { code: 'ECONNRESET' })
+    })
+    const mapped = mapWebDavTransportError(wrapped, 'PUT')
+    expect(mapped.message).toContain('ECONNRESET')
+    expect(mapped.message).not.toContain('alice')
+    expect(mapped.message).not.toContain('pa/ss')
+
+    const cyclic: any = new Error('cycle')
+    cyclic.cause = cyclic
+    expect(mapWebDavTransportError(cyclic, 'PUT').message).toBe('PUT 请求失败（网络错误或超时）')
+
+    const deep: any = new Error('deep')
+    let current: any = deep
+    for (let i = 0; i < 4; i += 1) {
+      current.cause = new Error(`layer-${i}`)
+      current = current.cause
+    }
+    current.code = 'EPIPE'
+    expect(mapWebDavTransportError(deep, 'PUT').message).toBe('PUT 请求失败（网络错误或超时）')
+  })
+
+  const credentialMessages: Array<[string, string, string[]]> = [
+    ['slash in userinfo password', 'connect failed: https://alice:pa/ss@example.com/path', ['alice', 'pa/ss', 'example.com']],
+    ['at sign in userinfo password', 'connect failed: https://alice:pa@ss@example.com/path', ['alice', 'pa@ss', 'ss@example.com']],
+    ['userinfo without slashes', 'connect failed: user:pass@host/path', ['user:pass', 'pass@host']],
+    ['whitespace in userinfo password', 'connect failed: https://alice:pa ss@example.com/path', ['alice', 'pa ss']],
+    ['query token parameter', 'request failed: https://example.com/dav?token=QUERY_SECRET_9f2c', ['QUERY_SECRET_9f2c', 'token=']],
+    ['Basic authorization header', 'Authorization: Basic BASIC_SECRET_abc%2Fdef==', ['BASIC_SECRET_abc', '%2Fdef', 'Authorization']],
+    ['Bearer authorization header', 'Authorization: Bearer BEARER_SECRET_7d1e', ['BEARER_SECRET_7d1e', 'Authorization', 'Bearer']],
+    ['Digest authorization header', 'Authorization: Digest username="alice", response="DIGEST_SECRET_44aa"', ['DIGEST_SECRET_44aa', 'alice', 'Digest']],
+    ['custom scheme authorization header', 'Authorization: CustomScheme CUSTOM_SECRET_88ff', ['CUSTOM_SECRET_88ff', 'CustomScheme']]
+  ]
+
+  it.each(credentialMessages)(
+    'never echoes arbitrary transport text or credentials (%s)',
+    (_name, rawMessage, secrets) => {
+      const mapped = mapWebDavTransportError(new Error(rawMessage), 'PUT')
+      expect(mapped).toBeInstanceOf(CloudWebDavError)
+      expect(mapped.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+      expect(mapped.message).toBe('PUT 请求失败（网络错误或超时）')
+      for (const secret of secrets) {
+        expect(mapped.message).not.toContain(secret)
+      }
+    }
+  )
+
+  it('preserves AbortError (including code ABORT_ERR) inside the mapping function', () => {
+    const cases = [
+      Object.assign(new Error('aborted'), { name: 'AbortError' }),
+      Object.assign(new Error('aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+    ]
+    for (const abortErr of cases) {
+      const mapped = mapWebDavTransportError(abortErr, 'PUT')
+      expect(mapped).toBe(abortErr)
+      expect(mapped.name).toBe('AbortError')
+      expect(mapped).not.toBeInstanceOf(CloudWebDavError)
+      expect(mapped.message).not.toContain('网络错误或超时')
+    }
+    // 只有 ABORT_ERR code 的取消错误同样不得被映射成网络错误
+    const codeOnly = Object.assign(new Error('aborted'), { code: 'ABORT_ERR' })
+    const mappedCodeOnly = mapWebDavTransportError(codeOnly, 'PUT')
+    expect(mappedCodeOnly).toBe(codeOnly)
+    expect(mappedCodeOnly).not.toBeInstanceOf(CloudWebDavError)
+  })
+
+  it('keeps AbortError with code ABORT_ERR from the client request error path', async () => {
+    const abortErr = Object.assign(new Error('aborted during request'), {
+      name: 'AbortError',
+      code: 'ABORT_ERR'
+    })
+    class AbortAgent extends http.Agent {
+      public addRequest(req: http.ClientRequest, _options: http.ClientRequestArgs): void {
+        // 模拟底层请求在取消时经 error 事件抛出带 code 的 AbortError
+        process.nextTick(() => req.emit('error', abortErr))
+      }
+    }
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.end('unused')
+    })
+    let caught: any
+    try {
+      await makeClient(server.url, {
+        transport: { httpAgent: new AbortAgent() },
+        stallTimeoutMs: 5_000,
+        standardFinalizeTimeoutMs: 5_000,
+        responseStallTimeoutMs: 5_000
+      }).getTextOrNull('x')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBe(abortErr)
+    expect(caught.name).toBe('AbortError')
+    expect(caught).not.toBeInstanceOf(CloudWebDavError)
+  })
+
+  it('surfaces the send stall reason from a real upload that stops making progress', async () => {
+    const sockets = new Set<import('net').Socket>()
+    const rawServer = http.createServer((req, res) => {
+      if (req.method === 'PUT') {
+        // 不消费也不响应请求体，模拟发送端长期没有进展
+        req.on('error', () => undefined)
+        res.on('error', () => undefined)
+        req.pause()
+        return
+      }
+      res.statusCode = 201
+      res.end()
+    })
+    rawServer.on('clientError', () => undefined)
+    rawServer.on('connection', (socket) => {
+      sockets.add(socket)
+      socket.on('close', () => sockets.delete(socket))
+    })
+    await new Promise<void>((resolve) => rawServer.listen(0, '127.0.0.1', resolve))
+    const dir = tempDir('lz-webdav-send-stall-')
+    const localFile = path.join(dir, 'blob.bin')
+    // 128KiB @ 1KB/s：首桶放行 64KiB 后，下一个令牌要等 50ms，大于 30ms 停滞阈值
+    fs.writeFileSync(localFile, Buffer.alloc(128 * 1024, 0x45))
+    let caught: any
+    try {
+      const port = (rawServer.address() as AddressInfo).port
+      await makeClient(`http://127.0.0.1:${port}`, {
+        uploadLimitKBps: 1,
+        stallTimeoutMs: 30,
+        standardFinalizeTimeoutMs: 5_000,
+        responseStallTimeoutMs: 5_000
+      }).putFile('zzz/blobs/stall.7z', localFile)
+    } catch (err) {
+      caught = err
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => rawServer.close(() => resolve()))
+    }
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(caught.message).toContain('网络错误或超时')
+    expect(caught.message).toContain('发送停滞超时')
+    expect(caught.message).toContain('stall timeout')
+    expect(caught.message).not.toContain('响应停滞超时')
+    expect(caught.message).not.toContain('收尾等待超时')
+  })
+
+  it('surfaces the response stall reason from a real stalled buffered response', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '1000')
+      res.write(Buffer.alloc(10, 1))
+      // 响应头与首块已到达后保持静默，覆盖非下载分支的 armResponseStall 计时器
+    })
+    let caught: any
+    try {
+      await makeClient(server.url, {
+        stallTimeoutMs: 5_000,
+        standardFinalizeTimeoutMs: 5_000,
+        responseStallTimeoutMs: 60
+      }).getTextOrNull('x')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(caught.message).toContain('网络错误或超时')
+    expect(caught.message).toContain('响应停滞超时')
+    expect(caught.message).toContain('response stall timeout')
+    expect(caught.message).not.toContain('发送停滞超时')
+    expect(caught.message).not.toContain('收尾等待超时')
+  })
 })
 
 describe('父集合预创建（409 修复）', () => {

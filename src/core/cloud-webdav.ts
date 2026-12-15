@@ -138,11 +138,11 @@ type TimeoutErrorCode =
   | 'ERR_LZ_FINALIZE_TIMEOUT'
   | 'ERR_LZ_RESPONSE_STALL_TIMEOUT'
 
-const TIMEOUT_CODE_REASONS: Record<TimeoutErrorCode, string> = {
-  ERR_LZ_STALL_TIMEOUT: '发送停滞超时（stall timeout）',
-  ERR_LZ_FINALIZE_TIMEOUT: '收尾等待超时（finalize timeout）',
-  ERR_LZ_RESPONSE_STALL_TIMEOUT: '响应停滞超时（response stall timeout）'
-}
+const TIMEOUT_CODE_REASONS: ReadonlyMap<string, string> = new Map([
+  ['ERR_LZ_STALL_TIMEOUT', '发送停滞超时（stall timeout）'],
+  ['ERR_LZ_FINALIZE_TIMEOUT', '收尾等待超时（finalize timeout）'],
+  ['ERR_LZ_RESPONSE_STALL_TIMEOUT', '响应停滞超时（response stall timeout）']
+])
 
 function createTimeoutError(code: TimeoutErrorCode, rawMessage: string): Error {
   // 内部超时与底层网络错误都经 mapWebDavTransportError 映射，必须用 code 区分具体阶段
@@ -250,7 +250,7 @@ export function computeThrottleCapacity(bytesPerSecond: number): number {
   return Math.max(64 * 1024, Math.ceil((bytesPerSecond * 50) / 1000))
 }
 
-/** 64KB 分片令牌桶；uploadLimitKBps <= 0 时调用方不接此流 */
+/** 按动态容量（下限 64KB，高限速时抬升到覆盖单个 50ms tick 补充量）切片的令牌桶；uploadLimitKBps <= 0 时调用方不接此流 */
 export class ThrottleTransform extends Transform {
   private readonly bytesPerSecond: number
   private readonly timer: NodeJS.Timeout
@@ -365,33 +365,91 @@ function manifestLockKey(
   return `${normalizeRemoteBase(options.webdavUrl)}\0${root}\0${gameId}`
 }
 
-/** 底层错误只保留 code 或简短原因；绝不从请求头/配置拼接内容，并抹去可能的凭据片段 */
-function describeTransportCause(err: Error, code: string): string {
-  if (code && /^[A-Za-z0-9_.-]{1,48}$/.test(code)) return code
-  const rawMessage = typeof err?.message === 'string' ? err.message : ''
-  const firstLine = rawMessage.split(/\r?\n/)[0].trim()
-  if (!firstLine) return ''
-  const scrubbed = firstLine
-    .replace(/\/\/[^/\s@]+@/g, '//***@')
-    .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9+/=._-]+/gi, '$1 ***')
-  return scrubbed.length > 80 ? `${scrubbed.slice(0, 80)}…` : scrubbed
+const TLS_ERROR_CODES: ReadonlySet<string> = new Set([
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE'
+])
+
+/**
+ * 只输出白名单内的 Node 传输层固定错误码：底层 message 可能夹带请求 URL、userinfo、
+ * Authorization、查询参数等凭据，任意回显会经 UI toast 泄露；白名单外一律降级为通用文案。
+ */
+const SAFE_TRANSPORT_CODES: ReadonlySet<string> = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_FAIL',
+  'EAI_NONAME',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'ENOTSOCK',
+  'ENOTCONN',
+  'EPROTO',
+  'ERR_SOCKET_CLOSED',
+  'ERR_SOCKET_TIMEOUT',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_HTTP_REQUEST_TIMEOUT',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'ERR_SSL_WRONG_VERSION_NUMBER'
+])
+
+/** 只回显自有固定文案或 Node 固定套接字短语；按精确匹配，不截断、不改写任意底层文本 */
+const SAFE_TRANSPORT_MESSAGES: ReadonlyMap<string, string> = new Map([
+  ['socket hang up', 'socket hang up'],
+  ['Client network socket disconnected before secure TLS connection was established', 'TLS 连接在建立前被断开'],
+  ['下载连接提前中断', '下载连接提前中断'],
+  ['下载未完整接收', '下载未完整接收']
+])
+
+const MAX_TRANSPORT_CAUSE_DEPTH = 3
+
+/**
+ * 底层错误只保留白名单 code 或自有固定原因，绝不回显任意 message，
+ * 从根上避免 URL userinfo、Authorization、查询参数等凭据进入文案。
+ * 部分包装错误只有 cause 携带 code，有限深度向下读取（固定上限同时挡住循环引用）。
+ */
+function describeTransportCause(err: Error): string {
+  let current: unknown = err
+  for (let depth = 0; depth < MAX_TRANSPORT_CAUSE_DEPTH && current && typeof current === 'object'; depth += 1) {
+    const rawCode = (current as { code?: unknown }).code
+    if (typeof rawCode === 'string' && SAFE_TRANSPORT_CODES.has(rawCode)) return rawCode
+    const rawMessage = (current as { message?: unknown }).message
+    if (typeof rawMessage === 'string') {
+      const safeReason = SAFE_TRANSPORT_MESSAGES.get(rawMessage.split(/\r?\n/)[0].trim())
+      if (safeReason) return safeReason
+    }
+    current = (current as { cause?: unknown }).cause
+  }
+  return ''
 }
 
-export function mapWebDavTransportError(err: Error, method: string): CloudWebDavError {
+export type MappedTransportError = CloudWebDavError | (Error & { readonly code?: string | number })
+
+export function mapWebDavTransportError(err: Error, method: string): MappedTransportError {
   if (err instanceof CloudWebDavError) return err
   const raw = err as Error & { code?: unknown }
   const code = typeof raw?.code === 'string' ? raw.code : ''
-  if (code === 'CERT_HAS_EXPIRED' || code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
+  // 主动取消不是网络错误：Node 的 AbortError 常带 code=ABORT_ERR，必须先于 code/原因映射判断
+  if (raw?.name === 'AbortError' || code === 'ABORT_ERR') return err
+  if (TLS_ERROR_CODES.has(code)) {
     return new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', 'WebDAV TLS 证书校验失败')
   }
-  const timeoutReason = TIMEOUT_CODE_REASONS[code as TimeoutErrorCode]
+  const timeoutReason = TIMEOUT_CODE_REASONS.get(code)
   if (timeoutReason) {
     return new CloudWebDavError(
       'CLOUD_WEBDAV_HTTP_ERROR',
       `${method} 请求失败（网络错误或超时：${timeoutReason}）`
     )
   }
-  const cause = describeTransportCause(err, code)
+  const cause = describeTransportCause(err)
   if (cause) {
     return new CloudWebDavError(
       'CLOUD_WEBDAV_HTTP_ERROR',
@@ -957,8 +1015,8 @@ export class CloudWebDavClient {
         throttle?.destroy()
         if (err) {
           req.destroy()
-          // 主动取消保持 AbortError 语义，不能映射成普通网络错误
-          reject(err.name === 'AbortError' ? err : mapWebDavTransportError(err, spec.method))
+          // 主动取消由映射函数原样保留 AbortError，其余统一映射为带安全原因的传输错误
+          reject(mapWebDavTransportError(err, spec.method))
         } else {
           resolve(res!)
         }
