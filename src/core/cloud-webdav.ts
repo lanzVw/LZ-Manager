@@ -160,9 +160,7 @@ interface ProxyDirective {
 export const FINALIZE_TIMEOUT_MIN_MS = 600_000
 export const FINALIZE_TIMEOUT_MAX_MS = 3_600_000
 const OPENLIST_SUSTAINED_BYTES_PER_SECOND = 1.5 * 1024 * 1024
-// 为什么是 3 分钟：OpenList/115 在全新远端根或写入新对象初期，接收约 256KiB 后可能暂停读取
-// 超过 30 秒，导致 socket 背压使发送侧无进展而被旧的 30 秒误杀；代价是断连检测相应变慢
-export const DEFAULT_STALL_TIMEOUT_MS = 180_000
+const DEFAULT_STALL_TIMEOUT_MS = 30_000
 const DEFAULT_STANDARD_FINALIZE_TIMEOUT_MS = 120_000
 const DEFAULT_RESPONSE_STALL_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -281,7 +279,10 @@ export class ThrottleTransform extends Transform {
   }
 
   public _read(size: number): void {
-    void size
+    // 为什么必须先调父类：Transform 在 readable 缓冲达到高水位时会把 writable callback
+    // 暂存到内部状态，只有 Transform.prototype._read 会在下游排空时释放它；漏调会让
+    // source.pipe(throttle) 在上游写侧永久停住，真实慢 socket 背压下死锁
+    super._read(size)
     this.blocked = false
     this.flush()
   }

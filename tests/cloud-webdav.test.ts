@@ -3,11 +3,11 @@ import http from 'http'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { Readable, Writable } from 'stream'
 import type { AddressInfo } from 'net'
 import {
   CloudWebDavClient,
   CloudWebDavError,
-  DEFAULT_STALL_TIMEOUT_MS,
   ThrottleTransform,
   buildWebDavUrl,
   computeFinalizeTimeoutMs,
@@ -396,10 +396,6 @@ describe('传输底座 (T5)', () => {
     expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBe(estimated)
     expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBeGreaterThan(120_000)
     expect(computeFinalizeTimeoutMs('standard_webdav', tenGb)).toBe(3_600_000)
-  })
-
-  it('defaults the upload send stall timeout to three minutes', () => {
-    expect(DEFAULT_STALL_TIMEOUT_MS).toBe(180_000)
   })
 
   it('clears the send stall timer before waiting for the finalize response', async () => {
@@ -839,6 +835,69 @@ describe('上传错误原因保留与令牌桶吞吐 (U1)', () => {
       throttle.destroy()
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('delivers all bytes through a backpressured slow sink without deadlocking', async () => {
+    const bytesPerSecond = 2048 * 1024
+    const total = 384 * 1024
+    const chunkSize = 64 * 1024
+    const payload = Buffer.alloc(total, 0x7a)
+    const throttle = new ThrottleTransform(bytesPerSecond)
+    let produced = 0
+    const source = new Readable({
+      highWaterMark: chunkSize,
+      read() {
+        if (produced >= total) {
+          this.push(null)
+          return
+        }
+        const end = Math.min(total, produced + chunkSize)
+        const chunk = payload.subarray(produced, end)
+        produced = end
+        this.push(chunk)
+      }
+    })
+    let received = 0
+    // 高水位很小且异步完成：readable 缓冲触达水位后暂停上游，漏调 super._read 的实现在此永久卡住
+    const sink = new Writable({
+      highWaterMark: 4096,
+      write(chunk: Buffer, _encoding, callback) {
+        received += chunk.length
+        setTimeout(callback, 1)
+      }
+    })
+    // 与 putFile 一致挂 data 监听（发送停滞计时器），保持 flowing 与背压路径真实
+    throttle.on('data', () => {})
+    const startedAt = Date.now()
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        new Promise<void>((resolve, reject) => {
+          source.on('error', reject)
+          throttle.on('error', reject)
+          sink.on('error', reject)
+          sink.on('finish', resolve)
+          source.pipe(throttle).pipe(sink)
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`背压死锁：仅送达 ${received}/${total} 字节`)),
+            2_500
+          )
+        })
+      ])
+      const elapsed = Date.now() - startedAt
+      expect(received).toBe(total)
+      expect(produced).toBe(total)
+      expect(sink.writableFinished).toBe(true)
+      // 限速语义仍生效：未限速时 384KiB 在下游 1ms 写入下远快于 100ms
+      expect(elapsed).toBeGreaterThanOrEqual(100)
+    } finally {
+      if (timer) clearTimeout(timer)
+      source.destroy()
+      throttle.destroy()
+      sink.destroy()
     }
   })
 
