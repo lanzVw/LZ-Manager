@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import {
   CloudWebDavClient,
   CloudWebDavError,
+  DEFAULT_STALL_TIMEOUT_MS,
   ThrottleTransform,
   buildWebDavUrl,
   computeFinalizeTimeoutMs,
@@ -395,6 +396,10 @@ describe('传输底座 (T5)', () => {
     expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBe(estimated)
     expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBeGreaterThan(120_000)
     expect(computeFinalizeTimeoutMs('standard_webdav', tenGb)).toBe(3_600_000)
+  })
+
+  it('defaults the upload send stall timeout to three minutes', () => {
+    expect(DEFAULT_STALL_TIMEOUT_MS).toBe(180_000)
   })
 
   it('clears the send stall timer before waiting for the finalize response', async () => {
