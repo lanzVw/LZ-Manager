@@ -68,6 +68,8 @@ import { CloudSecretStore } from './cloud-secret-store'
 import { CloudGameWatcher } from './cloud-game-watcher'
 import { createCloudModOps } from './cloud-mod-ops'
 import { sanitizeCloudArchivePatch } from './cloud-config-sanitize'
+import { GameLifecycleService, shouldCleanupGameExitUi } from './game-lifecycle-service'
+import { GameProcessHelperAdapter } from './game-process-helper'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -241,6 +243,28 @@ const gameFocusService = new GameFocusService(binariesDir)
 gameFocusService.setGames(configStore.getConfig().games.filter((g) => !g.hidden))
 gameFocusService.setActiveGame(activeGame)
 overlayManager.setGameFocusService(gameFocusService)
+
+// 游戏进程生命周期：只追踪经 LZ Manager 启动且确认归属的当前激活游戏本体。
+// 应用重启后内存会话清空（fail-closed），不接管手动启动或遗留的游戏进程。
+const gameProcessHelper = new GameProcessHelperAdapter(binariesDir)
+const gameLifecycleService = new GameLifecycleService({
+  listProcesses: () => gameProcessHelper.listProcesses(),
+  requestClose: (fp) => gameProcessHelper.requestClose(fp),
+  terminate: (fp) => gameProcessHelper.terminate(fp),
+  onStateChanged: (gameId) => {
+    invalidateGameRunningCache()
+    const g = configStore.getActiveGame()
+    if (!g || g.id === gameId) broadcastGameRuntimeState()
+  },
+  onExitedCleanup: (gameId) => {
+    invalidateGameRunningCache()
+    // 旧游戏（非当前激活游戏）退出时不能清掉当前游戏的前台记录或收起悬浮窗
+    const active = configStore.getActiveGame()
+    if (!shouldCleanupGameExitUi(active ? active.id : null, gameId)) return
+    gameFocusService.clearLastGameForeground()
+    overlayManager.handleGameExited()
+  }
+})
 
 // ---------------------------------------------------------------------------
 // 云端冷归档装配（M3-4b）
@@ -711,6 +735,7 @@ function applyActiveGame(gameId: string, origin: 'manual' | 'auto-focus' = 'manu
   modStorageInspector.setModFolderPath(g.modFolderPath)
 
   broadcastGameChanged(origin)
+  broadcastGameRuntimeState()
   return true
 }
 
@@ -734,6 +759,35 @@ function broadcastGameChanged(origin: 'manual' | 'auto-focus' | 'fix' = 'manual'
   try {
     trayManager?.updateContextMenu()
   } catch (_) {}
+}
+
+/** 把当前激活游戏的运行时状态同步给主窗与悬浮窗；payload 始终绑定当前激活游戏 */
+function broadcastGameRuntimeState() {
+  const g = configStore.getActiveGame()
+  const state = gameLifecycleService.getState(g ? g.id : null)
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('game:runtimeChanged', state)
+    }
+  } catch (_) {}
+
+  try {
+    const overlayWin = overlayManager.getWindow()
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      overlayWin.webContents.send('game:runtimeChanged', state)
+    }
+  } catch (_) {}
+
+  try {
+    trayManager?.updateContextMenu()
+  } catch (_) {}
+}
+
+/** 主进程唯一的游戏启动入口：先拍基线再启动，只追踪确认归属的本体进程 */
+async function launchActiveGame(asAdmin = false) {
+  const g = configStore.getActiveGame()
+  if (!g) return { success: false, error: '未选择任何有效游戏' }
+  return gameLifecycleService.launchTracked(g, () => gameLauncher.launchGame(g, asAdmin), asAdmin)
 }
 
 /** 预设变更后通知两个窗口刷新；主窗与悬浮窗各有一份 React 树，只能靠事件同步 */
@@ -2850,9 +2904,31 @@ function setupIpc() {
 
   // Launcher & F10
   ipcMain.handle('game:launch', async (_, asAdmin?: boolean) => {
+    return launchActiveGame(!!asAdmin)
+  })
+
+  // 生命周期 IPC 均不接受目标 gameId/PID/路径参数，只作用于主进程当前激活游戏
+  ipcMain.handle('game:getRuntimeState', () => {
     const g = configStore.getActiveGame()
-    if (!g) return { success: false, error: '未选择任何有效游戏' }
-    return gameLauncher.launchGame(g, !!asAdmin)
+    return gameLifecycleService.getState(g ? g.id : null)
+  })
+
+  ipcMain.handle('game:stop', async () => {
+    const g = configStore.getActiveGame()
+    if (!g) return { ok: false, code: 'not_owned', message: '未选择任何有效游戏' }
+    return gameLifecycleService.stopOwned(g.id)
+  })
+
+  ipcMain.handle('game:confirmForceStop', async () => {
+    const g = configStore.getActiveGame()
+    if (!g) return { ok: false, code: 'not_owned', message: '未选择任何有效游戏' }
+    return gameLifecycleService.confirmForceStop(g.id)
+  })
+
+  ipcMain.handle('game:cancelStop', async () => {
+    const g = configStore.getActiveGame()
+    if (!g) return gameLifecycleService.getState(null)
+    return gameLifecycleService.cancelStop(g.id)
   })
 
   ipcMain.handle('game:launchLoader', async () => {
@@ -3198,13 +3274,14 @@ if (app) {
           onToggleOverlay: () => overlayManager.toggleOverlay(),
           onReloadModsF10: () => dispatchReloadF10({ applyEchoGuard: false }),
           onLaunchGame: async () => {
-            const g = configStore.getActiveGame()
-            if (g) {
-              await gameLauncher.launchGame(g)
-            }
+            await launchActiveGame(false)
           },
           getActiveGame: () => configStore.getActiveGame() || null,
           getAllGames: () => configStore.getConfig().games || [],
+          getRuntimeState: () => {
+            const g = configStore.getActiveGame()
+            return gameLifecycleService.getState(g ? g.id : null)
+          },
           onSwitchGame: (gameId) => applyActiveGame(gameId, 'manual'),
           onOpenSettings: () => {
             if (mainWindow) {
@@ -3240,6 +3317,7 @@ if (app) {
     trayManager?.destroy()
     overlayManager?.destroy()
     controllerService.stop()
+    gameLifecycleService.dispose()
     gameFocusService.stopWatch()
     cloudGameWatcher.stop()
     cloudArchiveService.dispose()

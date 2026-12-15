@@ -265,6 +265,26 @@ export class OverlayManager {
     }
   }
 
+  /**
+   * 由生命周期服务在已归属游戏退出后调用：只隐藏悬浮窗并清掉焦点丢失挂起，
+   * 保留窗口与位置记忆，避免下一次启动游戏时悬浮窗卡在隐藏/穿透状态
+   */
+  public handleGameExited() {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer)
+      this.toastTimer = null
+    }
+    this.suspendedByGameFocusLoss = false
+    const win = this.window
+    if (!win || win.isDestroyed()) return
+    try {
+      win.setIgnoreMouseEvents(false)
+    } catch (_) {}
+    try {
+      if (win.isVisible()) win.hide()
+    } catch (_) {}
+  }
+
   public hide() {
     if (this.window && !this.window.isDestroyed() && this.window.isVisible()) {
       this.window.hide()
