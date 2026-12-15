@@ -228,6 +228,35 @@ describe('RFC 3986 编码与 XML 归一化 (T3)', () => {
       .toBe('/dav/a.b/.hidden')
   })
 
+  it('空串与带首尾/重复斜杠的 remoteBasePath 归一后不出现双斜杠或丢段', () => {
+    const cases: Array<[string, string]> = [
+      ['', '/dav/zzz/blobs/a.7z'],
+      ['/', '/dav/zzz/blobs/a.7z'],
+      ['LZManagerArchive', '/dav/LZManagerArchive/zzz/blobs/a.7z'],
+      ['/LZManagerArchive', '/dav/LZManagerArchive/zzz/blobs/a.7z'],
+      ['LZManagerArchive/', '/dav/LZManagerArchive/zzz/blobs/a.7z'],
+      ['/LZManagerArchive/', '/dav/LZManagerArchive/zzz/blobs/a.7z'],
+      ['/a/b/', '/dav/a/b/zzz/blobs/a.7z'],
+      ['//a//b//', '/dav/a/b/zzz/blobs/a.7z']
+    ]
+
+    for (const [remoteBasePath, expectedPath] of cases) {
+      const viaFunction = buildWebDavUrl('https://dav.example.com/dav/', remoteBasePath, 'zzz', 'blobs', 'a.7z')
+      expect(new URL(viaFunction).pathname).toBe(expectedPath)
+      expect(new URL(viaFunction).pathname).not.toContain('//')
+
+      const viaClient = makeClient('https://dav.example.com/dav', { remoteBasePath }).buildUrl('zzz/blobs/a.7z')
+      expect(new URL(viaClient).pathname).toBe(expectedPath)
+      expect(new URL(viaClient).pathname).not.toContain('//')
+      expect(viaClient).toBe(`https://dav.example.com${expectedPath}`)
+    }
+
+    // 单段 relPath 在空 remoteBasePath 下直接落在 webdavUrl 子路径里
+    const single = makeClient('https://dav.example.com/dav/', { remoteBasePath: '' }).buildUrl('blob.7z')
+    expect(new URL(single).pathname).toBe('/dav/blob.7z')
+    expect(new URL(single).pathname).not.toContain('//')
+  })
+
   it('skips malformed hrefs without throwing a bare URIError', async () => {
     const server = await startServer((req, res) => {
       if (req.method === 'PROPFIND') {
@@ -396,6 +425,28 @@ describe('传输底座 (T5)', () => {
     expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBe(estimated)
     expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb)).toBeGreaterThan(120_000)
     expect(computeFinalizeTimeoutMs('standard_webdav', tenGb)).toBe(3_600_000)
+  })
+
+  it('standard_webdav 自定义固定值大于估算时以固定值为准，估算更大时按包体放宽', () => {
+    const fourMb = 4 * 1024 * 1024
+    const threeHundredTwentyMb = 320 * 1024 * 1024
+    const twoGb = 2 * 1024 * 1024 * 1024
+    const fixed = 600_000
+
+    // 小包估算仅数秒，自定义固定值大于估算：返回固定值本身，不被 FINALIZE_TIMEOUT_MIN_MS/MAX_MS 改写
+    expect(Math.ceil(fourMb / (1.5 * 1024 * 1024)) * 1000).toBeLessThan(fixed)
+    expect(computeFinalizeTimeoutMs('standard_webdav', fourMb, fixed)).toBe(fixed)
+    expect(computeFinalizeTimeoutMs('standard_webdav', 0, fixed)).toBe(fixed)
+
+    // 估算仍小于固定值的较大包：继续取固定值
+    expect(Math.ceil(threeHundredTwentyMb / (1.5 * 1024 * 1024)) * 1000).toBeLessThan(fixed)
+    expect(computeFinalizeTimeoutMs('standard_webdav', threeHundredTwentyMb, fixed)).toBe(fixed)
+
+    // 估算超过固定值时按估算放宽，并夹取在 FINALIZE_TIMEOUT_MAX_MS 内
+    const twoGbEstimate = Math.ceil(twoGb / (1.5 * 1024 * 1024)) * 1000
+    expect(twoGbEstimate).toBeGreaterThan(fixed)
+    expect(twoGbEstimate).toBeLessThan(3_600_000)
+    expect(computeFinalizeTimeoutMs('standard_webdav', twoGb, fixed)).toBe(twoGbEstimate)
   })
 
   it('clears the send stall timer before waiting for the finalize response', async () => {
@@ -1190,6 +1241,50 @@ describe('父集合预创建（409 修复）', () => {
     ])
     expect(dav.files.get('/a/b/zzz/manifest.json')!.toString('utf8'))
       .toBe('{"schemaVersion":1,"entries":{}}')
+  })
+
+  it('全新远端根 + 单段 relPath：只建 remoteBasePath 各段，不把文件段当集合建', async () => {
+    const dav = createStrictParentDav(['/'])
+    const server = await startServer(dav.handler)
+    const dir = tempDir('lz-cloud-mkcol-single-')
+    const localFile = path.join(dir, 'blob.7z')
+    const payload = Buffer.from('single-segment-payload')
+    fs.writeFileSync(localFile, payload)
+    const client = makeClient(server.url, { remoteBasePath: '/fresh-root' })
+
+    await client.putFile('blob.7z', localFile)
+
+    expect(server.records.map((record) => `${record.method} ${record.url}`)).toEqual([
+      'MKCOL /fresh-root',
+      'PUT /fresh-root/blob.7z'
+    ])
+    expect(dav.collections.has('/fresh-root')).toBe(true)
+    // 文件段不能被当成集合 MKCOL，remoteBasePath 也不能被二次拼接
+    expect(dav.collections.has('/fresh-root/blob.7z')).toBe(false)
+    expect(dav.collections.has('/fresh-root/fresh-root')).toBe(false)
+    expect(dav.files.get('/fresh-root/blob.7z')!.equals(payload)).toBe(true)
+  })
+
+  it('全新多段远端根 + 单段 relPath：从根逐段建 remoteBasePath 后 PUT 文件', async () => {
+    const dav = createStrictParentDav(['/'])
+    const server = await startServer(dav.handler)
+    const dir = tempDir('lz-cloud-mkcol-single-multi-')
+    const localFile = path.join(dir, 'blob.7z')
+    const payload = Buffer.from('multi-segment-single-rel')
+    fs.writeFileSync(localFile, payload)
+    // 首尾/重复斜杠形态同样只应建出 /a、/a/b 两级，不出现空段或重复段
+    const client = makeClient(server.url, { remoteBasePath: '//a//b//' })
+
+    await client.putFile('blob.7z', localFile)
+
+    expect(server.records.map((record) => `${record.method} ${record.url}`)).toEqual([
+      'MKCOL /a',
+      'MKCOL /a/b',
+      'PUT /a/b/blob.7z'
+    ])
+    expect(dav.collections.has('/a/b')).toBe(true)
+    expect(dav.collections.has('/a/b/blob.7z')).toBe(false)
+    expect(dav.files.get('/a/b/blob.7z')!.equals(payload)).toBe(true)
   })
 
   it('MKCOL 真失败时抛错且不发起 PUT，不吞成上传成功', async () => {
