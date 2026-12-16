@@ -25,6 +25,23 @@ export interface WebDavTransportDeps {
   httpsAgent?: https.Agent
 }
 
+export interface CloudWebDavRetryOptions {
+  /** 一次逻辑请求（含整条重定向链）遇到 429/503 时最多再重试几次，默认 4（无重定向时共 5 次请求） */
+  maxRetries?: number
+  /** 响应没有可用 Retry-After 时的指数退避基数，默认 1000ms（1s→2s→4s→8s） */
+  baseDelayMs?: number
+  /** 单次等待上限，默认 60s；服务端要求的等待超过它直接失败，不空等 */
+  maxDelayMs?: number
+  /** 单次请求（含其重定向链每一跳）累计退避预算上限，默认 120s */
+  maxTotalDelayMs?: number
+  /** 只缩放实际 sleep 时长（测试加速用），策略上限仍按未缩放的毫秒数判断；默认 1 */
+  delayScale?: number
+  /** 时钟注入，仅用于把 HTTP-date 形式的 Retry-After 换算成等待时长；默认 Date.now */
+  now?: () => number
+  /** 无 Retry-After 时叠加的 0..jitterMs 随机抖动上限，默认 250ms；测试可设 0 */
+  jitterMs?: number
+}
+
 export interface CloudWebDavClientOptions {
   webdavUrl: string
   backendProfile: CloudBackendProfile
@@ -43,6 +60,8 @@ export interface CloudWebDavClientOptions {
   redirectLimit?: number
   /** 上次探针结果，默认 false（安全降级为不支持 MOVE） */
   supportsMove?: boolean
+  /** HTTP 429/503 的有界退避重试策略；不传用默认值，仅为测试注入更短/加速参数 */
+  retry?: CloudWebDavRetryOptions
 }
 
 export interface WebDavResponse {
@@ -123,6 +142,7 @@ interface RequestSpec {
 export interface PutFileOptions {
   contentType?: string
   signal?: AbortSignal
+  /** 429/503 重试时每次尝试都从 0 重新回调；需要单调进度的调用方自行取已上报最大值 */
   onProgress?: (bytes: number, total: number) => void
 }
 
@@ -165,6 +185,13 @@ const DEFAULT_STANDARD_FINALIZE_TIMEOUT_MS = 120_000
 const DEFAULT_RESPONSE_STALL_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 const DEFAULT_REDIRECT_LIMIT = 3
+// 只重试 429/503：504 不重试（OpenList+115 慢收尾时重传整包代价过高），其余状态是确定性失败
+const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([429, 503])
+const DEFAULT_RETRY_MAX_RETRIES = 4
+const DEFAULT_RETRY_BASE_DELAY_MS = 1_000
+const DEFAULT_RETRY_MAX_DELAY_MS = 60_000
+const DEFAULT_RETRY_MAX_TOTAL_DELAY_MS = 120_000
+const DEFAULT_RETRY_JITTER_MS = 250
 const PROPFIND_BODY = Buffer.from(
   '<?xml version="1.0" encoding="utf-8"?>' +
   '<d:propfind xmlns:d="DAV:"><d:prop>' +
@@ -220,6 +247,144 @@ export function computeFinalizeTimeoutMs(
     return Math.min(FINALIZE_TIMEOUT_MAX_MS, Math.max(FINALIZE_TIMEOUT_MIN_MS, estimated))
   }
   return Math.max(standardFinalizeTimeoutMs, Math.min(FINALIZE_TIMEOUT_MAX_MS, estimated))
+}
+
+interface RetryPolicy {
+  maxRetries: number
+  baseDelayMs: number
+  maxDelayMs: number
+  maxTotalDelayMs: number
+  delayScale: number
+  jitterMs: number
+  now: () => number
+}
+
+/** 一次逻辑请求（含整条重定向链）共享的重试额度：重定向不能把已用掉的重试次数或等待预算重置 */
+interface RetryState {
+  retries: number
+  waitedMs: number
+}
+
+function nonNegativeOption(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback
+}
+
+function resolveRetryPolicy(raw?: CloudWebDavRetryOptions): RetryPolicy {
+  return {
+    maxRetries: Math.floor(nonNegativeOption(raw?.maxRetries, DEFAULT_RETRY_MAX_RETRIES)),
+    baseDelayMs: nonNegativeOption(raw?.baseDelayMs, DEFAULT_RETRY_BASE_DELAY_MS),
+    maxDelayMs: nonNegativeOption(raw?.maxDelayMs, DEFAULT_RETRY_MAX_DELAY_MS),
+    maxTotalDelayMs: nonNegativeOption(raw?.maxTotalDelayMs, DEFAULT_RETRY_MAX_TOTAL_DELAY_MS),
+    delayScale: nonNegativeOption(raw?.delayScale, 1),
+    jitterMs: nonNegativeOption(raw?.jitterMs, DEFAULT_RETRY_JITTER_MS),
+    now: typeof raw?.now === 'function' ? raw.now : Date.now
+  }
+}
+
+const HTTP_MONTHS: Readonly<Record<string, number>> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11
+}
+const IMF_FIXDATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/
+const RFC850_DATE_RE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/
+const ASCTIME_DATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/
+
+function utcDateMs(year: number, month: number, day: number, hour: number, minute: number, second: number): number | null {
+  if (hour > 23 || minute > 59 || second > 60) return null
+  const ms = Date.UTC(year, month, day, hour, minute, second)
+  if (!Number.isFinite(ms)) return null
+  const check = new Date(ms)
+  // Date.UTC 会把 2 月 31 日之类自动进位；必须回读确认年月日未被规范化改写
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month || check.getUTCDate() !== day) return null
+  return ms
+}
+
+/**
+ * 只接受 RFC 9110 的三种 HTTP-date 语法并自行按 UTC 组装。
+ * 为什么不用 Date.parse：V8 对它极其宽容，`2026-01-01`、`1 Jan 2027`、`1, 2` 都会被当成时间戳，
+ * 非法 Retry-After 因此不会回退指数退避，甚至被误判成十几天后的等待。
+ */
+function parseHttpDateMs(value: string, nowMs: number): number | null {
+  let m = IMF_FIXDATE_RE.exec(value)
+  if (m) {
+    return utcDateMs(Number(m[3]), HTTP_MONTHS[m[2]], Number(m[1]), Number(m[4]), Number(m[5]), Number(m[6]))
+  }
+  m = RFC850_DATE_RE.exec(value)
+  if (m) {
+    const currentYear = new Date(nowMs).getUTCFullYear()
+    let year = Math.floor(currentYear / 100) * 100 + Number(m[3])
+    // RFC 9110：两位年份若超过当前年份 50 年以上，按最近一个过去世纪解释
+    if (year - currentYear > 50) year -= 100
+    return utcDateMs(year, HTTP_MONTHS[m[2]], Number(m[1]), Number(m[4]), Number(m[5]), Number(m[6]))
+  }
+  m = ASCTIME_DATE_RE.exec(value)
+  if (m) {
+    return utcDateMs(Number(m[6]), HTTP_MONTHS[m[1]], Number(m[2].trim()), Number(m[3]), Number(m[4]), Number(m[5]))
+  }
+  return null
+}
+
+/**
+ * 解析 Retry-After：非负整数秒数 → 毫秒；HTTP-date → 相对 nowMs 的剩余毫秒（已过期按 0）。
+ * 缺失、负数、小数、非 HTTP-date 的日期写法返回 null，由调用方回退到指数退避。
+ * 超出 double 范围的纯数字按 Infinity 返回：服务端明确要求了极长等待，不能退回退避继续打。
+ */
+export function parseRetryAfterMs(
+  headerValue: string | string[] | undefined | null,
+  nowMs: number = Date.now()
+): number | null {
+  const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue
+  if (typeof raw !== 'string') return null
+  const value = raw.trim()
+  if (!value) return null
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value)
+    return Number.isFinite(seconds) ? seconds * 1000 : Infinity
+  }
+  // 负值、小数、带正负号的纯数字都不是合法 delay-seconds，也不交给日期解析猜成年份
+  if (/^[+-]?\d+(\.\d+)?$/.test(value)) return null
+  const base = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const parsed = parseHttpDateMs(value, base)
+  if (parsed === null) return null
+  return Math.max(0, parsed - base)
+}
+
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+/**
+ * 可被 AbortSignal 立即打断的等待：退避期间取消不能等到定时器自然到期。
+ * 超过 32 位有符号上限的时长必须分段 await，否则 Node 只发 TimeoutOverflowWarning 并按 1ms 触发。
+ */
+function sleepWithSignal(ms: number, signal?: AbortSignal, abortMessage?: string): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError(abortMessage))
+  if (!(ms > 0)) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    let timer: NodeJS.Timeout | null = null
+    let remaining = ms
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort)
+      if (timer) clearTimeout(timer)
+      timer = null
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(createAbortError(abortMessage))
+    }
+    const schedule = () => {
+      const chunk = Math.min(remaining, MAX_TIMER_DELAY_MS)
+      timer = setTimeout(() => {
+        remaining -= chunk
+        if (remaining > 0) {
+          schedule()
+          return
+        }
+        cleanup()
+        resolve()
+      }, chunk)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    schedule()
+  })
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -938,9 +1103,10 @@ export class CloudWebDavClient {
     let stripAuth = spec.stripAuth === true
     let hops = 0
     const limit = this.options.redirectLimit ?? DEFAULT_REDIRECT_LIMIT
+    const retryState: RetryState = { retries: 0, waitedMs: 0 }
 
     while (true) {
-      const res = await this.sendOnce(currentUrl, { ...spec, headers, stripAuth })
+      const res = await this.sendWithRetry(currentUrl, { ...spec, headers, stripAuth }, retryState)
       const location = res.headers.location
       if (!isRedirectStatus(res.statusCode) || !location) return res
 
@@ -979,9 +1145,59 @@ export class CloudWebDavClient {
     }
   }
 
+  /**
+   * 429/503 的有界重试包在单跳发送外层：每次重试重新走 sendOnce（重新鉴权、重新开文件流、
+   * 重新计时 stall/finalize），退避等待不计入任何超时。
+   * 重试次数与累计等待预算由 retryState 在同一次逻辑请求的整条重定向链上共享：重定向跳数
+   * 单独受 hops 限制、不消耗重试次数，但目标地址的 429/503 只能用剩余额度原地重试，
+   * 不能借一次重定向把「最多 5 次请求 / 总等待 120s」重新补满；跨源 302 仍按原规则处理。
+   */
+  private async sendWithRetry(url: string, spec: RequestSpec, state: RetryState): Promise<WebDavResponse> {
+    const policy = resolveRetryPolicy(this.options.retry)
+    while (true) {
+      const res = await this.sendOnce(url, spec)
+      const status = res.statusCode
+      if (!RETRYABLE_HTTP_STATUSES.has(status)) return res
+      if (state.retries >= policy.maxRetries) {
+        throw this.retryError(spec.method, status, `已重试 ${state.retries} 次仍未恢复`)
+      }
+      const retryAfterMs = parseRetryAfterMs(res.headers['retry-after'], policy.now())
+      let delayMs: number
+      if (retryAfterMs !== null) {
+        // 服务端要求的等待超过单次上限或总预算时直接失败：不截短后继续打，也不空等
+        if (retryAfterMs > policy.maxDelayMs) {
+          throw this.retryError(spec.method, status, `服务端要求的等待超过单次上限 ${policy.maxDelayMs}ms，未继续重试`)
+        }
+        delayMs = retryAfterMs
+      } else {
+        // 指数退避按全局已重试次数递增：跨重定向后仍从 1s→2s→4s→8s 继续，而不是回到 1s
+        const backoff = Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** state.retries)
+        const jitter = policy.jitterMs > 0 ? Math.floor(Math.random() * (policy.jitterMs + 1)) : 0
+        delayMs = Math.min(policy.maxDelayMs, backoff + jitter)
+      }
+      if (state.waitedMs + delayMs > policy.maxTotalDelayMs) {
+        throw this.retryError(spec.method, status, `重试等待将超过总预算 ${policy.maxTotalDelayMs}ms，未继续重试`)
+      }
+      await sleepWithSignal(
+        delayMs * policy.delayScale,
+        spec.signal,
+        spec.downloadPath ? '下载已取消' : '上传已取消'
+      )
+      state.waitedMs += delayMs
+      state.retries += 1
+    }
+  }
+
+  /** 文案只由固定原因与数字组成：不拼接 Retry-After 原文、URL 或任何请求头 */
+  private retryError(method: string, status: number, detail: string): CloudWebDavError {
+    const reason = status === 429 ? '服务端限流' : '服务暂不可用'
+    return new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `${method} 失败（HTTP ${status}：${reason}，${detail}）`)
+  }
+
   private async sendOnce(url: string, spec: RequestSpec): Promise<WebDavResponse> {
     const authHeaders = spec.stripAuth ? {} : await this.getAuthHeaders()
     const headers = { ...authHeaders, ...spec.headers }
+    const abortError = () => createAbortError(spec.downloadPath ? '下载已取消' : '上传已取消')
     const stallTimeoutMs = this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
     const responseStallTimeoutMs = this.options.responseStallTimeoutMs ?? DEFAULT_RESPONSE_STALL_TIMEOUT_MS
     const finalizeTimeoutMs = computeFinalizeTimeoutMs(
@@ -1016,8 +1232,9 @@ export class CloudWebDavClient {
         if (spec.signal && abortListener) spec.signal.removeEventListener('abort', abortListener)
         source?.destroy()
         throttle?.destroy()
+        // 服务端提前回 429/503 时请求体尚未写完，必须销毁半截请求释放 socket 与流，否则重试会泄漏句柄
+        if (err || !req.writableFinished) req.destroy()
         if (err) {
-          req.destroy()
           // 主动取消由映射函数原样保留 AbortError，其余统一映射为带安全原因的传输错误
           reject(mapWebDavTransportError(err, spec.method))
         } else {
@@ -1181,12 +1398,12 @@ export class CloudWebDavClient {
 
       if (spec.signal) {
         if (spec.signal.aborted) {
-          finish(createAbortError())
+          finish(abortError())
           return
         }
         abortListener = () => {
           if (downloadAbort) downloadAbort()
-          else finish(createAbortError())
+          else finish(abortError())
         }
         spec.signal.addEventListener('abort', abortListener, { once: true })
       }

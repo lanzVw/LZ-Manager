@@ -3,6 +3,7 @@ import http from 'http'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { createHash, randomBytes } from 'crypto'
 import { Readable, Writable } from 'stream'
 import type { AddressInfo } from 'net'
 import {
@@ -14,12 +15,14 @@ import {
   computeThrottleCapacity,
   encodeWebDavSegment,
   mapWebDavTransportError,
-  normalizeHrefPath
+  normalizeHrefPath,
+  parseRetryAfterMs
 } from '../src/core/cloud-webdav'
 import type { CloudManifestV1 } from '../src/core/types'
 
 const createdDirs: string[] = []
 const servers: TestServer[] = []
+const rawServers: RawTestServer[] = []
 const originalAppData = process.env.APPDATA
 
 interface RecordedRequest {
@@ -77,6 +80,55 @@ function startServer(handler: (req: RecordedRequest, res: http.ServerResponse) =
         })
       })
       resolve(servers[servers.length - 1])
+    })
+  })
+}
+
+interface RawRecordedRequest {
+  method: string
+  url: string
+  headers: http.IncomingHttpHeaders
+}
+
+interface RawTestServer {
+  url: string
+  records: RawRecordedRequest[]
+  close(): Promise<void>
+}
+
+/**
+ * 不预读请求体的原始服务器：429/503 注入用例需要在请求体仍在传输时就提前响应，
+ * 预读整包的 startServer 会把“半截请求被中断”的竞态掩盖掉。
+ */
+function startRawServer(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): Promise<RawTestServer> {
+  const records: RawRecordedRequest[] = []
+  const sockets = new Set<import('net').Socket>()
+  const server = http.createServer((req, res) => {
+    records.push({ method: req.method || '', url: req.url || '', headers: req.headers })
+    try {
+      handler(req, res)
+    } catch {
+      res.statusCode = 500
+      res.end()
+    }
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address() as AddressInfo
+      const entry: RawTestServer = {
+        url: `http://127.0.0.1:${address.port}`,
+        records,
+        close: () => new Promise((done) => {
+          for (const socket of sockets) socket.destroy()
+          server.close(() => done())
+        })
+      }
+      rawServers.push(entry)
+      resolve(entry)
     })
   })
 }
@@ -196,6 +248,9 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  for (const server of rawServers.splice(0)) {
+    await server.close()
+  }
   for (const server of servers.splice(0)) {
     await server.close()
   }
@@ -1742,4 +1797,792 @@ describe('孤儿 blobs 差集清理 (T23)', () => {
     )
     expect(server.records.some((record) => record.method === 'DELETE')).toBe(false)
   })
+})
+
+describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+  it('parseRetryAfterMs 解析秒数与三种 HTTP-date 语法，非法值返回 null 供指数退避兜底', () => {
+    const now = Date.UTC(2026, 0, 1, 0, 0, 0)
+    expect(parseRetryAfterMs('2')).toBe(2000)
+    expect(parseRetryAfterMs(' 0 ')).toBe(0)
+    expect(parseRetryAfterMs(['3', '9'])).toBe(3000)
+    // IMF-fixdate
+    expect(parseRetryAfterMs('Thu, 01 Jan 2026 00:00:02 GMT', now)).toBe(2000)
+    expect(parseRetryAfterMs(new Date(now - 5000).toUTCString(), now)).toBe(0)
+    // obs-date：RFC 850 两位年份（超过当前年份 50 年以上按上个世纪）与 asctime（日可空格补齐）
+    expect(parseRetryAfterMs('Thursday, 01-Jan-26 00:00:02 GMT', now)).toBe(2000)
+    expect(parseRetryAfterMs('Sunday, 06-Nov-94 08:49:37 GMT', now)).toBe(0)
+    expect(parseRetryAfterMs('Thu Jan  1 00:00:02 2026', now)).toBe(2000)
+    expect(parseRetryAfterMs('Thu Jan 01 00:00:02 2026', now)).toBe(2000)
+    for (const bad of [
+      undefined, null, '', '   ', 'abc', '-1', '1.5', '+5', 'Infinity',
+      // 非 HTTP-date 的宽松写法：V8 的 Date.parse 会接受它们，这里必须拒绝并回退指数退避
+      '2026-01-01', '2026-12-31', '1 Jan 2027', '1, 2', '01/02/2026',
+      // 语法或日期非法
+      'Thu, 01 Jan 2026 00:00:02 UTC', 'Thu, 32 Jan 2026 00:00:00 GMT',
+      'Thu, 01 Jan 2026 24:00:00 GMT', 'Thu, 31 Feb 2026 00:00:00 GMT',
+      'Wed, 99 Xxx 2026 99:99:99 GMT'
+    ]) {
+      expect(parseRetryAfterMs(bad as any, now), `应拒绝 ${String(bad)}`).toBeNull()
+    }
+    expect(parseRetryAfterMs([] as any, now)).toBeNull()
+    // 超长纯数字不能退回指数退避继续打，按无限等待交给调用方直接失败
+    expect(parseRetryAfterMs('9'.repeat(400))).toBe(Infinity)
+  })
+
+  it('429 + Retry-After 秒数：真实等待后再发第二次请求并成功', async () => {
+    let hits = 0
+    const server = await startRawServer((_req, res) => {
+      hits += 1
+      if (hits === 1) {
+        res.statusCode = 429
+        res.setHeader('Retry-After', '2')
+        res.end('slow down')
+        return
+      }
+      res.statusCode = 200
+      res.end('recovered')
+    })
+    const startedAt = Date.now()
+    const text = await makeClient(server.url).getTextOrNull('zzz/manifest.json')
+    const elapsed = Date.now() - startedAt
+    expect(text).toBe('recovered')
+    expect(server.records.length).toBe(2)
+    expect(elapsed).toBeGreaterThanOrEqual(1900)
+    expect(elapsed).toBeLessThan(6000)
+  }, 10_000)
+
+  it('429 + HTTP-date：按注入时钟换算等待时长（delayScale 只缩放实际 sleep）', async () => {
+    const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0)
+    const retryAt = new Date(fixedNow + 2000).toUTCString()
+    let hits = 0
+    const server = await startRawServer((_req, res) => {
+      hits += 1
+      if (hits === 1) {
+        res.statusCode = 429
+        res.setHeader('Retry-After', retryAt)
+        res.end()
+        return
+      }
+      res.statusCode = 200
+      res.end('date-ok')
+    })
+    const startedAt = Date.now()
+    const text = await makeClient(server.url, {
+      retry: { now: () => fixedNow, delayScale: 0.05, jitterMs: 0 }
+    }).getTextOrNull('zzz/manifest.json')
+    const elapsed = Date.now() - startedAt
+    expect(text).toBe('date-ok')
+    expect(server.records.length).toBe(2)
+    // 2000ms × 0.05 = 100ms
+    expect(elapsed).toBeGreaterThanOrEqual(80)
+    expect(elapsed).toBeLessThan(2000)
+  })
+
+  it('503 且无 Retry-After：默认基数按 1s→2s→4s→8s 指数退避（缩放后逐段约 50/100/200/400ms），耗尽后有界失败', async () => {
+    const arrivals: number[] = []
+    const server = await startRawServer((_req, res) => {
+      arrivals.push(Date.now())
+      res.statusCode = 503
+      res.end('unavailable')
+    })
+    const err = await makeClient(server.url, {
+      // 不传 baseDelayMs：验证默认基数 1000ms；delayScale 只把 1s/2s/4s/8s 压到 50/100/200/400ms
+      retry: { jitterMs: 0, delayScale: 0.05 }
+    }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
+
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 503')
+    expect(err.message).toContain('服务暂不可用')
+    expect(err.message).toContain('已重试 4 次')
+    expect(server.records.length).toBe(5)
+    expect(arrivals.length).toBe(5)
+    const gaps = arrivals.slice(1).map((t, i) => t - arrivals[i])
+    // 逐段锁定 2 倍基数（1.5 倍退避的 75/112/168ms 会跌破下限），上限留足调度与网络余量
+    const expected = [50, 100, 200, 400]
+    const lower = [45, 90, 180, 360]
+    for (let i = 0; i < expected.length; i += 1) {
+      expect(gaps[i], `第 ${i + 1} 次退避间隔应约为 ${expected[i]}ms，实测 ${gaps[i]}ms`).toBeGreaterThanOrEqual(lower[i])
+      expect(gaps[i], `第 ${i + 1} 次退避间隔应约为 ${expected[i]}ms，实测 ${gaps[i]}ms`).toBeLessThanOrEqual(expected[i] * 2 + 80)
+    }
+  })
+
+  it('无 Retry-After 时默认叠加 0..250ms 抖动：random≈1 时原始退避多等约 250ms', async () => {
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.999)
+    let hits = 0
+    const server = await startRawServer((_req, res) => {
+      hits += 1
+      if (hits === 1) {
+        res.statusCode = 503
+        res.end('unavailable')
+        return
+      }
+      res.statusCode = 200
+      res.end('ok')
+    })
+    try {
+      const startedAt = Date.now()
+      // 默认 baseDelayMs=1000、jitterMs=250：floor(0.999×251)=250 → 原始 1250ms；delayScale 0.2 → 实际约 250ms
+      const text = await makeClient(server.url, { retry: { delayScale: 0.2 } }).getTextOrNull('x')
+      const elapsed = Date.now() - startedAt
+      expect(text).toBe('ok')
+      expect(hits).toBe(2)
+      expect(randomSpy).toHaveBeenCalled()
+      // 若漏掉默认值 250ms 抖动，实际等待会从约 250ms 降到约 200ms（Windows 定时粒度下仍低于 230ms）
+      expect(elapsed).toBeGreaterThanOrEqual(230)
+      expect(elapsed).toBeLessThan(900)
+    } finally {
+      randomSpy.mockRestore()
+    }
+  })
+
+  it('连续 429 超过 maxRetries 有界失败：请求次数 = 1 + maxRetries，文案不回显地址或凭据', async () => {
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '0')
+      res.end()
+    })
+    const err = await makeClient(server.url, {
+      username: 'alice',
+      getPassword: () => 'super-secret-password',
+      retry: { maxRetries: 2 }
+    }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
+
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 429')
+    expect(err.message).toContain('服务端限流')
+    expect(err.message).toContain('已重试 2 次')
+    expect(err.message).not.toContain('127.0.0.1')
+    expect(err.message).not.toContain('alice')
+    expect(err.message).not.toContain('super-secret-password')
+    expect(server.records.length).toBe(3)
+  })
+
+  it('Retry-After 超过单次等待上限：直接失败，不发第二次请求也不空等', async () => {
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '3600')
+      res.end()
+    })
+    const startedAt = Date.now()
+    const err = await makeClient(server.url, {
+      retry: { jitterMs: 0 }
+    }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
+    const elapsed = Date.now() - startedAt
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 429')
+    expect(err.message).toContain('单次上限')
+    expect(err.message).not.toContain('3600')
+    expect(server.records.length).toBe(1)
+    expect(elapsed).toBeLessThan(1000)
+  })
+
+  it('Retry-After 在单次上限内但会让累计等待超出总预算：到预算前停止，不空等也不继续打', async () => {
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '2')
+      res.end()
+    })
+    const err = await makeClient(server.url, {
+      retry: { delayScale: 0, jitterMs: 0, maxTotalDelayMs: 3000 }
+    }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
+
+    // 第 1 次 2000ms 计入预算后重试；第 2 次再来 2000ms 会使累计 4000ms > 3000ms，直接失败
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 429')
+    expect(err.message).toContain('总预算')
+    expect(server.records.length).toBe(2)
+  })
+
+  it('流式 putFile 遇提前 429：销毁半截请求并重开限速流，远端 SHA-256 与源一致', async () => {
+    const payload = randomBytes(256 * 1024)
+    const expectedSha = createHash('sha256').update(payload).digest('hex')
+    const dir = tempDir('lz-retry-stream-')
+    const localFile = path.join(dir, 'blob.bin')
+    fs.writeFileSync(localFile, payload)
+    let putAttempts = 0
+    let firstSocketClosed = false
+    let firstSocketEnded = false
+    let firstSocketError = false
+    let completeAtResponse: boolean | null = null
+    let remoteSha = ''
+    let remoteBytes = 0
+    const progress: number[] = []
+    const server = await startRawServer((req, res) => {
+      if (req.method !== 'PUT') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      putAttempts += 1
+      if (putAttempts === 1) {
+        // 不读请求体，收到请求头就回 429：此时限速流远未发完，走 finish() 的半截请求清理分支
+        const firstSocket = req.socket
+        firstSocket.on('close', () => { firstSocketClosed = true })
+        firstSocket.on('end', () => { firstSocketEnded = true })
+        firstSocket.on('error', () => { firstSocketError = true })
+        completeAtResponse = req.complete
+        res.statusCode = 429
+        res.setHeader('Retry-After', '1')
+        res.end('too many uploads')
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        const body = Buffer.concat(chunks)
+        remoteBytes = body.length
+        remoteSha = createHash('sha256').update(body).digest('hex')
+        res.statusCode = 201
+        res.end()
+      })
+    })
+
+    const client = makeClient(server.url, {
+      uploadLimitKBps: 512,
+      retry: { delayScale: 0.02, jitterMs: 0 }
+    })
+    await client.putFile('zzz/blobs/big.7z', localFile, {
+      onProgress: (bytes) => progress.push(bytes)
+    })
+
+    expect(putAttempts).toBe(2)
+    expect(remoteBytes).toBe(payload.length)
+    expect(remoteSha).toBe(expectedSha)
+    expect(progress[progress.length - 1]).toBe(payload.length)
+    const deadline = Date.now() + 1000
+    while (!firstSocketClosed && Date.now() < deadline) await sleep(10)
+    expect(completeAtResponse, '服务端回 429 时请求体应尚未收完').toBe(false)
+    expect(
+      firstSocketClosed,
+      `首次被 429 中断的连接应被客户端销毁而不是半开残留: socketClosed=${firstSocketClosed} ended=${firstSocketEnded} error=${firstSocketError}`
+    ).toBe(true)
+  }, 10_000)
+
+  it('downloadFile 遇 503：指数退避重试成功且目录里只有完整目标文件、无 .part 残留', async () => {
+    const payload = randomBytes(300 * 1024)
+    let getHits = 0
+    const server = await startRawServer((req, res) => {
+      if (req.method !== 'GET') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      getHits += 1
+      if (getHits === 1) {
+        res.statusCode = 503
+        res.end('busy')
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      res.end(payload)
+    })
+    const dir = tempDir('lz-retry-download-')
+    const target = path.join(dir, 'restored.7z')
+    const progress: number[] = []
+    await makeClient(server.url, { retry: { baseDelayMs: 5, jitterMs: 0 } }).downloadFile(
+      'zzz/blobs/a.7z',
+      target,
+      (bytes) => progress.push(bytes)
+    )
+
+    expect(getHits).toBe(2)
+    expect(fs.readFileSync(target).equals(payload)).toBe(true)
+    expect(fs.readdirSync(dir)).toEqual(['restored.7z'])
+    expect(progress[progress.length - 1]).toBe(payload.length)
+  })
+
+  /** 源地址先 429 再 302，目标地址首次也 429：用于验证重定向链共享同一份重试额度与等待预算 */
+  async function startRedirectThen429Server(targetStatusAfterRetry = 200) {
+    let sourceHits = 0
+    let targetHits = 0
+    const server = await startRawServer((req, res) => {
+      if (req.url === '/LZManagerArchive/a.txt') {
+        sourceHits += 1
+        if (sourceHits === 1) {
+          res.statusCode = 429
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = 302
+        res.setHeader('Location', '/moved/a.txt')
+        res.end()
+        return
+      }
+      if (req.url === '/moved/a.txt') {
+        targetHits += 1
+        if (targetHits === 1) {
+          res.statusCode = 429
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = targetStatusAfterRetry
+        res.end('moved-ok')
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+    return server
+  }
+
+  it('重定向不消耗重试次数，但目标地址的 429 原地重试使用同一份全局额度（maxRetries=2 刚好够两次）', async () => {
+    const server = await startRedirectThen429Server()
+    // 源 429（第 1 次重试）→ 源 302 → 目标 429（第 2 次重试）→ 目标 200：全局重试预算 2 刚好覆盖，且重定向本身不计数
+    const text = await makeClient(server.url, {
+      redirectLimit: 1,
+      retry: { maxRetries: 2, jitterMs: 0 }
+    }).getTextOrNull('a.txt')
+
+    expect(text).toBe('moved-ok')
+    expect(server.records.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'GET /LZManagerArchive/a.txt',
+      'GET /LZManagerArchive/a.txt',
+      'GET /moved/a.txt',
+      'GET /moved/a.txt'
+    ])
+  })
+
+  it('重定向不会把已用完的重试次数补满：maxRetries=1 时目标地址的 429 直接有界失败', async () => {
+    const server = await startRedirectThen429Server()
+    const err = await makeClient(server.url, {
+      redirectLimit: 1,
+      retry: { maxRetries: 1, jitterMs: 0 }
+    }).getTextOrNull('a.txt').then(() => null, (e) => e)
+
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 429')
+    expect(err.message).toContain('已重试 1 次')
+    // 源码 429、源码重试、302 后目标 429 即耗尽：不能借重定向重置额度再多打
+    expect(server.records.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'GET /LZManagerArchive/a.txt',
+      'GET /LZManagerArchive/a.txt',
+      'GET /moved/a.txt'
+    ])
+  })
+
+  it('重定向链共享累计等待预算：源地址用掉 2000ms 后，目标地址再来 2000ms 会超过 3000ms 总预算而直接失败', async () => {
+    let sourceHits = 0
+    let targetHits = 0
+    const server = await startRawServer((req, res) => {
+      if (req.url === '/LZManagerArchive/a.txt') {
+        sourceHits += 1
+        if (sourceHits === 1) {
+          res.statusCode = 503
+          res.setHeader('Retry-After', '2')
+          res.end()
+          return
+        }
+        res.statusCode = 302
+        res.setHeader('Location', '/moved/a.txt')
+        res.end()
+        return
+      }
+      if (req.url === '/moved/a.txt') {
+        targetHits += 1
+        res.statusCode = 429
+        res.setHeader('Retry-After', '2')
+        res.end()
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const err = await makeClient(server.url, {
+      redirectLimit: 1,
+      // delayScale 0：只验证预算记账，不真实等待；若预算被重定向重置，目标会再等 2000ms 并重试成功
+      retry: { maxRetries: 4, maxTotalDelayMs: 3000, delayScale: 0, jitterMs: 0 }
+    }).getTextOrNull('a.txt').then(() => null, (e) => e)
+
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.message).toContain('HTTP 429')
+    expect(err.message).toContain('总预算')
+    expect([sourceHits, targetHits]).toEqual([2, 1])
+    expect(server.records.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'GET /LZManagerArchive/a.txt',
+      'GET /LZManagerArchive/a.txt',
+      'GET /moved/a.txt'
+    ])
+  })
+
+  it('退避等待期间 AbortSignal 立即取消下载（<200ms），不继续重试也不留临时文件', async () => {
+    const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0)
+    let abortedAt = 0
+    const controller = new AbortController()
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 429
+      // 30s 等待在单次/总预算内，客户端一定进入 sleepWithSignal；HTTP-date 才会调用注入的 now()
+      res.setHeader('Retry-After', new Date(fixedNow + 30_000).toUTCString())
+      res.end('slow')
+    })
+    const dir = tempDir('lz-retry-abort-download-')
+    const target = path.join(dir, 'never.7z')
+    // now() 在客户端已收到 429 并解析完 Retry-After、紧接着就要进入等待时同步调用；
+    // 在这里排一个 40ms 定时器，保证 abort 发生在 sleepWithSignal 已挂上监听之后（无盲等竞态）
+    const retry = {
+      now: () => {
+        setTimeout(() => {
+          abortedAt = Date.now()
+          controller.abort()
+        }, 40)
+        return fixedNow
+      },
+      jitterMs: 0
+    }
+    const pending = makeClient(server.url, { retry }).downloadFile(
+      'zzz/blobs/a.7z',
+      target,
+      undefined,
+      controller.signal
+    )
+    const err = await pending.then(() => null, (e) => e)
+    const elapsed = Date.now() - abortedAt
+
+    expect(abortedAt).toBeGreaterThan(0)
+    expect(err?.name).toBe('AbortError')
+    expect(err?.message).toBe('下载已取消')
+    expect(elapsed).toBeLessThan(200)
+    expect(server.records.length).toBe(1)
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+
+  it('退避等待期间 AbortSignal 立即取消上传（<200ms），不再发起下一次 PUT', async () => {
+    const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0)
+    let abortedAt = 0
+    const controller = new AbortController()
+    const server = await startRawServer((req, res) => {
+      if (req.method !== 'PUT') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      res.statusCode = 429
+      res.setHeader('Retry-After', new Date(fixedNow + 30_000).toUTCString())
+      res.end('slow')
+    })
+    const dir = tempDir('lz-retry-abort-upload-')
+    const localFile = path.join(dir, 'blob.bin')
+    fs.writeFileSync(localFile, randomBytes(8 * 1024))
+    const retry = {
+      now: () => {
+        setTimeout(() => {
+          abortedAt = Date.now()
+          controller.abort()
+        }, 40)
+        return fixedNow
+      },
+      jitterMs: 0
+    }
+    const pending = makeClient(server.url, { retry }).putFile('zzz/blobs/a.7z', localFile, {
+      signal: controller.signal
+    })
+    const err = await pending.then(() => null, (e) => e)
+    const elapsed = Date.now() - abortedAt
+
+    expect(abortedAt).toBeGreaterThan(0)
+    expect(err?.name).toBe('AbortError')
+    expect(err?.message).toBe('上传已取消')
+    expect(elapsed).toBeLessThan(200)
+    expect(server.records.filter((r) => r.method === 'PUT').length).toBe(1)
+  })
+
+  it('429 响应后、真正进入等待前 signal 已中止：立即 AbortError，不再退避也不发第二次请求', async () => {
+    const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0)
+    const controller = new AbortController()
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 429
+      res.setHeader('Retry-After', new Date(fixedNow + 2000).toUTCString())
+      res.end('slow')
+    })
+    const dir = tempDir('lz-retry-abort-after-429-')
+    const target = path.join(dir, 'never.7z')
+    // now() 只在收到可重试的 429 之后、sleepWithSignal 之前被调用：在这里中止，覆盖「已中止 signal 不进入等待」
+    const retry = {
+      now: () => {
+        controller.abort()
+        return fixedNow
+      },
+      delayScale: 0.01,
+      jitterMs: 0
+    }
+    const err = await makeClient(server.url, { retry })
+      .downloadFile('zzz/blobs/a.7z', target, undefined, controller.signal)
+      .then(() => null, (e) => e)
+
+    expect(err?.name).toBe('AbortError')
+    expect(err?.message).toBe('下载已取消')
+    // 确已发出第一次请求并收到 429；若 sleepWithSignal 不检查已中止状态，会等待后再打第二次
+    expect(server.records.length).toBe(1)
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
+
+  it('同一内核覆盖 PROPFIND/HEAD/MKCOL/MOVE/DELETE/putText 的 429/503 重试', async () => {
+    const hits: Record<string, number> = Object.create(null)
+    const server = await startRawServer((req, res) => {
+      const key = `${req.method} ${req.url}`
+      hits[key] = (hits[key] || 0) + 1
+      const first = hits[key] === 1
+      if (req.method === 'MKCOL') {
+        if (req.url === '/LZManagerArchive/zzz' && first) {
+          res.statusCode = 503
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      if (req.method === 'PROPFIND') {
+        if (first) {
+          res.statusCode = 429
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = 207
+        res.end(propfindXml([{ href: '/LZManagerArchive/zzz', collection: true }]))
+        return
+      }
+      if (req.method === 'HEAD') {
+        if (first) {
+          res.statusCode = 503
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = 200
+        res.setHeader('Content-Length', '12')
+        res.end()
+        return
+      }
+      if (req.method === 'PUT' && req.url === '/LZManagerArchive/zzz/meta.json') {
+        if (first) {
+          res.statusCode = 429
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      if (req.method === 'MOVE') {
+        if (first) {
+          res.statusCode = 503
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      if (req.method === 'DELETE') {
+        if (first) {
+          res.statusCode = 429
+          res.setHeader('Retry-After', '0')
+          res.end()
+          return
+        }
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    })
+    const client = makeClient(server.url, { retry: { maxRetries: 2, jitterMs: 0, delayScale: 0 } })
+
+    expect((await client.propfind('zzz', '0')).length).toBe(1)
+    expect((await client.head('zzz/manifest.json'))?.statusCode).toBe(200)
+    await client.putText('zzz/meta.json', '{"ok":true}')
+    await client.move('zzz/a.txt', 'zzz/b.txt', true)
+    expect(await client.delete('zzz/b.txt')).toBe(true)
+
+    expect(hits).toEqual({
+      'MKCOL /LZManagerArchive': 1,
+      'MKCOL /LZManagerArchive/zzz': 2,
+      'PROPFIND /LZManagerArchive/zzz': 2,
+      'HEAD /LZManagerArchive/zzz/manifest.json': 2,
+      'PUT /LZManagerArchive/zzz/meta.json': 2,
+      'MOVE /LZManagerArchive/zzz/a.txt': 2,
+      'DELETE /LZManagerArchive/zzz/b.txt': 2
+    })
+  })
+
+  it('testConnection 六步探针走同一重试内核：每步首次 429/503 被透明重试，MOVE/Range 能力判定不受影响', async () => {
+    const hits: Record<string, number> = Object.create(null)
+    const server = await startRawServer((req, res) => {
+      const key = `${req.method} ${req.url}`
+      hits[key] = (hits[key] || 0) + 1
+      const first = hits[key] === 1
+      const inject = (status: number) => {
+        res.statusCode = status
+        if (status === 429 || status === 503) res.setHeader('Retry-After', '0')
+        res.end()
+      }
+      if (req.method === 'PROPFIND') {
+        if (first) return inject(503)
+        res.statusCode = 207
+        res.end(propfindXml([{ href: '/LZManagerArchive', collection: true }]))
+        return
+      }
+      if (req.method === 'PUT') {
+        if (first) return inject(429)
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      if (req.method === 'MOVE') {
+        if (first) return inject(503)
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      if (req.method === 'GET') {
+        if (first) return inject(429)
+        res.statusCode = 206
+        res.end('LZ_P')
+        return
+      }
+      if (req.method === 'DELETE') {
+        if (first) return inject(503)
+        res.statusCode = 204
+        res.end()
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    })
+    const result = await makeClient(server.url, { retry: { maxRetries: 2, jitterMs: 0, delayScale: 0 } }).testConnection()
+
+    expect(result.ok).toBe(true)
+    expect(result.supportsMove).toBe(true)
+    expect(result.supportsRange).toBe(true)
+    expect(result.steps.find((s) => s.name === 'move')?.detail).toBe('支持 MOVE')
+    // 每个实际发出的请求都恰好「首次被注入 + 一次重试成功」；没有任何请求在首次失败后放弃
+    expect(Object.keys(hits).length).toBeGreaterThanOrEqual(6)
+    for (const [key, count] of Object.entries(hits)) {
+      expect(count, `${key} 应恰好重试一次`).toBe(2)
+    }
+  })
+
+  it('退避等待不计入发送停滞超时：等待时长大于 stallTimeoutMs，下一次尝试仍从头计时并成功', async () => {
+    let putHits = 0
+    const server = await startRawServer((req, res) => {
+      if (req.method !== 'PUT') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      putHits += 1
+      if (putHits === 1) {
+        res.statusCode = 429
+        res.setHeader('Retry-After', '10')
+        res.end()
+        return
+      }
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        res.statusCode = 201
+        res.end()
+      })
+    })
+    const dir = tempDir('lz-retry-stall-')
+    const localFile = path.join(dir, 'blob.bin')
+    fs.writeFileSync(localFile, randomBytes(4096))
+    const startedAt = Date.now()
+    // Retry-After 10s × 0.05 = 实际等待约 500ms，远大于 stallTimeoutMs=80ms；若等待被算进发送停滞计时必然超时
+    await makeClient(server.url, {
+      stallTimeoutMs: 80,
+      standardFinalizeTimeoutMs: 80,
+      retry: { delayScale: 0.05, jitterMs: 0 }
+    }).putFile('zzz/blobs/a.7z', localFile)
+    const elapsed = Date.now() - startedAt
+
+    expect(putHits).toBe(2)
+    expect(elapsed).toBeGreaterThanOrEqual(450)
+  }, 10_000)
+
+  it('收尾超时按每次尝试独立计时：首次 503 后第二次重新获得完整 finalize 窗口', async () => {
+    let putHits = 0
+    const server = await startRawServer((req, res) => {
+      if (req.method !== 'PUT') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      putHits += 1
+      const attempt = putHits
+      req.on('data', () => undefined)
+      req.on('end', () => {
+        // 每次尝试在请求体发完后都等 90ms 再响应：单次窗口 120ms 足够，两次累计约 180ms 已超过 120ms
+        setTimeout(() => {
+          if (attempt === 1) {
+            res.statusCode = 503
+            res.setHeader('Retry-After', '0')
+            res.end('busy')
+            return
+          }
+          res.statusCode = 201
+          res.end()
+        }, 90)
+      })
+    })
+    const dir = tempDir('lz-retry-finalize-')
+    const localFile = path.join(dir, 'empty.bin')
+    // 0 字节包没有发送停滞问题，收尾窗口由注入的 standardFinalizeTimeoutMs=120ms 决定
+    fs.writeFileSync(localFile, Buffer.alloc(0))
+    const startedAt = Date.now()
+    await makeClient(server.url, {
+      standardFinalizeTimeoutMs: 120,
+      retry: { jitterMs: 0 }
+    }).putFile('zzz/blobs/empty.7z', localFile)
+    const elapsed = Date.now() - startedAt
+
+    expect(putHits).toBe(2)
+    expect(elapsed).toBeGreaterThanOrEqual(160)
+    expect(elapsed).toBeLessThan(1500)
+  }, 5000)
+
+  it.each([400, 401, 403, 404, 405, 409, 411, 412, 413, 500, 501, 502, 504])(
+    '不重试 HTTP %i：只发一次请求并沿用既有错误映射',
+    async (status) => {
+      const server = await startRawServer((_req, res) => {
+        res.statusCode = status
+        res.end('nope')
+      })
+      let outcome: any
+      try {
+        outcome = await makeClient(server.url, { retry: { delayScale: 0, jitterMs: 0 } }).getTextOrNull('zzz/x.json')
+      } catch (err) {
+        outcome = err
+      }
+      expect(server.records.length).toBe(1)
+      if (status === 404) {
+        expect(outcome).toBeNull()
+      } else if (status === 401 || status === 403) {
+        expect(outcome).toBeInstanceOf(CloudWebDavError)
+        expect(outcome.code).toBe('CLOUD_WEBDAV_AUTH_FAILED')
+      } else {
+        expect(outcome).toBeInstanceOf(CloudWebDavError)
+        expect(outcome.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+        expect(outcome.message).toBe(`GET 失败（HTTP ${status}）`)
+      }
+    }
+  )
 })
