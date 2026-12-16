@@ -1,0 +1,3 @@
+# 本机测试证据与历史模板不随 Git 提交；活动门禁脚本在 m5-retry-gate/ 与 playwright-smoke/tests/
+evidence/
+playwright-smoke/legacy/

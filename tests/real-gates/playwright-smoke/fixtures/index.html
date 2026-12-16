@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smoke Demo App</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <nav aria-label="主导航">
+      <a href="/">首页</a><a href="#tasks">任务</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Smoke Demo App</h1>
+    <p>示例应用：用于验证 Playwright 冒烟脚手架。把 BASE_URL 换成你的应用即可测真实页面。</p>
+
+    <form id="search-form" role="search">
+      <label>搜索任务 <input id="search" type="search" placeholder="输入关键字筛选…"></label>
+    </form>
+
+    <section id="tasks" aria-label="任务列表">
+      <ul id="task-list">
+        <li>准备发布说明</li>
+        <li>修复登录页样式</li>
+        <li>给首页加冒烟测试</li>
+      </ul>
+    </section>
+
+    <button id="counter-btn" type="button">点我计数</button>
+    <p>已点击 <output id="count" aria-live="polite">0</output> 次</p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
