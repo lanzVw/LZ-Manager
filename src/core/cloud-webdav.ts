@@ -23,6 +23,8 @@ export interface WebDavTransportDeps {
   resolveProxy?: ProxyResolver
   httpAgent?: http.Agent
   httpsAgent?: https.Agent
+  /** 仅测试注入自签 CA；生产走系统信任库，默认不传 */
+  tlsCa?: tls.ConnectionOptions['ca']
 }
 
 export interface CloudWebDavRetryOptions {
@@ -1497,16 +1499,7 @@ export class CloudWebDavClient {
         })
       }
       const tunnel = await this.openConnectTunnel(directive, target, targetPort)
-      return https.request({
-        hostname: target.hostname,
-        port: targetPort,
-        method: spec.method,
-        path: `${target.pathname}${target.search}`,
-        headers,
-        servername: target.hostname,
-        createConnection: () => tunnel,
-        agent: false
-      })
+      return this.requestOverTunnel(tunnel, target, targetPort, spec, headers)
     }
 
     // HTTPS 代理对 http 目标同样按普通 HTTP 代理转发
@@ -1521,15 +1514,28 @@ export class CloudWebDavClient {
       })
     }
     const tunnel = await this.openConnectTunnel(directive, target, targetPort)
-    return https.request({
+    return this.requestOverTunnel(tunnel, target, targetPort, spec, headers)
+  }
+
+  private requestOverTunnel(
+    tunnel: tls.TLSSocket,
+    target: URL,
+    targetPort: number,
+    spec: RequestSpec,
+    headers: Record<string, string>
+  ): http.ClientRequest {
+    // TLS 已在 openConnectTunnel 完成；若再交给 https.request（或其 Agent），Node 会把已加密的
+    // TLSSocket 二次 TLS 包裹，服务端只看到外层握手后即 ECONNRESET。用普通 http.Agent 只负责
+    // 复用这条已建立的加密隧道，HTTP 明文直接写入 TLSSocket 由其加密。
+    const tunnelAgent = new http.Agent({ keepAlive: false })
+    tunnelAgent.createConnection = () => tunnel
+    return http.request({
       hostname: target.hostname,
       port: targetPort,
       method: spec.method,
       path: `${target.pathname}${target.search}`,
       headers,
-      servername: target.hostname,
-      createConnection: () => tunnel,
-      agent: false
+      agent: tunnelAgent
     })
   }
 
@@ -1584,7 +1590,10 @@ export class CloudWebDavClient {
           reject(new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `代理 CONNECT 失败（HTTP ${res.statusCode}）`))
           return
         }
-        const tlsSocket = tls.connect({ socket, servername: target.hostname }, () => resolve(tlsSocket))
+        const tlsSocket = tls.connect(
+          { socket, servername: target.hostname, ...(this.transport.tlsCa !== undefined ? { ca: this.transport.tlsCa } : {}) },
+          () => resolve(tlsSocket)
+        )
         tlsSocket.on('error', reject)
       })
       req.on('error', () => reject(new CloudWebDavError('CLOUD_PROXY_UNSUPPORTED', '代理连接失败')))
