@@ -285,7 +285,7 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onLaunchGame}
                 disabled={isLaunching}
-                className={`inline-flex items-center gap-1.5 px-3 font-semibold text-xs tracking-wide cursor-pointer transition-colors hover:bg-white/10 active:bg-white/20 ${
+                className={`flex-1 justify-center inline-flex items-center gap-1.5 px-3 font-semibold text-xs tracking-wide cursor-pointer transition-colors hover:bg-white/10 active:bg-white/20 ${
                   isLaunching ? 'cursor-wait' : ''
                 }`}
                 title="启动当前游戏"
@@ -307,7 +307,7 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={() => setDropdownOpen((prev) => !prev)}
                 disabled={isLaunching}
-                className={`inline-flex items-center justify-center w-7 cursor-pointer transition-colors hover:bg-white/10 active:bg-white/20 ${
+                className={`inline-flex items-center justify-center w-7 shrink-0 cursor-pointer transition-colors hover:bg-white/10 active:bg-white/20 ${
                   isLaunching ? 'cursor-wait' : ''
                 }`}
                 title="启动选项"
