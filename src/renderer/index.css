@@ -250,6 +250,13 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 3px 10px color-mix(in oklab, var(--primary) 22%, transparent);
 }
 
+/* 开始/结束游戏共用同一外框宽度：开始按钮含下拉分段而结束按钮没有，
+   若各按内容自适应，运行态切换时按钮会忽宽忽窄、右侧窗口控件跟着位移 */
+.btn-play,
+.btn-play-danger {
+  width: 124px;
+}
+
 .btn-play:hover {
   filter: brightness(1.06);
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1), 0 5px 14px color-mix(in oklab, var(--primary) 30%, transparent);
@@ -267,6 +274,7 @@
   border-radius: var(--radius-md);
   transition: all 120ms cubic-bezier(0.16, 1, 0.3, 1);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 3px 10px rgba(220, 38, 38, 0.26);
+  justify-content: center;
 }
 
 .btn-play-danger:hover {
