@@ -1,12 +1,6 @@
-import type { ModCloudStatus, ModItem, Preset, PresetApplyMode, PresetModRef } from './types'
+import type { ModItem, Preset, PresetApplyMode, PresetModRef } from './types'
 
-export type PresetPlanAction =
-  | 'enable'
-  | 'disable'
-  | 'keep-enabled'
-  | 'keep-disabled'
-  | 'missing'
-  | 'archived-needs-restore'
+export type PresetPlanAction = 'enable' | 'disable' | 'keep-enabled' | 'keep-disabled' | 'missing'
 
 export interface PresetPlanItem {
   characterName: string
@@ -32,8 +26,6 @@ export interface PresetPlan {
   /** 当前已启用但不在方案内的项数，仅用于 merge 模式提示"保留" */
   extraEnabledCount: number
   currentEnabledCount: number
-  /** 方案期望启用、但磁盘上是已归档骨架的项；需要先云端恢复，不能直接生成启用任务 */
-  archivedToRestore: PresetModRef[]
   match: boolean
 }
 
@@ -58,22 +50,14 @@ export function planPresetApply(
     if (!desired.has(key)) desired.set(key, ref)
   }
 
-  const disk = new Map<
-    string,
-    { characterName: string; modName: string; enabled: boolean; cloudStatus?: ModCloudStatus }
-  >()
+  const disk = new Map<string, { characterName: string; modName: string; enabled: boolean }>()
   let currentEnabledCount = 0
   for (const [characterName, mods] of Object.entries(modsData || {})) {
     for (const mod of mods || []) {
       const modName = mod?.name
       if (typeof modName !== 'string') continue
       const enabled = !!mod.enabled
-      disk.set(keyOf(characterName, modName), {
-        characterName,
-        modName,
-        enabled,
-        cloudStatus: mod.cloudStatus
-      })
+      disk.set(keyOf(characterName, modName), { characterName, modName, enabled })
       if (enabled) currentEnabledCount += 1
     }
   }
@@ -81,7 +65,6 @@ export function planPresetApply(
   const items: PresetPlanItem[] = []
   const tasks: PresetPlanTask[] = []
   const missing: PresetModRef[] = []
-  const archivedToRestore: PresetModRef[] = []
   let toEnable = 0
   let toDisable = 0
   let unchanged = 0
@@ -91,20 +74,6 @@ export function planPresetApply(
     if (!found) {
       missing.push(ref)
       items.push({ characterName: ref.characterName, modName: ref.modName, action: 'missing' })
-      continue
-    }
-    // 归档骨架在磁盘上只剩元数据，直接 enable 必然是空壳；必须先恢复再切换
-    if (found.cloudStatus === 'archived') {
-      archivedToRestore.push({
-        characterName: found.characterName,
-        modName: found.modName,
-        enabled: true
-      })
-      items.push({
-        characterName: found.characterName,
-        modName: found.modName,
-        action: 'archived-needs-restore'
-      })
       continue
     }
     if (found.enabled) {
@@ -130,12 +99,10 @@ export function planPresetApply(
     }
   }
 
-  // 已归档项无论哪种模式都不算匹配：skip 会遗漏，restore-first 还得等恢复成功后才可能一致
   const match =
-    (mode === 'merge'
+    mode === 'merge'
       ? toEnable === 0 && missing.length === 0
-      : toEnable === 0 && toDisable === 0 && missing.length === 0) &&
-    archivedToRestore.length === 0
+      : toEnable === 0 && toDisable === 0 && missing.length === 0
 
   return {
     items,
@@ -146,7 +113,6 @@ export function planPresetApply(
     unchanged,
     extraEnabledCount,
     currentEnabledCount,
-    archivedToRestore,
     match
   }
 }

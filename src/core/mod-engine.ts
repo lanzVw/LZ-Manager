@@ -1,14 +1,13 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import { ModItem, ModDetailedInfo, AppearanceSection, BaseModInfo, BaseModStatus, BaseModDependent, BaseModDisableGuard, ShaderCacheState, ShaderCacheStats, D3dxCacheRules, SetShaderCacheResult, ClearShaderCacheResult, ToggleModResult, ToggleModSiblingRename, ModExclusivityMode, CloudErrorCode, ModCloudArchiveMeta } from './types'
+import { ModItem, ModDetailedInfo, AppearanceSection, BaseModInfo, BaseModStatus, BaseModDependent, BaseModDisableGuard, ShaderCacheState, ShaderCacheStats, D3dxCacheRules, SetShaderCacheResult, ClearShaderCacheResult, ToggleModResult, ToggleModSiblingRename, ModExclusivityMode } from './types'
 import { PersistBridgeManager } from './persist-bridge'
 import { normalizeCharacterName } from './characters-data'
 import { readTextAuto, writeTextWithEncoding } from './text-encoding'
 import { parseIniNamespace, parseShaderCacheValue, parseD3dxCacheRules, containsNamespaceReference, evaluateBaseModHealth } from './base-mod'
 import { getHttpFetch } from './http-client'
 import { LEGACY_PERSIST_BACKUP_SUFFIX, LZ_PERSIST_BACKUP_SUFFIX } from './ini-backup'
-import { resolvePathInsideRoot } from './user-paths'
 
 /** 内容哈希，用于市场截图去重（同一张图可能既在根目录又出现在市场接口里） */
 function hashBuffer(buf: Buffer): string {
@@ -126,9 +125,6 @@ const IMAGES_DIR_NAME = '.lz_images'
 /** 旧版补全目录，仅用于懒迁移 */
 const LEGACY_PREVIEW_DIR = '.lz_previews'
 
-/** archived 骨架改名/移动的统一拒绝文案，与 cloud-archive-service.assertRenameAllowed 保持一致 */
-const CLOUD_ARCHIVED_RENAME_ERROR = '该 Mod 仅保留本地骨架，请先从云端恢复后再重命名或移动'
-
 export class ModEngine {
   private modFolderPath: string
   private exclusivityMode: ModExclusivityMode
@@ -180,140 +176,6 @@ export class ModEngine {
       }
     } catch (_) {}
     return 'base'
-  }
-
-  /** 读取并校验 mod.json.cloudArchive；无法识别时视为普通本地 Mod */
-  private readCloudArchiveMeta(modDir: string): ModCloudArchiveMeta | undefined {
-    try {
-      const metaPath = path.join(modDir, 'mod.json')
-      if (!fs.existsSync(metaPath)) return undefined
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-      return this.normalizeCloudArchiveMeta(meta?.cloudArchive)
-    } catch (_) {
-      return undefined
-    }
-  }
-
-  private normalizeCloudArchiveMeta(raw: any): ModCloudArchiveMeta | undefined {
-    if (!isRecord(raw)) return undefined
-    if (raw.status !== 'archived' && raw.status !== 'local_synced') return undefined
-    return raw as ModCloudArchiveMeta
-  }
-
-  /**
-   * 本地元数据已改动、等待同步到远端 manifest 时标脏。
-   * core 层不联网也不发 IPC：主进程按配置的 10 秒防抖统一触发 cloud:syncDirtyMeta。
-   */
-  private markCloudMetaDirtyIfTracked(modDir: string): void {
-    const safeDir = this.resolveInsideModRoot(modDir)
-    if (!safeDir) return
-    try {
-      const metaPath = path.join(safeDir, 'mod.json')
-      if (!fs.existsSync(metaPath)) return
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-      const cloud = this.normalizeCloudArchiveMeta(meta?.cloudArchive)
-      // 没有 cloudArchive 的普通 Mod 不能凭空多出云端字段
-      if (!cloud) return
-      meta.cloudArchive = { ...cloud, metaDirty: true, metaUpdatedAt: new Date().toISOString() }
-      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
-    } catch (err: any) {
-      // 标脏失败不应把已成功的改名/封面操作回滚，下一次元数据写入会重新标脏
-      console.warn(`[ModEngine] 标记云端元数据待同步失败: ${err?.message || String(err)}`)
-    }
-  }
-
-  /**
-   * local_synced 本地改名/移动后记录旧 modKey，真正的 manifest 键迁移由服务层联网完成。
-   * archived 骨架根本不允许改名/移动，因此这里只接受 local_synced。
-   */
-  private markPendingCloudKeyMigration(modDir: string, oldModKey: string): void {
-    const safeDir = this.resolveInsideModRoot(modDir)
-    if (!safeDir) return
-    try {
-      const metaPath = path.join(safeDir, 'mod.json')
-      if (!fs.existsSync(metaPath)) return
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-      const cloud = this.normalizeCloudArchiveMeta(meta?.cloudArchive)
-      if (!cloud || cloud.status !== 'local_synced') return
-      meta.cloudArchive = {
-        ...cloud,
-        pendingKeyMigrationFrom: oldModKey,
-        metaDirty: true,
-        metaUpdatedAt: new Date().toISOString()
-      }
-      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
-    } catch (err: any) {
-      // 迁移标记丢失会导致下次 syncDirtyMeta 漏迁旧键，必须留痕但不能中断已完成的改名
-      console.warn(`[ModEngine] 记录云端键迁移失败: ${err?.message || String(err)}`)
-    }
-  }
-
-  /**
-   * 远端归档被删除后清除本地 mod.json.cloudArchive，避免骨架继续指向已删 archiveId。
-   * 目录不存在 / mod.json 缺失或损坏都只 warn 并返回 false：远端墓碑已经提交，
-   * 本地元数据清理失败不能反推成「远端删除失败」。
-   * cloudArchive 只存在于 mod.json，tags.json 不承载该字段，因此无需做 tags 双写。
-   */
-  public clearCloudArchiveMeta(modRoot: string, characterName: string, modName: string): boolean {
-    const root = typeof modRoot === 'string' ? modRoot.trim() : ''
-    if (!root) {
-      console.warn('[ModEngine] 清理云端元数据跳过：未提供 Mod 根目录')
-      return false
-    }
-    const safeChar = this.sanitizeSegment(characterName)
-    let baseName = this.sanitizeSegment(modName)
-    while (baseName.startsWith('DISABLED_')) baseName = baseName.slice('DISABLED_'.length)
-    if (!safeChar || !baseName) {
-      console.warn('[ModEngine] 清理云端元数据跳过：角色名或 Mod 名非法')
-      return false
-    }
-    // 云端删除可能针对非当前激活游戏，this.modFolderPath 不一定等于显式 modRoot；
-    // 先走既有实例守卫，未命中时再按显式 root 做同口径校验。
-    const resolve = (target: string): string | null =>
-      this.resolveInsideModRoot(target) || resolvePathInsideRoot(root, target)
-    const charDir = resolve(path.join(root, safeChar))
-    if (!charDir || !fs.existsSync(charDir)) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：角色目录不存在 (${safeChar})`)
-      return false
-    }
-    let modDir: string | null = null
-    for (const candidate of [path.join(charDir, baseName), path.join(charDir, `DISABLED_${baseName}`)]) {
-      const safeDir = resolve(candidate)
-      if (safeDir && fs.existsSync(safeDir)) {
-        modDir = safeDir
-        break
-      }
-    }
-    if (!modDir) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：Mod 目录不存在 (${safeChar}/${baseName})`)
-      return false
-    }
-    const metaPath = path.join(modDir, 'mod.json')
-    if (!fs.existsSync(metaPath)) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不存在 (${safeChar}/${baseName})`)
-      return false
-    }
-    let meta: any
-    try {
-      meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-    } catch (err: any) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不可读 (${safeChar}/${baseName}): ${err?.message || String(err)}`)
-      return false
-    }
-    if (!isRecord(meta)) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不是对象 (${safeChar}/${baseName})`)
-      return false
-    }
-    if (!Object.prototype.hasOwnProperty.call(meta, 'cloudArchive')) return true
-    try {
-      delete meta.cloudArchive
-      meta.updatedAt = new Date().toISOString()
-      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
-      return true
-    } catch (err: any) {
-      console.warn(`[ModEngine] 清理云端元数据失败 (${safeChar}/${baseName}): ${err?.message || String(err)}`)
-      return false
-    }
   }
 
   public setPersistBridge(manager: PersistBridgeManager, envRoot: string, enabled: boolean = true, cacheSize: number = 12) {
@@ -483,9 +345,6 @@ export class ModEngine {
             let modId: number | undefined
             let sourceUrl: string | undefined
             let originalName: string | undefined
-            let cloudStatus: ModItem['cloudStatus']
-            let cloudArchivedSize: number | undefined
-            let cloudArchiveId: string | undefined
 
             try {
               const metaPath = path.join(fullModPath, 'mod.json')
@@ -501,16 +360,6 @@ export class ModEngine {
                 }
                 if (metaData?.baseMod === true) {
                   explicitBaseMod = true
-                }
-                const cloud = this.normalizeCloudArchiveMeta(metaData?.cloudArchive)
-                if (cloud) {
-                  cloudStatus = cloud.status
-                  if (typeof cloud.unpackedSize === 'number' && Number.isFinite(cloud.unpackedSize) && cloud.unpackedSize >= 0) {
-                    cloudArchivedSize = cloud.unpackedSize
-                  }
-                  if (typeof cloud.archiveId === 'string' && cloud.archiveId.trim()) {
-                    cloudArchiveId = cloud.archiveId.trim()
-                  }
                 }
               }
             } catch (_) {}
@@ -535,10 +384,7 @@ export class ModEngine {
               modBroken,
               brokenReason,
               isBaseMod: Boolean(baseInfo),
-              baseModNamespace: baseInfo?.namespace || undefined,
-              ...(cloudStatus ? { cloudStatus } : {}),
-              ...(cloudArchivedSize !== undefined ? { cloudArchivedSize } : {}),
-              ...(cloudArchiveId ? { cloudArchiveId } : {})
+              baseModNamespace: baseInfo?.namespace || undefined
             })
           }
         } catch (err) {
@@ -743,18 +589,6 @@ export class ModEngine {
       return { success: false, error: 'Mod 路径越界' }
     }
 
-    // 已归档 Mod 本地只有轻量骨架；启用后游戏会加载空目录。
-    // 必须在任何 rename / Persist Bridge 副作用之前拦截，停用与 local_synced 不受影响。
-    if (enable) {
-      const cloudProbeDir = fs.existsSync(srcPath) ? srcPath : fs.existsSync(dstPath) ? dstPath : ''
-      if (cloudProbeDir) {
-        const cloud = this.readCloudArchiveMeta(cloudProbeDir)
-        if (cloud?.status === 'archived') {
-          return { success: false, errorCode: 'MOD_CLOUD_ARCHIVED', error: '该 Mod 已云端归档，请先从云端恢复' }
-        }
-      }
-    }
-
     if (!fs.existsSync(srcPath)) {
       // 检查是否已经在目标状态
       if (fs.existsSync(dstPath)) {
@@ -889,16 +723,10 @@ export class ModEngine {
   public renameMod(
     modFullPath: string,
     newName: string
-  ): { success: boolean; newPath?: string; error?: string; errorCode?: CloudErrorCode } {
+  ): { success: boolean; newPath?: string; error?: string } {
     const safeModDir = this.resolveInsideModRoot(modFullPath)
     if (!safeModDir || !fs.existsSync(safeModDir)) {
       return { success: false, error: 'Mod 目录不存在' }
-    }
-
-    // archived 骨架改名会让本地与远端 modKey 分裂，重拉清单时旧条目会复活，必须先从云端恢复
-    const cloud = this.readCloudArchiveMeta(safeModDir)
-    if (cloud?.status === 'archived') {
-      return { success: false, errorCode: 'MOD_CLOUD_ARCHIVED', error: CLOUD_ARCHIVED_RENAME_ERROR }
     }
 
     const trimmed = (newName || '').trim()
@@ -961,10 +789,6 @@ export class ModEngine {
       return { success: false, error: `重命名失败 (目录可能被游戏或其他程序占用): ${renameErr.message}` }
     }
 
-    if (cloud?.status === 'local_synced') {
-      this.markPendingCloudKeyMigration(targetPath, `${path.basename(parentDir)}::${currentRawName}`)
-    }
-
     return { success: true, newPath: targetPath }
   }
 
@@ -987,15 +811,10 @@ export class ModEngine {
   /**
    * 还原为作者原名（取 mod.json 的 originalName）
    */
-  public restoreOriginalModName(modFullPath: string): { success: boolean; newPath?: string; restoredName?: string; error?: string; errorCode?: CloudErrorCode } {
+  public restoreOriginalModName(modFullPath: string): { success: boolean; newPath?: string; restoredName?: string; error?: string } {
     const safeModDir = this.resolveInsideModRoot(modFullPath)
     if (!safeModDir || !fs.existsSync(safeModDir)) {
       return { success: false, error: 'Mod 目录不存在' }
-    }
-    // 与 renameMod 同一条契约：骨架先恢复再还原作者原名
-    const cloud = this.readCloudArchiveMeta(safeModDir)
-    if (cloud?.status === 'archived') {
-      return { success: false, errorCode: 'MOD_CLOUD_ARCHIVED', error: CLOUD_ARCHIVED_RENAME_ERROR }
     }
     let originalName = ''
     try {
@@ -1009,7 +828,7 @@ export class ModEngine {
       return { success: false, error: '没有记录作者原名（该 Mod 从未被重命名）' }
     }
     const res = this.renameMod(safeModDir, originalName)
-    if (!res.success) return { success: false, errorCode: res.errorCode, error: res.error }
+    if (!res.success) return { success: false, error: res.error }
     return { success: true, newPath: res.newPath, restoredName: originalName }
   }
 
@@ -1019,48 +838,29 @@ export class ModEngine {
   public async moveModToCharacter(
     modFullPath: string,
     targetCharacterName: string
-  ): Promise<{ success: boolean; newPath?: string; error?: string; errorCode?: CloudErrorCode }> {
-    const safeModDir = this.resolveInsideModRoot(modFullPath)
-    if (!safeModDir || !fs.existsSync(safeModDir)) {
+  ): Promise<{ success: boolean; newPath?: string; error?: string }> {
+    if (!modFullPath || !fs.existsSync(modFullPath)) {
       return { success: false, error: '原模组目录不存在' }
     }
 
-    // 角色名直接参与 path.join。含分隔符或 '..' 的输入一律拒绝而不是静默剥离：
-    // 剥离后虽然会落在根目录内，但用户以为已移动到别处，实际语义已被悄悄改写。
-    const rawCharName = String(targetCharacterName || '').trim()
-    if (!rawCharName || /[\\/]/.test(rawCharName) || rawCharName.includes('..')) {
+    const cleanCharName = targetCharacterName.trim().replace(/[\\/:*?"<>|]/g, '')
+    if (!cleanCharName) {
       return { success: false, error: '目标角色名称无效' }
-    }
-    const cleanCharName = this.sanitizeSegment(rawCharName)
-    if (!cleanCharName || cleanCharName === '.' || cleanCharName === '..') {
-      return { success: false, error: '目标角色名称无效' }
-    }
-
-    // 与 renameMod 同一条契约：archived 骨架禁止移动，local_synced 允许并记录待迁移键
-    const cloud = this.readCloudArchiveMeta(safeModDir)
-    if (cloud?.status === 'archived') {
-      return { success: false, errorCode: 'MOD_CLOUD_ARCHIVED', error: CLOUD_ARCHIVED_RENAME_ERROR }
     }
 
     if (!this.modFolderPath || !fs.existsSync(this.modFolderPath)) {
       return { success: false, error: '模组根目录未配置或不存在' }
     }
 
-    const modFolderName = path.basename(safeModDir)
-    const currentCharDir = path.dirname(safeModDir)
+    const modFolderName = path.basename(modFullPath)
+    const currentCharDir = path.dirname(modFullPath)
     const currentCharName = path.basename(currentCharDir)
-    const currentRawName = modFolderName.startsWith('DISABLED_')
-      ? modFolderName.substring('DISABLED_'.length)
-      : modFolderName
 
     if (currentCharName.toLowerCase() === cleanCharName.toLowerCase()) {
-      return { success: true, newPath: safeModDir }
+      return { success: true, newPath: modFullPath }
     }
 
-    const targetCharDir = this.resolveInsideModRoot(path.join(this.modFolderPath, cleanCharName))
-    if (!targetCharDir) {
-      return { success: false, error: '目标角色路径越界' }
-    }
+    const targetCharDir = path.join(this.modFolderPath, cleanCharName)
     try {
       if (!fs.existsSync(targetCharDir)) {
         fs.mkdirSync(targetCharDir, { recursive: true })
@@ -1082,17 +882,13 @@ export class ModEngine {
     }
 
     try {
-      fs.renameSync(safeModDir, targetModDir)
+      fs.renameSync(modFullPath, targetModDir)
 
       // 同步 PersistBridge 状态
       if (this.persistBridgeEnabled && this.persistBridgeManager && this.envRoot) {
         try {
           this.persistBridgeManager.syncModPersistOnToggle(this.envRoot, this.modFolderPath, targetModDir, true)
         } catch (_) {}
-      }
-
-      if (cloud?.status === 'local_synced') {
-        this.markPendingCloudKeyMigration(targetModDir, `${currentCharName}::${currentRawName}`)
       }
 
       return { success: true, newPath: targetModDir }
@@ -1391,8 +1187,7 @@ export class ModEngine {
         appearanceSectionId
       },
       persistInfo,
-      baseModInfo,
-      cloudArchive: this.normalizeCloudArchiveMeta(metadata?.cloudArchive)
+      baseModInfo
     }
   }
 
@@ -1422,12 +1217,6 @@ export class ModEngine {
       // 若修改了外观分区，同步写回 tags.json 保持与 QAQ 100% 互通
       if (metadata.appearanceSectionId) {
         this.setModAppearanceSection(modFullPath, metadata.appearanceSectionId)
-      }
-
-      // 调用方自己写 cloudArchive（服务层的归档/同步流程）时由它决定 metaDirty；
-      // 普通元数据编辑才需要在这里自动标脏，避免把服务层刚置为 false 的脏标记又翻回 true。
-      if (!Object.prototype.hasOwnProperty.call(metadata || {}, 'cloudArchive')) {
-        this.markCloudMetaDirtyIfTracked(modFullPath)
       }
 
       return true
@@ -1473,13 +1262,8 @@ export class ModEngine {
       } else {
         tagsList = tagsList.filter((t: any) => t.id !== 'broken')
       }
-      writeCompatTagMetadata(tagsObj, { tags: tagsList })
-      // writeCompatTagMetadata 只维护 qaqm/lz 两段；顶层 tags 是旧版读取口径，
-      // 取消失效时必须一并回写，否则顶层仍留着 broken 标记。
       tagsObj.tags = tagsList
       fs.writeFileSync(tagsPath, JSON.stringify(tagsObj, null, 2), 'utf8')
-
-      this.markCloudMetaDirtyIfTracked(modFullPath)
 
       return true
     } catch (err) {
@@ -1732,8 +1516,6 @@ export class ModEngine {
       })
       fs.writeFileSync(tagsPath, JSON.stringify(tagsObj, null, 2), 'utf8')
 
-      this.markCloudMetaDirtyIfTracked(safeModPath)
-
       return true
     } catch (err) {
       console.error('Failed to set mod appearance section:', err)
@@ -1777,7 +1559,6 @@ export class ModEngine {
       if (!this.saveModMetadata(safeModDir, { coverImage: rel })) return false
       // 清掉旧实现留下的 _cover.* 副本，避免它作为第 N 张图混在列表里
       this.removeLegacyCoverCopies(safeModDir)
-      this.markCloudMetaDirtyIfTracked(safeModDir)
       return true
     } catch (err) {
       console.error('Failed to set cover image:', err)
@@ -1804,7 +1585,6 @@ export class ModEngine {
         }
       }
       this.removeLegacyCoverCopies(safeModDir)
-      this.markCloudMetaDirtyIfTracked(safeModDir)
       return true
     } catch (err) {
       console.error('Failed to clear cover image:', err)
@@ -1832,29 +1612,8 @@ export class ModEngine {
   public deleteModImage(imagePath: string): boolean {
     const safePath = this.resolveInsideModRoot(imagePath)
     if (!safePath || !fs.existsSync(safePath)) return false
-
-    // 图片可能在 .lz_images/ 子目录，Mod 根目录需上溯一层。
-    // 只有删掉的正好是当前封面时，mod.json 的 coverImage 指针才会悬空，才值得标脏。
-    const immediateParent = path.dirname(safePath)
-    const modDir = path.basename(immediateParent) === IMAGES_DIR_NAME ? path.dirname(immediateParent) : immediateParent
-    let wasCover = false
-    try {
-      const metaPath = path.join(modDir, 'mod.json')
-      if (fs.existsSync(metaPath)) {
-        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-        if (typeof meta?.coverImage === 'string' && meta.coverImage) {
-          const coverAbs = path.resolve(modDir, meta.coverImage.split('/').join(path.sep))
-          const targetAbs = path.resolve(safePath)
-          wasCover = process.platform === 'win32'
-            ? coverAbs.toLowerCase() === targetAbs.toLowerCase()
-            : coverAbs === targetAbs
-        }
-      }
-    } catch (_) {}
-
     try {
       fs.unlinkSync(safePath)
-      if (wasCover) this.markCloudMetaDirtyIfTracked(modDir)
       return true
     } catch (err) {
       console.error('Failed to delete image:', err)
@@ -1920,7 +1679,6 @@ export class ModEngine {
       const coverPath = path.join(safeModDir, '_cover.png')
       fs.writeFileSync(coverPath, buffer)
       this.saveModMetadata(safeModDir, { coverImage: '_cover.png' })
-      this.markCloudMetaDirtyIfTracked(safeModDir)
 
       return { success: true, coverPath }
     } catch (err: any) {
@@ -1953,7 +1711,6 @@ export class ModEngine {
 
     try {
       fs.copyFileSync(backupPath, previewPngPath)
-      this.markCloudMetaDirtyIfTracked(safeModDir)
       return { success: true }
     } catch (err: any) {
       return { success: false, error: `回滚失败: ${err.message}` }

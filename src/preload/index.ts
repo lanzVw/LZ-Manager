@@ -6,31 +6,6 @@ import type {
   CharacterConflictReport,
   CharacterHotkeyReference,
   ClearShaderCacheResult,
-  CloudArchiveTaskResult,
-  CloudCancelResult,
-  CloudCancelTaskPayload,
-  CloudCleanupOrphanPayload,
-  CloudCleanupResult,
-  CloudDeleteRemotePayload,
-  CloudDeleteRemoteResult,
-  CloudGetQueueStatePayload,
-  CloudModActionPayload,
-  CloudPullManifestPayload,
-  CloudPullManifestResult,
-  CloudQueueState,
-  CloudRestoreModPayload,
-  CloudResult,
-  CloudRetryManualRecoveryPayload,
-  CloudRetryResult,
-  CloudSecretStatus,
-  CloudSetSecretsPayload,
-  CloudSetSecretsResult,
-  CloudStateChangedEvent,
-  CloudSyncDirtyMetaPayload,
-  CloudSyncDirtyMetaResult,
-  CloudTaskState,
-  CloudTestConnectionPayload,
-  CloudTestConnectionResult,
   EnvironmentStatus,
   GameBananaInstallResult,
   GamePresets,
@@ -115,16 +90,10 @@ const flairxApi = {
   rollbackModCover: (modFullPath: string) =>
     ipcRenderer.invoke('mods:rollbackCover', modFullPath),
   deleteModImage: (imagePath: string) => ipcRenderer.invoke('mods:deleteImage', imagePath),
-  deleteMod: (
-    modFullPath: string,
-    options?: { cloudDeleteMode?: 'local_only' | 'local_and_remote' }
-  ): Promise<RemoveModDirectoryResult> =>
-    ipcRenderer.invoke('mods:delete', modFullPath, options),
-  trashMod: (
-    modFullPath: string,
-    options?: { cloudDeleteMode?: 'local_only' | 'local_and_remote' }
-  ): Promise<RemoveModDirectoryResult> =>
-    ipcRenderer.invoke('mods:trash', modFullPath, options),
+  deleteMod: (modFullPath: string): Promise<RemoveModDirectoryResult> =>
+    ipcRenderer.invoke('mods:delete', modFullPath),
+  trashMod: (modFullPath: string): Promise<RemoveModDirectoryResult> =>
+    ipcRenderer.invoke('mods:trash', modFullPath),
   moveToCharacter: (modFullPath: string, targetCharacterName: string) =>
     ipcRenderer.invoke('mods:moveToCharacter', modFullPath, targetCharacterName),
   readIni: (iniPath: string) => ipcRenderer.invoke('mods:readIni', iniPath),
@@ -286,61 +255,13 @@ const flairxApi = {
     ipcRenderer.invoke('presets:pruneMissing', presetId),
   applyPreset: (
     presetId: string,
-    options?: { mode?: PresetApplyMode; archivedStrategy?: 'restore-first' | 'skip' }
+    options?: { mode?: PresetApplyMode }
   ): Promise<PresetApplyResult> => ipcRenderer.invoke('presets:apply', presetId, options),
   deletePreset: (presetId: string): Promise<boolean> => ipcRenderer.invoke('presets:delete', presetId),
   onPresetsChanged: (callback: (data: { reason: PresetChangeReason }) => void) => {
     const listener = (_: any, data: any) => callback(data)
     ipcRenderer.on('presets:changed', listener)
     return () => ipcRenderer.removeListener('presets:changed', listener)
-  },
-
-  // Cloud Archive
-  // 统一信封由主进程 cloudOk/cloudFailure 产生；preload 只转发，不做参数清洗或结果改写。
-  // 订阅返回卸载函数，范式与 onGameChanged 一致；事件由主进程向主窗与 overlay 各发一份。
-  cloud: {
-    getSecretStatus: (): Promise<CloudResult<CloudSecretStatus>> =>
-      ipcRenderer.invoke('cloud:getSecretStatus'),
-    setSecrets: (payload: CloudSetSecretsPayload): Promise<CloudResult<CloudSetSecretsResult>> =>
-      ipcRenderer.invoke('cloud:setSecrets', payload),
-    testConnection: (
-      payload?: CloudTestConnectionPayload
-    ): Promise<CloudResult<CloudTestConnectionResult>> =>
-      ipcRenderer.invoke('cloud:testConnection', payload),
-    archiveMod: (payload: CloudModActionPayload): Promise<CloudResult<CloudArchiveTaskResult>> =>
-      ipcRenderer.invoke('cloud:archiveMod', payload),
-    restoreMod: (payload: CloudRestoreModPayload): Promise<CloudResult<CloudArchiveTaskResult>> =>
-      ipcRenderer.invoke('cloud:restoreMod', payload),
-    deleteRemoteArchive: (
-      payload: CloudDeleteRemotePayload
-    ): Promise<CloudResult<CloudDeleteRemoteResult>> =>
-      ipcRenderer.invoke('cloud:deleteRemoteArchive', payload),
-    pullManifest: (payload: CloudPullManifestPayload): Promise<CloudResult<CloudPullManifestResult>> =>
-      ipcRenderer.invoke('cloud:pullManifest', payload),
-    syncDirtyMeta: (payload: CloudSyncDirtyMetaPayload): Promise<CloudResult<CloudSyncDirtyMetaResult>> =>
-      ipcRenderer.invoke('cloud:syncDirtyMeta', payload),
-    cleanupOrphanBlobs: (
-      payload: CloudCleanupOrphanPayload
-    ): Promise<CloudResult<CloudCleanupResult>> =>
-      ipcRenderer.invoke('cloud:cleanupOrphanBlobs', payload),
-    retryManualRecovery: (
-      payload: CloudRetryManualRecoveryPayload
-    ): Promise<CloudResult<CloudRetryResult>> =>
-      ipcRenderer.invoke('cloud:retryManualRecovery', payload),
-    getQueueState: (payload?: CloudGetQueueStatePayload): Promise<CloudResult<CloudQueueState>> =>
-      ipcRenderer.invoke('cloud:getQueueState', payload),
-    cancelTask: (payload: CloudCancelTaskPayload): Promise<CloudResult<CloudCancelResult>> =>
-      ipcRenderer.invoke('cloud:cancelTask', payload),
-    onProgress: (callback: (task: CloudTaskState) => void) => {
-      const listener = (_: any, task: CloudTaskState) => callback(task)
-      ipcRenderer.on('cloud:progress', listener)
-      return () => ipcRenderer.removeListener('cloud:progress', listener)
-    },
-    onStateChanged: (callback: (event: CloudStateChangedEvent) => void) => {
-      const listener = (_: any, event: CloudStateChangedEvent) => callback(event)
-      ipcRenderer.on('cloud:stateChanged', listener)
-      return () => ipcRenderer.removeListener('cloud:stateChanged', listener)
-    }
   },
 
   // Launcher & F10 & Hotkeys
@@ -448,7 +369,6 @@ const flairxApi = {
   getPathForFile: (file: File) => webUtils.getPathForFile(file)
 }
 
-// 同一个对象挂两个名字：window.lz.cloud 与 window.flairx.cloud 指向同一实例，订阅/调用互通
 contextBridge.exposeInMainWorld('lz', flairxApi)
 contextBridge.exposeInMainWorld('flairx', flairxApi)
 

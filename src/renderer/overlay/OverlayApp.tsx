@@ -33,7 +33,6 @@ import {
   Keyboard
 } from 'lucide-react'
 import { useTheme } from '../contexts/ThemeContext'
-import { CloudProvider } from '../contexts/CloudContext'
 import { Logo } from '../components/Logo'
 import { HoverHint } from '../components/ui/HoverHint'
 import { Input } from '../components/ui/Input'
@@ -933,11 +932,6 @@ export const OverlayApp: React.FC = () => {
   const handleToggleMod = async (mod: any) => {
     const targetChar = mod.characterName || mod.character || currentChar
     if (!targetChar || !mod.fullPath) return
-    // 归档骨架直接改目录名会产出一个空壳启用项；键盘/手柄也走这里，必须统一拦下
-    if (mod.cloudStatus === 'archived') {
-      showToast('已归档，请在主界面从云端恢复')
-      return
-    }
 
     const lockKey = String(mod.id || mod.name)
     if (toggleInFlightRef.current.has(lockKey)) return
@@ -1035,28 +1029,21 @@ export const OverlayApp: React.FC = () => {
     }
   }
 
-  // 悬浮窗固定走严格还原，和主窗一键应用保持同一语义，避免两个入口行为分叉；
-  // 悬浮窗不做联网恢复策略选择，显式 skip，由结果文案告知哪些归档 Mod 被跳过
+  // 悬浮窗固定走严格还原，和主窗一键应用保持同一语义，避免两个入口行为分叉
   const handleApplyPreset = async (presetId: string) => {
     showToast('正在应用预设方案...')
     try {
-      const res = await window.lz.applyPreset(presetId, { mode: 'replace', archivedStrategy: 'skip' })
+      const res = await window.lz.applyPreset(presetId, { mode: 'replace' })
       if (res && res.success) {
         setActivePresetId(presetId)
         await refreshPresets()
         const updated = await window.lz.scanMods()
         setModsData(updated || {})
         const skipped = res.missing.length > 0 ? ` · 跳过 ${res.missing.length} 项失效引用` : ''
-        const skippedArchived = res.skippedArchived?.length || 0
-        const restoreFailed = res.restoreFailed?.length || 0
-        const archived = skippedArchived > 0 ? ` · 跳过 ${skippedArchived} 个已归档 Mod` : ''
-        const failed = restoreFailed > 0 ? ` · ${restoreFailed} 个已归档 Mod 恢复失败` : ''
-        showToast(`已生效：启用 ${res.enabled} 项 · 停用 ${res.disabled} 项${skipped}${archived}${failed}`)
+        showToast(`已生效：启用 ${res.enabled} 项 · 停用 ${res.disabled} 项${skipped}`)
       } else {
         // 部分失败时引擎已给出「N 项成功 / M 项失败」的具体原因，优先透传
-        const restoreFailed = res?.restoreFailed?.length || 0
-        const suffix = restoreFailed > 0 ? ` · ${restoreFailed} 个已归档 Mod 恢复失败` : ''
-        showToast((res?.message || '预设应用失败') + suffix)
+        showToast(res?.message || '预设应用失败')
       }
     } catch {
       showToast('预设切换异常')
@@ -1473,10 +1460,9 @@ export const OverlayApp: React.FC = () => {
   }, [currentMods, focusedModIndex, displayCharacters, selectedCharIndex, activeDetailMod, isHotkeyPanelOpen, isCharDrawerOpen, isSettingsOpen, selectCharacter])
 
   return (
-    <CloudProvider gameId={activeGame?.id || ''}>
-      <div
-        className="w-full h-full p-2 flex flex-col select-none antialiased overflow-hidden font-sans text-text relative bg-transparent box-border"
-      >
+    <div
+      className="w-full h-full p-2 flex flex-col select-none antialiased overflow-hidden font-sans text-text relative bg-transparent box-border"
+    >
       {/* 悬浮窗面板卡片主体 (CDS Popover Shell) */}
       <div
         className="w-full h-full min-h-0 flex flex-col rounded-2xl border border-black/[0.06] dark:border-white/[0.08] shadow-popover overflow-hidden relative box-border"
@@ -1993,13 +1979,6 @@ export const OverlayApp: React.FC = () => {
                         </div>
                       )}
 
-                      {/* 已归档角标：骨架不可切换，提示用户回主界面恢复 */}
-                      {mod.cloudStatus === 'archived' && (
-                        <div className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-amber-500/90 text-white text-[9px] font-semibold shadow-xs">
-                          已归档
-                        </div>
-                      )}
-
                     </div>
 
                     {/* 卡片底栏 (Mod 名字 + Switch) */}
@@ -2017,14 +1996,10 @@ export const OverlayApp: React.FC = () => {
                       <div
                         onClick={(e) => {
                           e.stopPropagation()
-                          if (mod.cloudStatus === 'archived') {
-                            showToast('已归档，请在主界面从云端恢复')
-                            return
-                          }
                           handleToggleMod(mod)
                         }}
-                        className={`lz-switch ${mod.enabled ? 'active' : ''} ${mod.cloudStatus === 'archived' ? 'opacity-40' : ''}`}
-                        title={mod.cloudStatus === 'archived' ? '已归档，请在主界面从云端恢复' : mod.enabled ? '点击停用' : '点击启用'}
+                        className={`lz-switch ${mod.enabled ? 'active' : ''}`}
+                        title={mod.enabled ? '点击停用' : '点击启用'}
                       />
                     </div>
                   </div>
@@ -2080,13 +2055,11 @@ export const OverlayApp: React.FC = () => {
                       </div>
                       <div className="flex items-center space-x-2 mt-1">
                         <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                          mod.cloudStatus === 'archived'
-                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                            : mod.enabled
-                              ? 'bg-primary/10 text-primary'
-                              : 'bg-black/[0.045] text-text-muted dark:bg-white/[0.07]'
+                          mod.enabled
+                            ? 'bg-primary/10 text-primary'
+                            : 'bg-black/[0.045] text-text-muted dark:bg-white/[0.07]'
                         }`}>
-                          {mod.cloudStatus === 'archived' ? '已归档' : mod.enabled ? '已启用' : '已停用'}
+                          {mod.enabled ? '已启用' : '已停用'}
                         </span>
                         {mod.hasIni && (
                           <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/[0.045] dark:bg-white/[0.07] text-primary font-mono font-semibold">
@@ -2099,14 +2072,9 @@ export const OverlayApp: React.FC = () => {
                     <div
                       onClick={(e) => {
                         e.stopPropagation()
-                        if (mod.cloudStatus === 'archived') {
-                          showToast('已归档，请在主界面从云端恢复')
-                          return
-                        }
                         handleToggleMod(mod)
                       }}
-                      className={`lz-switch ${mod.enabled ? 'active' : ''} ${mod.cloudStatus === 'archived' ? 'opacity-40' : ''}`}
-                      title={mod.cloudStatus === 'archived' ? '已归档，请在主界面从云端恢复' : undefined}
+                      className={`lz-switch ${mod.enabled ? 'active' : ''}`}
                     />
                   </div>
                 )
@@ -2645,7 +2613,6 @@ export const OverlayApp: React.FC = () => {
           />
         )}
       </div>
-      </div>
-    </CloudProvider>
+    </div>
   )
 }

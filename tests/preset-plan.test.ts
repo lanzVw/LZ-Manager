@@ -2,12 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { planPresetApply } from '../src/core/preset-plan'
 import type { ModItem, Preset } from '../src/core/types'
 
-function makeMod(
-  characterName: string,
-  name: string,
-  enabled: boolean,
-  cloudStatus?: ModItem['cloudStatus']
-): ModItem {
+function makeMod(characterName: string, name: string, enabled: boolean): ModItem {
   return {
     id: `${characterName}::${name}`,
     name,
@@ -18,8 +13,7 @@ function makeMod(
     previewImages: [],
     fullPath: `C:/fake-mods/${characterName}/${enabled ? name : `DISABLED_${name}`}`,
     hasIni: true,
-    mtime: 0,
-    ...(cloudStatus ? { cloudStatus } : {})
+    mtime: 0
   }
 }
 
@@ -195,70 +189,5 @@ describe('planPresetApply', () => {
     expect(plan.extraEnabledCount).toBe(2)
     expect(plan.toDisable).toBe(2)
     expect(plan.unchanged).toBe(1)
-  })
-
-  it('replace：方案内已归档项进入 archivedToRestore，不生成启用任务也不算缺失', () => {
-    const modsData = {
-      安比: [makeMod('安比', 'A', false, 'archived')],
-      妮可: [makeMod('妮可', 'C', true)]
-    }
-    const plan = planPresetApply(makePreset([
-      { characterName: '安比', modName: 'A' },
-      { characterName: '妮可', modName: 'C' }
-    ]), modsData, 'replace')
-
-    expect(plan.archivedToRestore).toEqual([
-      { characterName: '安比', modName: 'A', enabled: true }
-    ])
-    expect(plan.items).toContainEqual({ characterName: '安比', modName: 'A', action: 'archived-needs-restore' })
-    expect(plan.tasks).toEqual([])
-    expect(plan.toEnable).toBe(0)
-    expect(plan.unchanged).toBe(1)
-    expect(plan.missing).toEqual([])
-    expect(plan.match).toBe(false)
-  })
-
-  it('merge：方案内已归档项同样阻止 match 并进入 archivedToRestore', () => {
-    const modsData = {
-      安比: [makeMod('安比', 'A', false, 'archived')],
-      妮可: [makeMod('妮可', 'C', true)]
-    }
-    const plan = planPresetApply(makePreset([{ characterName: '安比', modName: 'A' }]), modsData, 'merge')
-
-    expect(plan.archivedToRestore).toHaveLength(1)
-    expect(plan.items).toContainEqual({ characterName: '安比', modName: 'A', action: 'archived-needs-restore' })
-    expect(plan.tasks).toEqual([])
-    // merge 下方案外的启用项照旧保留且不计入 match 条件
-    expect(plan.extraEnabledCount).toBe(1)
-    expect(plan.match).toBe(false)
-  })
-
-  it('local_synced 的停用项按普通本地 Mod 生成启用任务', () => {
-    const modsData = { 安比: [makeMod('安比', 'A', false, 'local_synced')] }
-    const plan = planPresetApply(makePreset([{ characterName: '安比', modName: 'A' }]), modsData, 'replace')
-
-    expect(plan.archivedToRestore).toEqual([])
-    expect(plan.toEnable).toBe(1)
-    expect(plan.tasks).toEqual([{ characterName: '安比', modName: 'A', enabled: true }])
-    expect(plan.match).toBe(false)
-  })
-
-  it('方案外的已停用已归档骨架不会生成停用任务', () => {
-    const modsData = {
-      安比: [makeMod('安比', 'A', false, 'archived')],
-      妮可: [makeMod('妮可', 'C', true)]
-    }
-
-    const replacePlan = planPresetApply(makePreset([{ characterName: '妮可', modName: 'C' }]), modsData, 'replace')
-    expect(replacePlan.toDisable).toBe(0)
-    expect(replacePlan.tasks).toEqual([])
-    expect(replacePlan.extraEnabledCount).toBe(0)
-    expect(replacePlan.items.every((item) => item.modName !== 'A')).toBe(true)
-
-    const mergePlan = planPresetApply(makePreset([{ characterName: '妮可', modName: 'C' }]), modsData, 'merge')
-    expect(mergePlan.tasks).toEqual([])
-    expect(mergePlan.archivedToRestore).toEqual([])
-    expect(mergePlan.extraEnabledCount).toBe(0)
-    expect(mergePlan.match).toBe(true)
   })
 })

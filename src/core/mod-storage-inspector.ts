@@ -122,8 +122,6 @@ export class ModStorageInspector {
       emptyShells: [],
       longPaths: [],
       warnings,
-      cloudArchivedCount: 0,
-      cloudSavedBytes: 0,
       ...(aborted ? { aborted: true } : {})
     }
   }
@@ -206,12 +204,9 @@ export class ModStorageInspector {
           isBaseMod,
           flags: {
             duplicate: false,
-            // 已归档骨架本来就只剩白名单文件，不能当空壳清理，否则云端唯一本地锚点也会消失
-            emptyShell: stats.iniCount === 0 && !isBaseMod && !meta.cloudArchived,
+            emptyShell: stats.iniCount === 0 && !isBaseMod,
             longPath: longPathLevel
-          },
-          ...(meta.cloudArchived ? { cloudArchived: true } : {}),
-          ...(meta.cloudArchivedSize !== undefined ? { cloudArchivedSize: meta.cloudArchivedSize } : {})
+          }
         }
 
         mods.push(entry)
@@ -286,15 +281,10 @@ export class ModStorageInspector {
     let totalSize = 0
     let totalFiles = 0
     let enabledModCount = 0
-    let cloudSavedBytes = 0
     for (const m of mods) {
       totalSize += m.sizeBytes
       totalFiles += m.fileCount
       if (m.enabled) enabledModCount++
-      // 只有 archived 才释放了本地空间；local_synced 的本地完整副本仍占盘，不能计入节省
-      if (m.cloudArchived && typeof m.cloudArchivedSize === 'number') {
-        cloudSavedBytes += m.cloudArchivedSize
-      }
     }
 
     return {
@@ -309,9 +299,7 @@ export class ModStorageInspector {
       duplicateGroups,
       emptyShells,
       longPaths,
-      warnings,
-      cloudArchivedCount: mods.filter((m) => m.cloudArchived === true).length,
-      cloudSavedBytes
+      warnings
     }
   }
 
@@ -328,15 +316,15 @@ export class ModStorageInspector {
   private readModMeta(
     modDir: string,
     warnings: string[]
-  ): { modId?: number; explicitBaseMod: boolean; cloudArchived: boolean; cloudArchivedSize?: number } {
+  ): { modId?: number; explicitBaseMod: boolean } {
     const metaPath = path.join(modDir, 'mod.json')
     if (!fs.existsSync(metaPath)) {
-      return { explicitBaseMod: false, cloudArchived: false }
+      return { explicitBaseMod: false }
     }
     try {
       const stat = fs.lstatSync(metaPath)
       if (stat.isSymbolicLink() || !stat.isFile()) {
-        return { explicitBaseMod: false, cloudArchived: false }
+        return { explicitBaseMod: false }
       }
       const raw = fs.readFileSync(metaPath, 'utf8')
       const parsed = JSON.parse(raw)
@@ -350,23 +338,13 @@ export class ModStorageInspector {
         numericId > 0
           ? numericId
           : undefined
-      const cloud = parsed?.cloudArchive
-      const cloudArchived = cloud?.status === 'archived'
-      const rawSize = cloud?.unpackedSize
-      // 只有 archived 骨架才谈得上“已节省体积”；local_synced 本地仍完整占盘
-      const cloudArchivedSize =
-        cloudArchived && typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize >= 0
-          ? rawSize
-          : undefined
       return {
         modId,
-        explicitBaseMod: parsed?.baseMod === true,
-        cloudArchived,
-        cloudArchivedSize
+        explicitBaseMod: parsed?.baseMod === true
       }
     } catch (err: any) {
       warnings.push(`${metaPath}: ${err?.message || String(err)}`)
-      return { explicitBaseMod: false, cloudArchived: false }
+      return { explicitBaseMod: false }
     }
   }
 

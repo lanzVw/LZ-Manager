@@ -4,61 +4,18 @@ import { ConfigStore } from './config-store'
 import { ModEngine } from './mod-engine'
 import { planPresetApply } from './preset-plan'
 import type {
-  CloudErrorCode,
   GamePresets,
   Preset,
   PresetApplyMode,
   PresetApplyResult,
-  PresetArchivedStrategy,
   PresetModRef,
   PresetMutationResult,
   PresetPruneResult,
-  PresetRestoreFailure,
-  PresetsData,
-  RestoreModHandler
+  PresetsData
 } from './types'
 
 const MAX_PRESET_NAME_LENGTH = 60
 const MAX_PRESET_DESCRIPTION_LENGTH = 200
-
-// CloudErrorCode 是纯类型，运行时已被擦除；Record 形式的穷举表让新增错误码时 TS 强制补项，
-// 同时用于校验注入回调抛出的错误对象，避免把任意字符串当成错误码透传给 UI。
-const CLOUD_ERROR_CODES: Record<CloudErrorCode, true> = {
-  CLOUD_NOT_CONFIGURED: true,
-  CLOUD_SECRETS_MISSING: true,
-  CLOUD_SAFE_STORAGE_UNAVAILABLE: true,
-  CLOUD_FIX_RUNNING_CONFLICT: true,
-  CLOUD_MOD_BUSY: true,
-  CLOUD_GAME_RUNNING: true,
-  CLOUD_INVALID_PATH: true,
-  CLOUD_DISK_SPACE_INSUFFICIENT: true,
-  CLOUD_NOTHING_TO_ARCHIVE: true,
-  CLOUD_TOCTOU_MODIFIED: true,
-  CLOUD_WRONG_PASSWORD: true,
-  CLOUD_7ZA_FAILED: true,
-  CLOUD_ARCHIVE_SECURITY_REJECTED: true,
-  CLOUD_SHA256_MISMATCH: true,
-  CLOUD_WEBDAV_AUTH_FAILED: true,
-  CLOUD_WEBDAV_HTTP_ERROR: true,
-  CLOUD_CROSS_ORIGIN_REDIRECT: true,
-  CLOUD_PROXY_UNSUPPORTED: true,
-  CLOUD_MANIFEST_CORRUPTED: true,
-  CLOUD_FS_LOCKED: true,
-  CLOUD_MANUAL_RECOVERY_REQUIRED: true,
-  CLOUD_BASE_MOD_CONFIRM_REQUIRED: true,
-  MOD_CLOUD_ARCHIVED: true,
-  MOD_CLOUD_DELETE_CONFIRM_REQUIRED: true
-}
-
-const isCloudErrorCode = (value: unknown): value is CloudErrorCode =>
-  typeof value === 'string' && Object.prototype.hasOwnProperty.call(CLOUD_ERROR_CODES, value)
-
-// 注入回调既可能返回失败结果，也可能直接抛错；两类载体都按字段名取错误码
-const extractThrownErrorCode = (err: any): CloudErrorCode | undefined => {
-  if (isCloudErrorCode(err?.errorCode)) return err.errorCode
-  if (isCloudErrorCode(err?.code)) return err.code
-  return undefined
-}
 
 const presetRefKey = (characterName: string, modName: string): string =>
   `${characterName}::${modName}`
@@ -66,21 +23,10 @@ const presetRefKey = (characterName: string, modName: string): string =>
 export class PresetEngine {
   private configStore: ConfigStore
   private modEngine: ModEngine
-  private restoreModHandler: RestoreModHandler | null
 
-  // 第三参可选：既有调用方与测试保持两参构造，恢复能力由主进程按需注入
-  constructor(
-    configStore: ConfigStore,
-    modEngine: ModEngine,
-    restoreModHandler?: RestoreModHandler | null
-  ) {
+  constructor(configStore: ConfigStore, modEngine: ModEngine) {
     this.configStore = configStore
     this.modEngine = modEngine
-    this.restoreModHandler = restoreModHandler || null
-  }
-
-  public setRestoreModHandler(handler: RestoreModHandler | null): void {
-    this.restoreModHandler = handler || null
   }
 
   public getGamePresets(gameId: string): Preset[] {
@@ -176,10 +122,7 @@ export class PresetEngine {
       failed: [],
       missing: [],
       mode,
-      message,
-      restored: [],
-      restoreFailed: [],
-      skippedArchived: []
+      message
     }
   }
 
@@ -403,12 +346,9 @@ export class PresetEngine {
   public async applyPreset(
     gameId: string,
     presetId: string,
-    options?: { mode?: PresetApplyMode; archivedStrategy?: PresetArchivedStrategy }
+    options?: { mode?: PresetApplyMode }
   ): Promise<PresetApplyResult> {
     const mode: PresetApplyMode = options && options.mode === 'merge' ? 'merge' : 'replace'
-    // 默认 skip：恢复会触发网络下载，不能在用户没有明确选择时自动发生
-    const archivedStrategy: PresetArchivedStrategy =
-      options && options.archivedStrategy === 'restore-first' ? 'restore-first' : 'skip'
 
     // 根目录缺失时 scanMods 只会返回空表，若继续执行会把"没有 Mod"误判成方案已完全生效
     const modRoot = String(this.modEngine.getModFolderPath() || '')
@@ -423,101 +363,13 @@ export class PresetEngine {
       const modsData = await this.modEngine.scanMods()
       // 预检与执行共用同一份计划，保证界面看到的差异和实际切换不会分叉
       const plan = planPresetApply(target, modsData, mode)
-
-      const restored: PresetModRef[] = []
-      const restoreFailed: PresetRestoreFailure[] = []
-      const skippedArchived: PresetModRef[] = []
-
-      if (plan.archivedToRestore.length > 0) {
-        if (archivedStrategy === 'skip') {
-          skippedArchived.push(...plan.archivedToRestore)
-        } else if (!this.restoreModHandler) {
-          for (const ref of plan.archivedToRestore) {
-            restoreFailed.push({
-              characterName: ref.characterName,
-              modName: ref.modName,
-              error: '云端恢复未配置'
-            })
-          }
-        } else {
-          const handler = this.restoreModHandler
-          // 串行恢复：主进程侧任务本身排队，并发只会放大取消与游戏运行检查的竞争
-          for (const ref of plan.archivedToRestore) {
-            try {
-              const outcome = await handler({
-                gameId,
-                characterName: ref.characterName,
-                modName: ref.modName
-              })
-              if (outcome && outcome.success) {
-                restored.push({
-                  characterName: ref.characterName,
-                  modName: ref.modName,
-                  enabled: true
-                })
-              } else {
-                restoreFailed.push({
-                  characterName: ref.characterName,
-                  modName: ref.modName,
-                  errorCode:
-                    outcome && isCloudErrorCode(outcome.errorCode) ? outcome.errorCode : undefined,
-                  error: (outcome && outcome.error) || '云端恢复失败'
-                })
-              }
-            } catch (err: any) {
-              restoreFailed.push({
-                characterName: ref.characterName,
-                modName: ref.modName,
-                errorCode: extractThrownErrorCode(err),
-                error: err?.message || '云端恢复失败'
-              })
-            }
-          }
-        }
-      }
-
-      let effectivePlan = plan
-      if (restored.length > 0) {
-        // 恢复成功会替换磁盘上的骨架，必须重新扫描重算；失败项保留在首轮结果，不能二次计数
-        const freshModsData = await this.modEngine.scanMods()
-        effectivePlan = planPresetApply(target, freshModsData, mode)
-
-        // 回调可能报成功但磁盘仍是骨架；把它当已恢复会让 success/fullyApplied 误判，
-        // 首轮已入账的失败/跳过项不再重复补偿
-        const accounted = new Set<string>()
-        for (const item of restoreFailed) {
-          accounted.add(presetRefKey(item.characterName, item.modName))
-        }
-        for (const item of skippedArchived) {
-          accounted.add(presetRefKey(item.characterName, item.modName))
-        }
-        for (const ref of effectivePlan.archivedToRestore) {
-          const key = presetRefKey(ref.characterName, ref.modName)
-          if (accounted.has(key)) continue
-          restoreFailed.push({
-            characterName: ref.characterName,
-            modName: ref.modName,
-            error: '恢复后仍为归档骨架'
-          })
-          // restored 必须与磁盘事实一致：该项并未真正落地
-          const restoredIndex = restored.findIndex(
-            (item) => presetRefKey(item.characterName, item.modName) === key
-          )
-          if (restoredIndex >= 0) restored.splice(restoredIndex, 1)
-        }
-      }
-
-      const res = await this.modEngine.applyPresetMods(effectivePlan.tasks)
+      const res = await this.modEngine.applyPresetMods(plan.tasks)
 
       // 应用期间方案可能被删除：Mod 切换结果照常回报，但不能再把 active/lastApplied 写回已消失的方案
       const freshData = this.configStore.getPresets()
       const freshTarget = this.findPreset(freshData, gameId, presetId)
-      // 任一失败/缺失/未恢复/被跳过都意味着方案没有完整还原到目标状态，写回会让界面误报"已生效"
-      const fullyApplied =
-        res.failed.length === 0 &&
-        effectivePlan.missing.length === 0 &&
-        restoreFailed.length === 0 &&
-        skippedArchived.length === 0
+      // missing 引用意味着方案没有完整还原到目标状态，写 lastAppliedAt/activePresetId 会让界面误报"已生效"
+      const fullyApplied = res.failed.length === 0 && plan.missing.length === 0
       if (freshTarget && fullyApplied) {
         freshTarget.lastAppliedAt = new Date().toISOString()
         if (mode === 'replace') {
@@ -527,29 +379,19 @@ export class PresetEngine {
       }
 
       const result: PresetApplyResult = {
-        // 跳过归档项不影响 success（其余 Mod 已按要求切换），但会阻止 fullyApplied
-        success: res.failed.length === 0 && restoreFailed.length === 0,
+        success: res.failed.length === 0,
         applied: res.applied,
         enabled: res.enabled,
         disabled: res.disabled,
         failed: res.failed,
-        missing: effectivePlan.missing,
-        mode,
-        restored,
-        restoreFailed,
-        skippedArchived
+        missing: plan.missing,
+        mode
       }
 
       if (res.failed.length > 0) {
         const first = res.failed[0]
         const reason = first.error ? `: ${first.error}` : ''
         result.message = `方案部分生效：${res.applied} 项成功，${res.failed.length} 项失败（如 ${first.modName}${reason}）`
-      } else if (restoreFailed.length > 0) {
-        const first = restoreFailed[0]
-        const reason = first.error ? `: ${first.error}` : ''
-        result.message = `方案部分生效：${res.applied} 项成功，${restoreFailed.length} 项云端恢复失败（如 ${first.modName}${reason}）`
-      } else if (skippedArchived.length > 0) {
-        result.message = `方案已应用，已跳过 ${skippedArchived.length} 项归档 Mod（未从云端恢复）`
       }
 
       return result

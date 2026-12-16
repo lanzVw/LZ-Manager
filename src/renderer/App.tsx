@@ -9,10 +9,8 @@ import { SettingsPage } from './pages/SettingsPage'
 import { ImportModal } from './components/ImportModal'
 import { Modal } from './components/ui/Modal'
 import { Badge } from './components/ui/Badge'
-import { Button } from './components/ui/Button'
-import { AlertTriangle, UploadCloud } from 'lucide-react'
+import { UploadCloud } from 'lucide-react'
 import { useToast } from './components/ui/Toast'
-import { CloudProvider, cloudErrorOf, useCloud } from './contexts/CloudContext'
 import { migrateModPins } from './utils/pinned-state'
 import { buildToggleRenames } from './utils/mods-patch'
 import { omitUpdateEntry } from './utils/modUpdateFilter'
@@ -28,94 +26,6 @@ function makeIdleRuntime(gameId: string | null): GameRuntimeState {
     ownedProcess: null,
     message: ''
   }
-}
-
-/**
- * 云端恢复人工处理横幅。
- *
- * 只在 CloudProvider 内渲染，靠 useCloud 拿 WAL 待恢复事务；忽略状态只存在本组件内，
- * 不落盘——它只影响本次会话的展示，不该让用户永久看不到未处理的备份。
- */
-function CloudRecoveryBanner() {
-  const { manualRecoveries, retryManualRecovery } = useCloud()
-  const toast = useToast()
-  const [dismissed, setDismissed] = useState<Set<string>>(new Set())
-  const [retryingTxId, setRetryingTxId] = useState<string | null>(null)
-
-  const items = manualRecoveries.filter((item) => !dismissed.has(item.txId))
-  if (items.length === 0) return null
-
-  const handleRetry = async (txId: string) => {
-    setRetryingTxId(txId)
-    try {
-      const res = await retryManualRecovery({ txId })
-      if (!res.ok) {
-        toast.error('自动恢复失败', cloudErrorOf(res))
-        return
-      }
-      if (res.data.recovered) {
-        toast.success('云端恢复已完成', '备份目录已还原为 Mod 目录')
-      } else {
-        toast.warning('无法自动恢复', '当前状态无法自动恢复，请打开目录检查备份')
-      }
-    } catch (err: any) {
-      toast.error('自动恢复异常', err?.message || String(err))
-    } finally {
-      setRetryingTxId(null)
-    }
-  }
-
-  const handleOpenFolder = async (targetPath: string) => {
-    try {
-      const err = await window.lz.openModFolder(targetPath)
-      if (err) toast.error('打开目录失败', String(err))
-    } catch (err: any) {
-      toast.error('打开目录异常', err?.message || String(err))
-    }
-  }
-
-  const handleDismiss = (txId: string) => {
-    setDismissed((prev) => {
-      const next = new Set(prev)
-      next.add(txId)
-      return next
-    })
-  }
-
-  return (
-    <div className="shrink-0 space-y-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2.5 dark:bg-amber-500/[0.12]">
-      {items.map((item) => (
-        <div key={item.txId} className="flex items-center gap-3 text-xs">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <div className="min-w-0 flex-1">
-            <span className="font-medium text-text">云端恢复需要人工处理</span>
-            <span className="ml-2 font-mono text-[11px] text-text-muted">
-              {item.modKey || item.txId.slice(0, 8)}
-            </span>
-            <span className="ml-2 truncate text-[11px] text-text-muted">{item.lastError}</span>
-          </div>
-          <Button
-            size="xs"
-            variant="secondary"
-            loading={retryingTxId === item.txId}
-            onClick={() => handleRetry(item.txId)}
-          >
-            重试自动恢复
-          </Button>
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={() => handleOpenFolder(item.backupDir || item.modDir)}
-          >
-            打开目录
-          </Button>
-          <Button size="xs" variant="ghost" onClick={() => handleDismiss(item.txId)}>
-            忽略
-          </Button>
-        </div>
-      ))}
-    </div>
-  )
 }
 
 export default function App() {
@@ -637,8 +547,7 @@ export default function App() {
   }
 
   return (
-    <CloudProvider gameId={activeGameId || ''}>
-      <div className="h-screen w-screen flex flex-col bg-bg text-text bg-vine-pattern font-sans antialiased overflow-hidden select-none">
+    <div className="h-screen w-screen flex flex-col bg-bg text-text bg-vine-pattern font-sans antialiased overflow-hidden select-none">
       <Header
         activeTab={activeTab}
         setActiveTab={(tab) => {
@@ -658,8 +567,6 @@ export default function App() {
         onLaunchLoader={handleLaunchLoader}
         onReloadMods={handleReloadMods}
       />
-
-      <CloudRecoveryBanner />
 
       <div className="flex-1 flex overflow-hidden">
         {activeTab === 'mods' &&
@@ -832,7 +739,6 @@ export default function App() {
           }}
         />
       )}
-      </div>
-    </CloudProvider>
+    </div>
   )
 }

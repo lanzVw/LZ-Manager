@@ -1,5 +1,4 @@
-import { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, shell, dialog, nativeImage, net, session } from 'electron'
-import crypto from 'crypto'
+import { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, shell, dialog, nativeImage, net } from 'electron'
 import path from 'path'
 import fs from 'fs'
 // 为什么不用 app.getVersion()：直接运行 electron ./dist/main/index.cjs 时它返回 Electron 自身版本
@@ -34,40 +33,10 @@ import {
   GAME_FOREGROUND_PID_MAX_AGE_MS,
   GAME_FOREGROUND_PID_MAX_AGE_SELF_MS
 } from '../core/hotkey-dispatch'
-import { createDefaultCloudArchiveConfig } from '../core/types'
-import type {
-  CloudArchiveConfig,
-  CloudErrorCode,
-  CloudTaskState,
-  GameConfig as CloudGameConfig,
-  PresetApplyMode,
-  PresetApplyResult,
-  PresetChangeReason,
-  WalRecoveryItem
-} from '../core/types'
+import type { PresetApplyMode, PresetChangeReason } from '../core/types'
 import type { ModExclusivityMode } from '../core/types'
-import { getLegacyQaqUserDataDir, getLzUserDataDir, resolveModFixerUserDataDir, resolvePathInsideRoot, toWinLongPath } from '../core/user-paths'
+import { getLegacyQaqUserDataDir, getLzUserDataDir, resolveModFixerUserDataDir } from '../core/user-paths'
 import { migrateLegacyUserData } from './user-data-migration'
-import {
-  CloudArchiveService,
-  type CloudBlobDownloader,
-  type CloudGameContext,
-  type CloudWebDavApi
-} from '../core/cloud-archive-service'
-import { CloudWebDavClient } from '../core/cloud-webdav'
-import {
-  assertSiblingPair,
-  completeTransaction,
-  listPendingTransactions,
-  patchTransaction,
-  readTransaction,
-  recoverPendingTransactions,
-  renameWithRetry
-} from '../core/cloud-wal'
-import { CloudSecretStore } from './cloud-secret-store'
-import { CloudGameWatcher } from './cloud-game-watcher'
-import { createCloudModOps } from './cloud-mod-ops'
-import { sanitizeCloudArchivePatch } from './cloud-config-sanitize'
 import { GameLifecycleService, shouldCleanupGameExitUi } from './game-lifecycle-service'
 import { GameProcessHelperAdapter } from './game-process-helper'
 
@@ -265,254 +234,6 @@ const gameLifecycleService = new GameLifecycleService({
     overlayManager.handleGameExited()
   }
 })
-
-// ---------------------------------------------------------------------------
-// 云端冷归档装配（M3-4b）
-// ---------------------------------------------------------------------------
-
-const cloudSecretStore = new CloudSecretStore()
-// deviceId 是远端清单的三路合并标识。模块初始化时优先取已落盘值，没有才生成进程内回退；
-// 这样首次启用前 testConnection 用的值与 config:updateApp 落盘的值是同一个（单源不变量）。
-const cloudDeviceIdFallback =
-  configStore.getConfig().cloudArchive?.deviceId || crypto.randomUUID()
-let cloudArchiveService!: CloudArchiveService
-
-function getEffectiveCloudConfig(): CloudArchiveConfig {
-  const stored = configStore.getConfig().cloudArchive
-  const merged: CloudArchiveConfig = {
-    ...createDefaultCloudArchiveConfig(cloudDeviceIdFallback),
-    ...(stored || {})
-  }
-  if (!merged.deviceId) merged.deviceId = cloudDeviceIdFallback
-  return merged
-}
-
-/**
- * supportsMove 只在 testConnection 时实测；main 每次新建 client 会让它恒为 false 而走双 PUT。
- * 按“端点 + 根路径”缓存探测结果，键与远端清单位置一致；无缓存时 false 是安全降级。
- */
-const cloudSupportsMoveCache = new Map<string, boolean>()
-
-function cloudEndpointKey(config: CloudArchiveConfig): string {
-  const base = String(config.webdavUrl || '').trim().replace(/\/+$/, '')
-  const root = String(config.remoteBasePath || '')
-    .replace(/\\/g, '/')
-    .replace(/^\/+|\/+$/g, '')
-  return `${base}\0${root}`
-}
-
-/**
- * 每次调用都新建客户端：密码读取与代理策略不跨调用缓存，配置改了立即生效。
- * resolveProxy 注入 Chromium 系统代理/PAC 解析；回环地址由客户端内部跳过。
- */
-function makeCloudWebDavClient(
-  config: CloudArchiveConfig = getEffectiveCloudConfig(),
-  passwordOverride?: string
-): CloudWebDavClient {
-  return new CloudWebDavClient({
-    webdavUrl: config.webdavUrl,
-    backendProfile: config.backendProfile,
-    remoteBasePath: config.remoteBasePath,
-    username: config.username,
-    deviceId: config.deviceId,
-    supportsMove: cloudSupportsMoveCache.get(cloudEndpointKey(config)) === true,
-    getPassword: () => (
-      passwordOverride !== undefined ? passwordOverride : cloudSecretStore.getWebdavPassword()
-    ),
-    uploadLimitKBps: config.uploadLimitKBps,
-    transport: {
-      resolveProxy: (url) => session.defaultSession.resolveProxy(url)
-    }
-  })
-}
-
-const cloudWebDavApi: CloudWebDavApi = {
-  head: (relPath) => makeCloudWebDavClient().head(relPath),
-  getManifest: (gameId) => makeCloudWebDavClient().getManifest(gameId),
-  readManifestWithFallback: (gameId) => makeCloudWebDavClient().readManifestWithFallback(gameId),
-  commitManifestAtomic: (gameId, mutator) => makeCloudWebDavClient().commitManifestAtomic(gameId, mutator),
-  putFile: (relPath, localFile, options) => makeCloudWebDavClient().putFile(relPath, localFile, options),
-  delete: (relPath) => makeCloudWebDavClient().delete(relPath)
-}
-
-const cloudBlobDownloader: CloudBlobDownloader = {
-  downloadFile: (relPath, localFile, onProgress, signal) =>
-    makeCloudWebDavClient().downloadFile(relPath, localFile, onProgress, signal)
-}
-
-function getCloudGameContext(gameId: string): CloudGameContext | null {
-  const game = configStore.getGameById(gameId)
-  if (!game) return null
-  return { game, cloud: getEffectiveCloudConfig(), envRoot: getEnvRootForGame(game) }
-}
-
-function broadcastCloudProgress(task: CloudTaskState): void {
-  try {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cloud:progress', task)
-  } catch (_) {}
-  try {
-    const overlayWin = overlayManager.getWindow()
-    if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('cloud:progress', task)
-  } catch (_) {}
-}
-
-function broadcastCloudStateChanged(payload: {
-  gameId: string
-  reason: 'archived' | 'restored' | 'manifest_pulled' | 'wal_recovered' | 'manual_recovery_needed' | 'remote_deleted'
-  affectedModIds: string[]
-}): void {
-  try {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cloud:stateChanged', payload)
-  } catch (_) {}
-  try {
-    const overlayWin = overlayManager.getWindow()
-    if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('cloud:stateChanged', payload)
-  } catch (_) {}
-}
-
-function handleCloudTaskUpdate(task: CloudTaskState): void {
-  broadcastCloudProgress(task)
-  if (task.phase !== 'completed') return
-  const reason = task.type === 'archive' ? 'archived' : task.type === 'restore' ? 'restored' : 'remote_deleted'
-  broadcastCloudStateChanged({ gameId: task.gameId, reason, affectedModIds: [task.modId] })
-  // 跨游戏任务不触发当前游戏的 F10；切回目标游戏时列表会由 stateChanged 重扫
-  if (configStore.getActiveGame()?.id === task.gameId) {
-    dispatchReloadF10({ applyEchoGuard: false }).catch(() => {})
-  }
-}
-
-/**
- * Mod 写操作成功后 10s 去抖补同步云清单。为什么不在每个写方法里直接 await：
- * 远端请求会拖慢 UI 且离线时必失败，标脏已由引擎写入 mod.json，晚一点同步语义不变。
- */
-const cloudMetaSyncTimers = new Map<string, NodeJS.Timeout>()
-function scheduleCloudMetaSync(gameId: string): void {
-  const cloud = getEffectiveCloudConfig()
-  if (!gameId || !cloud.enabled || !cloud.autoSyncMetaOnChange) return
-  const existing = cloudMetaSyncTimers.get(gameId)
-  if (existing) clearTimeout(existing)
-  const timer = setTimeout(() => {
-    cloudMetaSyncTimers.delete(gameId)
-    // 任务在跑时先不发起同步：syncDirtyMeta 自身会整批延期（循环内也复检），
-    // 这里重排一个周期保证任务结束后自动补上，否则最后一次写入可能再无触发点，
-    // metaDirty 会永久滞留在本地。
-    if (cloudArchiveService.hasRunningCloudTasks()) {
-      scheduleCloudMetaSync(gameId)
-      return
-    }
-    cloudArchiveService.syncDirtyMeta(gameId)
-      .then((result) => {
-        if (result.errors.length > 0) {
-          console.warn('[LZ Main] cloud:syncDirtyMeta 部分失败:', result.errors.length, '项')
-        }
-      })
-      .catch((err: any) => {
-        console.warn('[LZ Main] cloud:syncDirtyMeta failed:', err?.code || err?.message)
-      })
-  }, 10_000)
-  timer.unref?.()
-  cloudMetaSyncTimers.set(gameId, timer)
-}
-
-const cloudGameWatcher = new CloudGameWatcher({
-  listGames: () => {
-    const ids = new Set<string>()
-    const active = configStore.getActiveGame()
-    if (active) ids.add(active.id)
-    for (const task of cloudArchiveService.listTasks()) {
-      if (task.phase !== 'completed' && task.phase !== 'failed' && task.phase !== 'cancelled') {
-        ids.add(task.gameId)
-      }
-    }
-    // 隐藏游戏不会被启动，监测它只会白跑 tasklist
-    return configStore.getConfig().games.filter((game) => ids.has(game.id) && !game.hidden)
-  },
-  hasPendingWork: () => cloudArchiveService.hasRunningCloudTasks(),
-  getCandidateProcessNames: (game) => gameFocusService.getCandidateProcessNames(game),
-  isGameRunning: (processNames) => gameLauncher.isGameRunning(processNames),
-  // 每轮读取配置，设置页切换开关后无需重启动 watcher
-  isPauseEnabled: () => getEffectiveCloudConfig().pauseWhenGameRunning
-})
-
-cloudArchiveService = new CloudArchiveService({
-  getGameContext: getCloudGameContext,
-  webdav: cloudWebDavApi,
-  downloader: cloudBlobDownloader,
-  credentials: {
-    getWebDavPassword: async () => cloudSecretStore.getWebdavPassword(),
-    getArchivePassword: async () => cloudSecretStore.getArchivePassword()
-  },
-  modOps: createCloudModOps({ configStore, persistBridgeManager }),
-  watcher: cloudGameWatcher,
-  isFixRunning: () => isFixRunning,
-  onTaskUpdate: handleCloudTaskUpdate
-})
-cloudArchiveService.refreshManualLocks()
-
-// 预设“先恢复再应用”：只等待任务终态，任务排队/暂停/取消都由服务内部处理
-presetEngine.setRestoreModHandler(async (req) => {
-  try {
-    const taskId = await cloudArchiveService.restore({
-      gameId: req.gameId,
-      characterName: req.characterName,
-      modName: req.modName
-    })
-    const task = await cloudArchiveService.waitForTask(taskId)
-    if (task.phase === 'completed') return { success: true }
-    return {
-      success: false,
-      errorCode: task.errorCode,
-      error: task.errorMessage || `云端恢复未完成（${task.phase}）`
-    }
-  } catch (err: any) {
-    return {
-      success: false,
-      errorCode: typeof err?.code === 'string' ? err.code : undefined,
-      error: err?.message || '云端恢复失败'
-    }
-  }
-})
-
-/**
- * 启动自愈：WAL 是唯一重启依据（没有 queue.json）。先由 WAL 自愈，
- * 再让服务续传已交换但未提交清单的归档事务，最后把人工恢复项广播给两个窗口。
- * 任何一步失败都不能阻断 watcher 启动，否则后续任务永远不会被暂停/恢复调度。
- */
-async function startCloudArchiveRuntime(): Promise<void> {
-  const manualGameIds = new Set<string>()
-  try {
-    const summary = await recoverPendingTransactions()
-    cloudArchiveService.refreshManualLocks()
-    const resumed = await cloudArchiveService.resumeSwappedTransactions()
-    if (resumed.errors.length > 0) {
-      console.warn('[LZ Main] 云归档续传存在失败项:', resumed.errors.length)
-    }
-    for (const item of summary.manual) {
-      if (manualGameIds.has(item.txId)) continue
-      manualGameIds.add(item.txId)
-      broadcastCloudStateChanged({
-        gameId: item.gameId,
-        reason: 'manual_recovery_needed',
-        affectedModIds: [item.modKey]
-      })
-    }
-    // 以落盘后的最终 WAL 为准，补上第一次 recover 未能写入 manual 的条目
-    for (const tx of listPendingTransactions()) {
-      if (tx.phase !== 'needs_manual_recovery' || manualGameIds.has(tx.txId)) continue
-      manualGameIds.add(tx.txId)
-      broadcastCloudStateChanged({
-        gameId: tx.gameId,
-        reason: 'manual_recovery_needed',
-        affectedModIds: [tx.modKey]
-      })
-    }
-  } catch (err: any) {
-    console.error('[LZ Main] 云归档启动自愈失败:', err?.code || err?.message || 'unknown')
-  } finally {
-    cloudGameWatcher.start()
-  }
-}
-
 /**
  * 统一的按键派发闸门：所有会向游戏投递按键的路径都必须经过这里。
  * 1. 游戏未运行时坚决不发按键，彻底杜绝盲发全局按键导致的死循环自激刷新与乱跳项；
@@ -967,8 +688,7 @@ function setupIpc() {
     'activeGameId', 'characterUsage', 'enableOptionAExclusive', 'exclusivityMode',
     'overlayHotkey', 'persistBridgeEnabled', 'persistBridgeCacheSize', 'closeAction',
     'closePromptRemembered',
-    'theme', 'palette', 'characterSectionsByGame',
-    'cloudArchive'
+    'theme', 'palette', 'characterSectionsByGame'
   ])
   const GAME_CONFIG_KEYS = new Set([
     'name', 'shortName', 'description', 'gamePath', 'modFolderPath', 'modLoaderPath', 'officialLauncherPath', 'launchMode', 'launchArgs', 'hidden'
@@ -989,31 +709,12 @@ function setupIpc() {
     if ('hidden' in out && typeof out.hidden !== 'boolean') delete out.hidden
     if ('enableOptionAExclusive' in out && typeof out.enableOptionAExclusive !== 'boolean') delete out.enableOptionAExclusive
     if ('exclusivityMode' in out && !['section', 'character', 'off'].includes(out.exclusivityMode)) delete out.exclusivityMode
-    // cloudArchive 走专用清洗：未知键与密码类字段在这里被丢弃，绝不能让
-    // passwordKeyHint 之类的字段落进 config.json（T1/T2）
-    if ('cloudArchive' in out) {
-      const cloud = sanitizeCloudArchivePatch(out.cloudArchive)
-      if (Object.keys(cloud).length === 0) delete out.cloudArchive
-      else out.cloudArchive = cloud
-    }
     return out
   }
 
   ipcMain.handle('config:get', () => configStore.getConfig())
   ipcMain.handle('config:updateApp', (_, patch: any) => {
     const safe = sanitizePatch(patch, APP_CONFIG_KEYS)
-    // 云归档字段是对象补丁：与现有配置合并后再整体写回，避免只带 enabled 的补丁
-    // 把 webdavUrl 等已保存字段抹掉；缺 deviceId 时复用模块级 fallback，保证与内存态同值
-    if (safe.cloudArchive) {
-      const current = configStore.getConfig().cloudArchive
-      const merged: CloudArchiveConfig = {
-        ...createDefaultCloudArchiveConfig(cloudDeviceIdFallback),
-        ...(current || {}),
-        ...safe.cloudArchive
-      }
-      if (!merged.deviceId) merged.deviceId = cloudDeviceIdFallback
-      safe.cloudArchive = merged
-    }
     if (safe.exclusivityMode !== undefined) {
       safe.enableOptionAExclusive = safe.exclusivityMode !== 'off'
     } else if (safe.enableOptionAExclusive !== undefined) {
@@ -1047,487 +748,6 @@ function setupIpc() {
     }
     return { success: true, config: configStore.getConfig() }
   })
-
-  // -------------------------------------------------------------------------
-  // 云端冷归档 IPC（§6 全部 12 个通道）
-  // -------------------------------------------------------------------------
-
-  // CloudErrorCode 是纯类型；运行时用 Record 穷举表阻止 ENOENT/ECONNRESET 等系统错误码
-  // 被当成云错误码透传给 UI（与 preset-engine 的 CLOUD_ERROR_CODES 同形制）
-  const CLOUD_ERROR_CODE_SET: Record<CloudErrorCode, true> = {
-    CLOUD_NOT_CONFIGURED: true,
-    CLOUD_SECRETS_MISSING: true,
-    CLOUD_SAFE_STORAGE_UNAVAILABLE: true,
-    CLOUD_FIX_RUNNING_CONFLICT: true,
-    CLOUD_MOD_BUSY: true,
-    CLOUD_GAME_RUNNING: true,
-    CLOUD_INVALID_PATH: true,
-    CLOUD_DISK_SPACE_INSUFFICIENT: true,
-    CLOUD_NOTHING_TO_ARCHIVE: true,
-    CLOUD_TOCTOU_MODIFIED: true,
-    CLOUD_WRONG_PASSWORD: true,
-    CLOUD_7ZA_FAILED: true,
-    CLOUD_ARCHIVE_SECURITY_REJECTED: true,
-    CLOUD_SHA256_MISMATCH: true,
-    CLOUD_WEBDAV_AUTH_FAILED: true,
-    CLOUD_WEBDAV_HTTP_ERROR: true,
-    CLOUD_CROSS_ORIGIN_REDIRECT: true,
-    CLOUD_PROXY_UNSUPPORTED: true,
-    CLOUD_MANIFEST_CORRUPTED: true,
-    CLOUD_FS_LOCKED: true,
-    CLOUD_MANUAL_RECOVERY_REQUIRED: true,
-    CLOUD_BASE_MOD_CONFIRM_REQUIRED: true,
-    MOD_CLOUD_ARCHIVED: true,
-    MOD_CLOUD_DELETE_CONFIRM_REQUIRED: true
-  }
-  // 不用泛型箭头函数：当前 babel 语法 lint 会把 <T> 当 JSX 起始标签解析
-  function cloudOk<T>(data: T): { ok: true; data: T } {
-    return { ok: true, data }
-  }
-  const cloudFailure = (err: any) => {
-    const code: CloudErrorCode = typeof err?.code === 'string' &&
-      Object.prototype.hasOwnProperty.call(CLOUD_ERROR_CODE_SET, err.code)
-      ? err.code
-      : 'CLOUD_WEBDAV_HTTP_ERROR'
-    // 只透传 message 与结构化 details；绝不回传错误对象本身（可能带请求参数）
-    const message = typeof err?.message === 'string' && err.message ? err.message : '云归档操作失败'
-    const data = err?.details && typeof err.details === 'object' ? err.details : undefined
-    return data ? { ok: false as const, code, message, data } : { ok: false as const, code, message }
-  }
-  const logCloudFailure = (channel: string, err: any) => {
-    console.error(`[LZ Main] ${channel} failed:`, err?.code || err?.message || 'unknown')
-  }
-
-  /** modId 是唯一的前端寻址键；两段都必须是无分隔符的单级名，防路径注入 */
-  const parseCloudModId = (modId: unknown): { characterName: string; modName: string } | null => {
-    if (typeof modId !== 'string') return null
-    const sep = modId.indexOf('::')
-    if (sep <= 0) return null
-    const characterName = modId.slice(0, sep)
-    const modName = modId.slice(sep + 2)
-    if (!characterName || !modName) return null
-    if (characterName.includes('::') || modName.includes('::')) return null
-    for (const part of [characterName, modName]) {
-      if (part === '.' || part === '..' || /[\\/]/.test(part) || path.isAbsolute(part) || /[\u0000-\u001f]/.test(part)) {
-        return null
-      }
-    }
-    return { characterName, modName }
-  }
-
-  /** 单段 ID 校验：存在、不是 . / ..、不含路径分隔符/盘符前缀与控制字符 */
-  const isSingleSegmentId = (value: unknown): value is string => {
-    if (typeof value !== 'string' || value.length === 0) return false
-    if (value === '.' || value === '..') return false
-    if (/^[A-Za-z]:/.test(value)) return false
-    return !/[\\/\u0000-\u001f]/.test(value)
-  }
-
-  const findGameForModPath = (target: string): CloudGameConfig | null => {
-    if (!target) return null
-    for (const game of configStore.getConfig().games) {
-      if (!game.modFolderPath) continue
-      if (resolvePathInsideRoot(game.modFolderPath, target)) return game
-    }
-    return null
-  }
-
-  const stripDisabledPrefix = (name: string): string => {
-    let base = name
-    while (base.startsWith('DISABLED_')) base = base.slice('DISABLED_'.length)
-    return base
-  }
-
-  type ModCloudArchiveRead =
-    | { state: 'none' }
-    | { state: 'tracked'; cloud: Record<string, any> }
-    | { state: 'unreadable'; error: string }
-
-  const readModCloudArchive = (modFullPath: string): ModCloudArchiveRead => {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(toWinLongPath(path.join(modFullPath, 'mod.json')), 'utf8'))
-      const cloud = parsed && typeof parsed.cloudArchive === 'object' ? parsed.cloudArchive : null
-      return cloud ? { state: 'tracked', cloud } : { state: 'none' }
-    } catch (err: any) {
-      // mod.json 不存在才是“没有云归档”；长路径/占用/半写 JSON 读失败不能当成无云，
-      // 否则删除确认（含云端数据二选一）会被静默绕过
-      if (err?.code === 'ENOENT') return { state: 'none' }
-      return { state: 'unreadable', error: err?.message || String(err) }
-    }
-  }
-
-  /**
-   * 提交远端墓碑并尽力删除 blob；blob 删除失败留给孤儿清理兜底，不阻断本地删除。
-   * 返回清单里是否真有该条目：无条目时墓碑提交是空变更，调用方仍可用本地骨架的
-   * archiveId 清掉遗留 blob，但要把 manifestEntryFound:false 如实透给前端。
-   */
-  const deleteCloudRemoteArchive = async (
-    gameId: string,
-    modKey: string,
-    archiveId?: string
-  ): Promise<boolean> => {
-    const manifestEntryFound = await cloudArchiveService.markDeleted(gameId, modKey)
-    if (!archiveId) return manifestEntryFound
-    try {
-      await makeCloudWebDavClient().delete(`${gameId}/blobs/${archiveId}.7z`)
-    } catch (err: any) {
-      console.warn('[LZ Main] 删除远端归档包失败，可由孤儿清理兜底:', err?.code || err?.message)
-    }
-    return manifestEntryFound
-  }
-
-  const removeLocalModDir = async (
-    game: CloudGameConfig,
-    characterName: string,
-    folderName: string
-  ): Promise<boolean> => {
-    const modRoot = game.modFolderPath || ''
-    const enabled = path.join(modRoot, characterName, folderName)
-    const disabled = path.join(modRoot, characterName, `DISABLED_${folderName}`)
-    const target = fs.existsSync(enabled) ? enabled : disabled
-    if (!fs.existsSync(target)) return true
-    const safe = resolvePathInsideRoot(modRoot, target)
-    if (!safe) {
-      console.warn('[LZ Main] 本地删除 Mod 目录被路径守卫拒绝:', target)
-      return false
-    }
-    const result = await removeModDirectorySafely({
-      modFullPath: safe,
-      modRoot,
-      trashItem: (item) => shell.trashItem(item),
-      allowPermanentFallback: false
-    })
-    if (!result.success) {
-      console.warn('[LZ Main] 本地删除 Mod 目录失败:', result.error || 'unknown')
-    }
-    return result.success
-  }
-
-  ipcMain.handle('cloud:getSecretStatus', async () => {
-    try {
-      return cloudOk(cloudSecretStore.getSecretStatus())
-    } catch (err: any) {
-      logCloudFailure('cloud:getSecretStatus', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:setSecrets', async (_, payload: any) => {
-    try {
-      // 1024 字符足够覆盖长随机口令；超限多半是误贴整段文本，拒绝而不是截断（截断等于静默改密码）
-      const passwordFields = [payload?.webdavPassword, payload?.archivePassword]
-      if (passwordFields.some((value) => typeof value === 'string' && value.length > 1024)) {
-        return cloudFailure({ code: 'CLOUD_SECRETS_MISSING', message: '密码长度超过 1024 字符，已拒绝写入' })
-      }
-      const next: { webdavPassword?: string; archivePassword?: string } = {}
-      if (payload && typeof payload === 'object') {
-        if (typeof payload.webdavPassword === 'string') next.webdavPassword = payload.webdavPassword
-        if (typeof payload.archivePassword === 'string') next.archivePassword = payload.archivePassword
-      }
-      return cloudOk(cloudSecretStore.setSecrets(next))
-    } catch (err: any) {
-      logCloudFailure('cloud:setSecrets', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:testConnection', async (_, payload: any) => {
-    try {
-      const override = sanitizeCloudArchivePatch(payload?.configOverride)
-      const config: CloudArchiveConfig = { ...getEffectiveCloudConfig(), ...override }
-      if (!config.deviceId) config.deviceId = cloudDeviceIdFallback
-      const tempPassword = typeof payload?.tempWebdavPassword === 'string'
-        ? payload.tempWebdavPassword
-        : undefined
-      const client = makeCloudWebDavClient(config, tempPassword)
-      const result = await client.testConnection()
-      // 只有探测成功才缓存；失败保持无缓存（false），后续提交走安全双 PUT
-      if (result.ok) cloudSupportsMoveCache.set(cloudEndpointKey(config), result.supportsMove === true)
-      return cloudOk(result)
-    } catch (err: any) {
-      logCloudFailure('cloud:testConnection', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:archiveMod', async (_, payload: any) => {
-    try {
-      const parsed = parseCloudModId(payload?.modId)
-      if (!parsed || typeof payload?.gameId !== 'string') {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的 Mod 标识' })
-      }
-      // BaseMod 依赖确认由服务在任务 preflight 阶段抛出 CLOUD_BASE_MOD_CONFIRM_REQUIRED，
-      // 错误详情（dependents/namespace）随任务状态提供给队列面板
-      const taskId = await cloudArchiveService.archive({
-        gameId: payload.gameId,
-        characterName: parsed.characterName,
-        modName: parsed.modName,
-        forceReupload: payload.forceReupload === true,
-        confirmBaseModDisable: payload.confirmDisableBaseMod === true
-      })
-      return cloudOk({ taskId })
-    } catch (err: any) {
-      logCloudFailure('cloud:archiveMod', err)
-      // 前端凭 code + data.details 弹 BaseMod 依赖二次确认，确认后带 confirmDisableBaseMod 重发
-      if (err?.details !== undefined) {
-        return cloudFailure({
-          code: err.code,
-          message: err.message,
-          details: { details: err.details }
-        })
-      }
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:restoreMod', async (_, payload: any) => {
-    try {
-      const parsed = parseCloudModId(payload?.modId)
-      if (!parsed || typeof payload?.gameId !== 'string') {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的 Mod 标识' })
-      }
-      const taskId = await cloudArchiveService.restore({
-        gameId: payload.gameId,
-        characterName: parsed.characterName,
-        modName: parsed.modName
-      })
-      return cloudOk({ taskId })
-    } catch (err: any) {
-      logCloudFailure('cloud:restoreMod', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:deleteRemoteArchive', async (_, payload: any) => {
-    try {
-      const parsed = parseCloudModId(payload?.modId)
-      if (!parsed || typeof payload?.gameId !== 'string') {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的 Mod 标识' })
-      }
-      const gameId: string = payload.gameId
-      const modKey = `${parsed.characterName}::${parsed.modName}`
-      const game = configStore.getGameById(gameId)
-      const bareName = stripDisabledPrefix(parsed.modName)
-      const enabledPath = game?.modFolderPath
-        ? path.join(game.modFolderPath, parsed.characterName, bareName)
-        : ''
-      const disabledPath = game?.modFolderPath
-        ? path.join(game.modFolderPath, parsed.characterName, `DISABLED_${bareName}`)
-        : ''
-      // 动作前先避让云锁：墓碑/blob/本地删除都会和交换窗口抢同一目录。
-      // 启用/停用两种形态都查（isModLocked 内部也会剥 DISABLED_），目录缺失时
-      // 仍看 isModBusy——needs_manual_recovery 下 modDir 可能已不存在而 backup 还在。
-      const localDir = enabledPath && fs.existsSync(enabledPath)
-        ? enabledPath
-        : disabledPath && fs.existsSync(disabledPath) ? disabledPath : ''
-      if (
-        (enabledPath && cloudArchiveService.isModLocked(gameId, enabledPath)) ||
-        (disabledPath && cloudArchiveService.isModLocked(gameId, disabledPath)) ||
-        cloudArchiveService.isModBusy(`${parsed.characterName}::${bareName}`)
-      ) {
-        return cloudFailure({ code: 'CLOUD_MOD_BUSY', message: '云任务进行中，暂不能删除归档' })
-      }
-      const manifest = await cloudArchiveService.pullRemoteList(gameId)
-      const entry = manifest.entries[modKey]
-      // 清单已被别处删掉时，本地骨架仍记着 archiveId；用它清掉遗留 blob，
-      // 否则该 .7z 永远没有墓碑引用，只能等孤儿清理
-      let localArchiveId: string | undefined
-      if (localDir) {
-        const localRead = readModCloudArchive(localDir)
-        if (localRead.state === 'tracked' && typeof localRead.cloud.archiveId === 'string') {
-          localArchiveId = localRead.cloud.archiveId
-        } else if (localRead.state === 'unreadable') {
-          console.warn('[LZ Main] 读取本地云归档元数据失败，跳过遗留 blob 清理:', localRead.error)
-        }
-      }
-      const manifestEntryFound = entry !== undefined
-      await deleteCloudRemoteArchive(gameId, modKey, entry?.archiveId || localArchiveId)
-      let localDeleted: boolean | undefined
-      if (payload.deleteLocalSkeleton === true) {
-        // deleted 语义指远端墓碑；本地删除结果单独透出，失败时不能报成整体成功
-        localDeleted = game
-          ? await removeLocalModDir(game, entry?.characterName || parsed.characterName, entry?.folderName || bareName)
-          : false
-      }
-      // 远端墓碑已提交；本地目录仍在时清掉 cloudArchive，
-      // 让残留骨架变成无云归属的普通目录，而不是继续指向已删除的 archiveId
-      if (game?.modFolderPath && localDir && localDeleted !== true) {
-        modEngine.clearCloudArchiveMeta(game.modFolderPath, parsed.characterName, bareName)
-      }
-      broadcastCloudStateChanged({ gameId, reason: 'remote_deleted', affectedModIds: [modKey] })
-      return cloudOk({
-        deleted: true,
-        manifestEntryFound,
-        ...(localDeleted !== undefined ? { localDeleted } : {})
-      })
-    } catch (err: any) {
-      logCloudFailure('cloud:deleteRemoteArchive', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:pullManifest', async (_, payload: any) => {
-    try {
-      if (typeof payload?.gameId !== 'string') {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的游戏 ID' })
-      }
-      const createSkeletons = payload?.createSkeletons !== false
-      const result = await cloudArchiveService.rebuildIndexFromRemote(payload.gameId, { createSkeletons })
-      const manifest = await cloudArchiveService.pullRemoteList(payload.gameId)
-      const affected = [...result.created, ...result.linked]
-      broadcastCloudStateChanged({ gameId: payload.gameId, reason: 'manifest_pulled', affectedModIds: affected })
-      return cloudOk({
-        added: result.created.length,
-        linked: result.linked.length,
-        conflicts: result.conflicts,
-        revision: manifest.revision
-      })
-    } catch (err: any) {
-      logCloudFailure('cloud:pullManifest', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:syncDirtyMeta', async (_, payload: any) => {
-    try {
-      if (!isSingleSegmentId(payload?.gameId) || !configStore.getGameById(payload.gameId)) {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的游戏 ID' })
-      }
-      if (!getEffectiveCloudConfig().enabled) {
-        return cloudFailure({ code: 'CLOUD_NOT_CONFIGURED', message: '云归档未启用' })
-      }
-      const result = await cloudArchiveService.syncDirtyMeta(payload.gameId)
-      // errors 即使为空也透出，M4 可按稳定形状渲染逐项失败
-      return cloudOk({ syncedCount: result.syncedCount, errors: result.errors })
-    } catch (err: any) {
-      logCloudFailure('cloud:syncDirtyMeta', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:cleanupOrphanBlobs', async (_, payload: any) => {
-    try {
-      // gameId 会拼进远端路径，必须按单段校验，不能只判断“是字符串”
-      if (!isSingleSegmentId(payload?.gameId)) {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的游戏 ID' })
-      }
-      if (!configStore.getGameById(payload.gameId)) {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的游戏 ID' })
-      }
-      if (!getEffectiveCloudConfig().enabled) {
-        return cloudFailure({ code: 'CLOUD_NOT_CONFIGURED', message: '云归档未启用' })
-      }
-      // 有活跃任务时直接拒绝：上传中的 blob 还没写进清单、WAL 也可能尚未落盘，
-      // 此刻扫描会把它当孤儿删掉。ignoreGraceWindow 只放宽时间窗，不能绕过本守卫。
-      if (cloudArchiveService.hasRunningCloudTasks()) {
-        return cloudFailure({ code: 'CLOUD_MOD_BUSY', message: '云任务进行中，暂不能清理孤儿包' })
-      }
-      const walArchiveIds = listPendingTransactions()
-        .map((tx) => tx.archiveId)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
-      const result = await makeCloudWebDavClient().cleanupOrphanBlobs({
-        gameId: payload.gameId,
-        dryRun: payload.dryRun === true,
-        ignoreGraceWindow: payload.ignoreGraceWindow === true,
-        walArchiveIds
-      })
-      return cloudOk(result)
-    } catch (err: any) {
-      logCloudFailure('cloud:cleanupOrphanBlobs', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:retryManualRecovery', async (_, payload: any) => {
-    try {
-      if (typeof payload?.txId !== 'string') {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的 WAL 事务 ID' })
-      }
-      const tx = readTransaction(payload.txId)
-      if (!tx || tx.phase !== 'needs_manual_recovery') return cloudOk({ recovered: false })
-      const modExists = fs.existsSync(toWinLongPath(tx.modDir))
-      const backupExists = fs.existsSync(toWinLongPath(tx.backupDir))
-      // 只有“原目录缺失、备份仍在”才是可自动恢复的现场；其它形态交给人工处理，
-      // 绝不在备份状态不明时动 modDir/backupDir（§4.3.3 绝不删除 backupDir）
-      if (modExists || !backupExists) return cloudOk({ recovered: false })
-      // 复用 WAL 的兄弟路径约束：即使 tx 文件被外部改坏，也不允许 rename/rm 指向任意目录
-      assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
-      await renameWithRetry(tx.backupDir, tx.modDir)
-      await fs.promises.rm(toWinLongPath(tx.stageDir), { recursive: true, force: true }).catch(() => {})
-      patchTransaction(tx.txId, { phase: 'swapped', lastError: undefined })
-      await completeTransaction(tx.txId)
-      cloudArchiveService.refreshManualLocks()
-      broadcastCloudStateChanged({ gameId: tx.gameId, reason: 'wal_recovered', affectedModIds: [tx.modKey] })
-      return cloudOk({ recovered: true })
-    } catch (err: any) {
-      logCloudFailure('cloud:retryManualRecovery', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:getQueueState', async (_, payload: any) => {
-    try {
-      const gameId = typeof payload?.gameId === 'string' ? payload.gameId : undefined
-      const manualRecoveries: WalRecoveryItem[] = listPendingTransactions()
-        .filter((tx) => tx.phase === 'needs_manual_recovery')
-        .map((tx) => ({
-          txId: tx.txId,
-          gameId: tx.gameId,
-          modKey: tx.modKey,
-          modDir: tx.modDir,
-          backupDir: tx.backupDir,
-          type: tx.type,
-          lastError: tx.lastError || '目录交换状态异常，需要人工恢复',
-          createdAt: tx.createdAt
-        }))
-      return cloudOk({
-        pausedByGame: cloudGameWatcher.getSnapshot().pausedByGame,
-        // details 是 IPC 层增强：CloudTaskState 本体不含依赖清单（如 BaseMod dependents），
-        // 仅失败任务从服务侧按 taskId 取回，正常任务为 undefined
-        tasks: cloudArchiveService.listTasks(gameId).map((task) => ({
-          ...task,
-          details: cloudArchiveService.getTaskErrorDetails(task.taskId) ?? undefined
-        })),
-        manualRecoveries
-      })
-    } catch (err: any) {
-      logCloudFailure('cloud:getQueueState', err)
-      return cloudFailure(err)
-    }
-  })
-
-  ipcMain.handle('cloud:cancelTask', async (_, payload: any) => {
-    try {
-      if (typeof payload?.taskId !== 'string') {
-        return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的任务 ID' })
-      }
-      return cloudOk({ cancelled: cloudArchiveService.cancelTask(payload.taskId) })
-    } catch (err: any) {
-      logCloudFailure('cloud:cancelTask', err)
-      return cloudFailure(err)
-    }
-  })
-
-  // 云占用 → Mod 写 IPC 的统一拒绝形状（T22）
-  const cloudModBusy = () => ({
-    success: false as const,
-    errorCode: 'CLOUD_MOD_BUSY' as CloudErrorCode,
-    error: '该 Mod 正在进行云端归档/恢复操作，请稍后再试'
-  })
-  const isPathLockedByCloud = (target: string): boolean => {
-    const game = findGameForModPath(target)
-    return !!game && cloudArchiveService.isModLocked(game.id, target)
-  }
-  /** 文件类入参（.ini / 图片）按前两级目录还原 Mod 根，再查同一把锁 */
-  const isFileInLockedMod = (filePath: string): boolean => {
-    const game = findGameForModPath(filePath)
-    if (!game || !game.modFolderPath) return false
-    const rel = path.relative(path.resolve(game.modFolderPath), path.resolve(filePath))
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
-    const parts = rel.split(path.sep)
-    if (parts.length < 2) return false
-    return cloudArchiveService.isModLocked(game.id, path.join(game.modFolderPath, parts[0], parts[1]))
-  }
 
   // Persist Bridge (Mod 设定数值记忆与保留)
   ipcMain.handle('persist:getInfo', (_, modFullPath: string) => {
@@ -1667,10 +887,6 @@ function setupIpc() {
       if (!safeModPath || !fs.existsSync(safeModPath)) {
         return { success: false, error: 'Mod 目录不存在或超出 Mods 根目录' }
       }
-      // persist 写变量会改 Mod 目录内的状态文件；交换窗口内写入会落到将被移走的目录
-      if (cloudArchiveService.isModLocked(g.id, safeModPath)) {
-        return { success: false, error: '云端归档任务进行中，请稍后再试' }
-      }
       const res = persistBridgeManager.updateModVariable(envRoot, g.modFolderPath, safeModPath, varName, value, targetNamespace)
       if (!res.success) return res
 
@@ -1706,14 +922,7 @@ function setupIpc() {
       const g = configStore.getActiveGame()
       if (!g) return { success: false, resetCount: 0, error: '未选择游戏' }
       const envRoot = getEnvRootForGame(g)
-      const safeModPath = modEngine.resolvePathInsideModRoot(modFullPath)
-      if (!safeModPath || !fs.existsSync(safeModPath)) {
-        return { success: false, resetCount: 0, error: 'Mod 目录不存在或超出 Mods 根目录' }
-      }
-      if (cloudArchiveService.isModLocked(g.id, safeModPath)) {
-        return { success: false, resetCount: 0, error: '云端归档任务进行中，请稍后再试' }
-      }
-      const res = persistBridgeManager.resetModVariables(envRoot, g.modFolderPath, safeModPath)
+      const res = persistBridgeManager.resetModVariables(envRoot, g.modFolderPath, modFullPath)
       if (!res.success) return res
       const live = await applyPersistLiveValue(
         envRoot,
@@ -1756,10 +965,6 @@ function setupIpc() {
     if (!safeDir || !fs.existsSync(safeDir)) {
       return { success: false, error: 'Mod 目录不存在或超出 Mods 根目录', restoredCount: 0 }
     }
-    // 重置 ini 会直接回写 Mod 目录；云任务磁盘阶段必须互斥
-    if (cloudArchiveService.isModLocked(g.id, safeDir)) {
-      return { success: false, error: '云端归档任务进行中，请稍后再试', restoredCount: 0 }
-    }
 
     const restoredCount = modEngine.restorePersistBakFiles(safeDir)
     if (restoredCount > 0) {
@@ -1778,10 +983,6 @@ function setupIpc() {
   const handleResetCharacterIni = async (characterName: string) => {
     const g = configStore.getActiveGame()
     if (!g || !g.modFolderPath) return { success: false, error: '未选择游戏或 Mods 路径未配置', restoredCount: 0 }
-    // 按角色批量回写不可按单个 Mod 判定，用游戏级磁盘阶段互斥
-    if (cloudArchiveService.hasRunningDiskTaskForGame(g.id)) {
-      return { success: false, error: '云端归档任务进行中，请稍后再试', restoredCount: 0 }
-    }
     const safeChar = modEngine.sanitizePathSegment(characterName)
     if (!safeChar) return { success: false, error: '无效的角色名', restoredCount: 0 }
     const charDir = modEngine.resolvePathInsideModRoot(path.join(g.modFolderPath, safeChar))
@@ -1873,10 +1074,6 @@ function setupIpc() {
     if (!safeDir || !fs.existsSync(safeDir)) {
       return { success: false, error: 'Mod 目录不存在或超出 Mods 根目录' }
     }
-    // 单 Mod 回滚与云任务双向互斥：交换窗口内写 ini 会改到将被移走的目录
-    if (cloudArchiveService.isModLocked(g.id, safeDir)) {
-      return { success: false, error: '云端归档任务进行中，请稍后再试' }
-    }
     isFixRunning = true
     try {
       const isWuwa = g.id === 'wuwa'
@@ -1952,10 +1149,6 @@ function setupIpc() {
     if (!g || !g.modFolderPath || !fs.existsSync(g.modFolderPath)) {
       return { success: false, error: 'Mods 路径未设置或不存在，请先在设置中配置' }
     }
-    // 全量修复会遍历整棵 Mods 目录，云任务磁盘阶段必须互斥
-    if (cloudArchiveService.hasRunningDiskTaskForGame(g.id)) {
-      return { success: false, error: '云端归档任务进行中，请稍后再试' }
-    }
     const mode = options?.mode === 'external' ? 'external' : 'builtin'
     isFixRunning = true
     try {
@@ -1992,9 +1185,6 @@ function setupIpc() {
     const g = configStore.getActiveGame()
     if (!g || !g.modFolderPath || !fs.existsSync(g.modFolderPath)) {
       return { success: false, error: 'Mods 路径未设置或不存在，请先在设置中配置' }
-    }
-    if (cloudArchiveService.hasRunningDiskTaskForGame(g.id)) {
-      return { success: false, error: '云端归档任务进行中，请稍后再试' }
     }
     const safeChar = modEngine.sanitizePathSegment(payload?.characterName)
     if (!safeChar) return { success: false, error: '角色名称无效' }
@@ -2057,9 +1247,6 @@ function setupIpc() {
         success: false,
         error: `Mod 目录不存在或超出 Mods 根目录: ${payload?.modName || targetModPath}`
       }
-    }
-    if (cloudArchiveService.isModLocked(g.id, safeDir)) {
-      return { success: false, error: '云端归档任务进行中，请稍后再试' }
     }
     const mode = payload?.mode === 'external' ? 'external' : 'builtin'
     isFixRunning = true
@@ -2201,21 +1388,17 @@ function setupIpc() {
   ipcMain.handle('mods:openCharacterFolder', (_, charName: string) => {
     const g = configStore.getActiveGame()
     if (!g || !g.modFolderPath) return { success: false, error: '未选择游戏或未配置Mod路径' }
-    // normalizeCharacterName 对未知名原样返回，必须再消毒并校验是否仍在 Mods 根内，
-    // 否则渲染进程传 "../.." 就能让主进程创建/打开盘上任意目录
-    const canonicalName = modEngine.sanitizePathSegment(normalizeCharacterName(charName, g.id))
-    if (!canonicalName) return { success: false, error: '无效的角色名称' }
-    const safeCharPath = resolvePathInsideRoot(g.modFolderPath, path.join(g.modFolderPath, canonicalName))
-    if (!safeCharPath) return { success: false, error: '非法角色目录路径' }
-    if (!fs.existsSync(safeCharPath)) {
+    const canonicalName = normalizeCharacterName(charName, g.id)
+    const charPath = path.join(g.modFolderPath, canonicalName)
+    if (!fs.existsSync(charPath)) {
       try {
-        fs.mkdirSync(safeCharPath, { recursive: true })
+        fs.mkdirSync(charPath, { recursive: true })
       } catch (err: any) {
         return { success: false, error: err.message }
       }
     }
-    shell.openPath(safeCharPath)
-    return { success: true, path: safeCharPath }
+    shell.openPath(charPath)
+    return { success: true, path: charPath }
   })
 
   ipcMain.handle('characters:getAvatars', (_, gameId?: string) => {
@@ -2266,15 +1449,6 @@ function setupIpc() {
   ipcMain.handle('mods:toggle', async (_, charName: string, modName: string, enabled: boolean, options?: { force?: boolean }) => {
     const g = configStore.getActiveGame()
     if (g) modEngine.setModFolderPath(g.modFolderPath)
-
-    // 云任务期间目录可能正被交换或瘦身，任何本地改名都必须让路
-    if (g?.modFolderPath) {
-      const enabledPath = path.join(g.modFolderPath, charName, modName)
-      const disabledPath = path.join(g.modFolderPath, charName, `DISABLED_${modName}`)
-      if (cloudArchiveService.isModLocked(g.id, enabledPath) || cloudArchiveService.isModLocked(g.id, disabledPath)) {
-        return cloudModBusy()
-      }
-    }
 
     // 停用基底 Mod 前先确认依赖；force 由渲染层的二次确认弹窗传入
     if (!enabled && options?.force !== true) {
@@ -2340,7 +1514,6 @@ function setupIpc() {
   ipcMain.handle('baseMod:setShaderCache', (_, modFullPath: string, enabled: boolean) => {
     const g = configStore.getActiveGame()
     if (!g) return { success: false, error: '未选择游戏' }
-    if (isPathLockedByCloud(modFullPath)) return cloudModBusy()
     modEngine.setModFolderPath(g.modFolderPath)
     return modEngine.setShaderCacheEnabled(modFullPath, enabled === true)
   })
@@ -2381,19 +1554,11 @@ function setupIpc() {
   })
 
   ipcMain.handle('mods:saveMetadata', (_, modFullPath: string, metadata: any) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      console.warn('[LZ Main] cloud busy: mods:saveMetadata')
-      return false
-    }
-    const success = modEngine.saveModMetadata(modFullPath, metadata)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return modEngine.saveModMetadata(modFullPath, metadata)
   })
 
   ipcMain.handle('mods:setBroken', (_, modFullPath: string, isBroken: boolean, reason?: string) => {
-    if (isPathLockedByCloud(modFullPath)) return cloudModBusy()
     const success = modEngine.setModBrokenStatus(modFullPath, isBroken, reason)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
     return { success }
   })
 
@@ -2406,49 +1571,23 @@ function setupIpc() {
   })
 
   ipcMain.handle('mods:openFolder', (_, modFullPath: string) => {
-    // 渲染进程可以传任意字符串；只放行任一游戏 Mods 目录内部的路径，
-    // 否则 shell.openPath 会变成打开磁盘任意位置（甚至可执行文件）的入口
-    const game = findGameForModPath(modFullPath)
-    const safePath = game ? resolvePathInsideRoot(game.modFolderPath, modFullPath) : null
-    if (!safePath) {
-      console.warn('[LZ Main] mods:openFolder rejected')
-      return '拒绝打开：路径不在任何游戏的 Mods 目录内'
-    }
-    return shell.openPath(safePath)
+    return shell.openPath(modFullPath)
   })
 
   ipcMain.handle('mods:setAsCover', (_, modFullPath: string, imagePath: string) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      console.warn('[LZ Main] cloud busy: mods:setAsCover')
-      return false
-    }
-    const success = modEngine.setAsCoverImage(modFullPath, imagePath)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return modEngine.setAsCoverImage(modFullPath, imagePath)
   })
 
   ipcMain.handle('mods:clearCover', (_, modFullPath: string) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      console.warn('[LZ Main] cloud busy: mods:clearCover')
-      return false
-    }
-    const success = modEngine.clearCoverImage(modFullPath)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return modEngine.clearCoverImage(modFullPath)
   })
 
   ipcMain.handle('mods:rename', (_, modFullPath: string, newName: string) => {
-    if (isPathLockedByCloud(modFullPath)) return cloudModBusy()
-    const res = modEngine.renameMod(modFullPath, newName)
-    if (res.success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return res
+    return modEngine.renameMod(modFullPath, newName)
   })
 
   ipcMain.handle('mods:restoreOriginalName', (_, modFullPath: string) => {
-    if (isPathLockedByCloud(modFullPath)) return cloudModBusy()
-    const res = modEngine.restoreOriginalModName(modFullPath)
-    if (res.success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return res
+    return modEngine.restoreOriginalModName(modFullPath)
   })
 
   // 复用已有的在线翻译（Google GTX + MyMemory 兜底），只返回译名供用户确认，不落盘
@@ -2466,13 +1605,7 @@ function setupIpc() {
   })
 
   ipcMain.handle('mods:saveCoverFromData', (_, modFullPath: string, dataUrl: string) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      console.warn('[LZ Main] cloud busy: mods:saveCoverFromData')
-      return false
-    }
-    const success = modEngine.saveCoverFromDataUrl(modFullPath, dataUrl)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return modEngine.saveCoverFromDataUrl(modFullPath, dataUrl)
   })
 
   ipcMain.handle('mods:hasCoverBackup', (_, modFullPath: string) => {
@@ -2480,123 +1613,18 @@ function setupIpc() {
   })
 
   ipcMain.handle('mods:rollbackCover', (_, modFullPath: string) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      console.warn('[LZ Main] cloud busy: mods:rollbackCover')
-      return false
-    }
-    const success = modEngine.rollbackCover(modFullPath)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return modEngine.rollbackCover(modFullPath)
   })
 
   ipcMain.handle('mods:deleteImage', (_, imagePath: string) => {
-    if (isFileInLockedMod(imagePath)) {
-      console.warn('[LZ Main] cloud busy: mods:deleteImage')
-      return false
-    }
-    const success = modEngine.deleteModImage(imagePath)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return modEngine.deleteModImage(imagePath)
   })
 
-  // 删除含云端归档的 Mod：缺省必须二选一确认（§4.4.6 / §8.3 方案 A）
-  const normalizeCloudDeleteMode = (value: unknown): 'local_only' | 'local_and_remote' | null => {
-    // 只认 v5 方案 §4.4.6 / §8.3 的 snake_case 拼写；M4 必须按文档值传参，
-    // 其它写法一律视为“未确认”重新弹窗，避免两套拼写长期并存
-    if (value === 'local_only' || value === 'local_and_remote') return value
-    return null
-  }
-  /**
-   * 删除前的本地根守卫预检：必须先于云拦截/远端删除执行，
-   * 否则会出现“远端墓碑已提交、本地却被根守卫拒绝”的不一致。
-   */
-  const resolveDeleteTarget = (
-    modFullPath: string
-  ): { game: CloudGameConfig; target: string } | { error: { success: false; error: string } } => {
-    const game = findGameForModPath(modFullPath)
-    if (!game || !game.modFolderPath) {
-      return { error: { success: false, error: 'Mod 目录不属于任何已配置游戏' } }
-    }
-    const target = resolvePathInsideRoot(game.modFolderPath, modFullPath)
-    if (!target || !fs.existsSync(target)) {
-      return { error: { success: false, error: 'Mod 目录不存在或超出 Mods 根目录' } }
-    }
-    const rel = path.relative(path.resolve(game.modFolderPath), path.resolve(target))
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.split(/[\\/]/).length < 2) {
-      return { error: { success: false, error: '非法删除路径：无法直接删除角色分类目录或根目录' } }
-    }
-    try {
-      const stat = fs.lstatSync(target)
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        return { error: { success: false, error: '非法删除目标：仅允许移除普通 Mod 目录' } }
-      }
-    } catch (err: any) {
-      return { error: { success: false, error: err?.message || '读取模组目录信息失败' } }
-    }
-    return { game, target }
-  }
-
-  const cloudAwareDeleteBlock = async (
-    modFullPath: string,
-    options?: { cloudDeleteMode?: string }
-  ): Promise<Record<string, unknown> | null> => {
-    const game = findGameForModPath(modFullPath)
-    if (game && cloudArchiveService.isModLocked(game.id, modFullPath)) return cloudModBusy()
-    // 非游戏目录交给 removeModDirectorySafely 的根守卫拒绝，不在这里读取任意路径
-    if (!game) return null
-    const read = readModCloudArchive(modFullPath)
-    const mode = normalizeCloudDeleteMode(options?.cloudDeleteMode)
-    if (read.state === 'unreadable') {
-      // mod.json 损坏不能把删除彻底堵死：用户已确认口径就按口径执行。
-      // local_only 只删本地，必须放行，否则确认后仍被拦截会形成永远删不掉的死循环；
-      // local_and_remote 继续走既有远端删除流程（那里对 unreadable 只告警并跳过 localArchiveId）；
-      // 只有口径缺失/非法时才 fail-closed 要求确认。
-      if (!mode) {
-        return {
-          success: false,
-          errorCode: 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED',
-          needsCloudConfirm: true,
-          error: '无法读取 Mod 元数据，请确认是否同步删除云端数据'
-        }
-      }
-      if (mode === 'local_only') return null
-      // local_and_remote 落到下面：没有本地 archiveId，按清单条目删远端
-    }
-    if (read.state === 'none') return null
-    const cloud = read.state === 'tracked' ? read.cloud : {}
-    if (!mode) {
-      return {
-        success: false,
-        errorCode: 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED',
-        needsCloudConfirm: true,
-        error: '该 Mod 已关联云端归档，请确认是否同步删除云端数据'
-      }
-    }
-    if (mode !== 'local_and_remote') return null
-    const characterName = path.basename(path.dirname(modFullPath))
-    const folderName = stripDisabledPrefix(path.basename(modFullPath))
-    const modKey = `${characterName}::${folderName}`
-    try {
-      await deleteCloudRemoteArchive(game.id, modKey, typeof cloud.archiveId === 'string' ? cloud.archiveId : undefined)
-    } catch (err: any) {
-      return {
-        success: false,
-        errorCode: typeof err?.code === 'string' ? err.code : 'CLOUD_WEBDAV_HTTP_ERROR',
-        error: err?.message || '删除云端归档失败'
-      }
-    }
-    broadcastCloudStateChanged({ gameId: game.id, reason: 'remote_deleted', affectedModIds: [modKey] })
-    return null
-  }
-
-  ipcMain.handle('mods:delete', async (_, modFullPath: string, options?: { cloudDeleteMode?: string }) => {
-    const resolved = resolveDeleteTarget(modFullPath)
-    if ('error' in resolved) return resolved.error
-    const blocked = await cloudAwareDeleteBlock(resolved.target, options)
-    if (blocked) return blocked
+  ipcMain.handle('mods:delete', async (_, modFullPath: string) => {
+    const g = configStore.getActiveGame()
     return removeModDirectorySafely({
-      modFullPath: resolved.target,
-      modRoot: resolved.game.modFolderPath,
+      modFullPath,
+      modRoot: g?.modFolderPath || '',
       trashItem: (target) => shell.trashItem(target),
       allowPermanentFallback: true,
       removeDir: (target) => {
@@ -2607,24 +1635,19 @@ function setupIpc() {
   })
 
   // 仅移入回收站：失败绝不回退永久删除
-  ipcMain.handle('mods:trash', async (_, modFullPath: string, options?: { cloudDeleteMode?: string }) => {
-    const resolved = resolveDeleteTarget(modFullPath)
-    if ('error' in resolved) return resolved.error
-    const blocked = await cloudAwareDeleteBlock(resolved.target, options)
-    if (blocked) return blocked
+  ipcMain.handle('mods:trash', async (_, modFullPath: string) => {
+    const g = configStore.getActiveGame()
     return removeModDirectorySafely({
-      modFullPath: resolved.target,
-      modRoot: resolved.game.modFolderPath,
+      modFullPath,
+      modRoot: g?.modFolderPath || '',
       trashItem: (target) => shell.trashItem(target),
       allowPermanentFallback: false
     })
   })
 
   ipcMain.handle('mods:moveToCharacter', async (_, modFullPath: string, targetCharacterName: string) => {
-    if (isPathLockedByCloud(modFullPath)) return cloudModBusy()
     const res = await modEngine.moveModToCharacter(modFullPath, targetCharacterName)
     if (res.success) {
-      scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
       dispatchReloadF10({ applyEchoGuard: false }).catch(() => {})
     }
     return res
@@ -2635,32 +1658,15 @@ function setupIpc() {
   })
 
   ipcMain.handle('mods:saveIni', (_, iniPath: string, content: string) => {
-    if (isFileInLockedMod(iniPath)) {
-      console.warn('[LZ Main] cloud busy: mods:saveIni')
-      return false
-    }
-    const success = modEngine.saveIniFile(iniPath, content)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return modEngine.saveIniFile(iniPath, content)
   })
 
   ipcMain.handle('mods:translateConfig', async (_, modFullPath: string) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      // 翻译结果无错误字段；返回空结果并留日志，避免给正在交换的目录扫 ini
-      console.warn('[LZ Main] mods:translateConfig 被云任务互斥拦截')
-      return { variableAliases: {}, hotkeyTranslations: {}, valueLabels: {} }
-    }
     return autoTranslateModConfig(modFullPath, { forceCloud: true })
   })
 
   ipcMain.handle('mods:setVariableAlias', (_, modFullPath: string, varName: string, alias: string) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      console.warn('[LZ Main] cloud busy: mods:setVariableAlias')
-      return false
-    }
-    const success = saveCustomVariableAlias(modFullPath, varName, alias)
-    if (success) scheduleCloudMetaSync(configStore.getActiveGame()?.id || '')
-    return success
+    return saveCustomVariableAlias(modFullPath, varName, alias)
   })
 
   ipcMain.handle('mods:storageReport', async () => {
@@ -2696,20 +1702,6 @@ function setupIpc() {
   })
 
   ipcMain.handle('conflicts:resolve', async (_, characterName: string, keepModName: string, conflictingModNames: string[]) => {
-    const g = configStore.getActiveGame()
-    if (g) {
-      // 解决冲突是批量改名：保留项要启用、冲突项要停用，任一路径被云任务/人工恢复锁定都不能动
-      const safeChar = modEngine.sanitizePathSegment(characterName)
-      const names = [keepModName, ...conflictingModNames]
-      const locked = safeChar && names.some((name) => {
-        const safeMod = modEngine.sanitizePathSegment(name)
-        return !!safeMod && isPathLockedByCloud(path.join(g.modFolderPath, safeChar, safeMod))
-      })
-      if (locked) {
-        console.warn('[LZ Main] cloud busy: conflicts:resolve')
-        return { success: false, disabledCount: 0 }
-      }
-    }
     const res = await modEngine.resolveConflicts(characterName, keepModName, conflictingModNames)
     if (res.success) {
       dispatchReloadF10({ applyEchoGuard: false }).catch(() => {})
@@ -2758,14 +1750,6 @@ function setupIpc() {
 
   ipcMain.handle('mods:importArchive', async (_, params: any) => {
     const g = configStore.getActiveGame()
-    // 导入会向 Mods 根写入新目录；云任务正在磁盘态时拒绝，避免与交换窗口交错
-    if (g && cloudArchiveService.hasRunningDiskTaskForGame(g.id)) {
-      return {
-        success: false,
-        errorCode: 'CLOUD_MOD_BUSY',
-        error: '云端归档任务进行中，请稍后再试'
-      }
-    }
     const res = await importEngine.importArchive({
       ...params,
       modFolderPath: g ? g.modFolderPath : ''
@@ -2788,19 +1772,15 @@ function setupIpc() {
     return out
   }
 
-  const presetApplyError = (mode: PresetApplyMode, message: string): PresetApplyResult => ({
+  const presetApplyError = (mode: PresetApplyMode, message: string) => ({
     success: false,
     applied: 0,
     enabled: 0,
     disabled: 0,
-    failed: [],
-    missing: [],
+    failed: [] as Array<{ characterName: string; modName: string; error?: string }>,
+    missing: [] as Array<{ characterName: string; modName: string; enabled: boolean }>,
     mode,
-    message,
-    // 渲染层按 PresetApplyResult 必填字段读取；前置失败没有进入恢复阶段，三组都给空数组
-    restored: [],
-    restoreFailed: [],
-    skippedArchived: []
+    message
   })
 
   ipcMain.handle('presets:get', () => {
@@ -2860,23 +1840,16 @@ function setupIpc() {
     return res
   })
 
-  ipcMain.handle('presets:apply', async (_, presetId: string, options?: { mode?: PresetApplyMode; archivedStrategy?: 'restore-first' | 'skip' }) => {
+  ipcMain.handle('presets:apply', async (_, presetId: string, options?: { mode?: PresetApplyMode }) => {
     const mode: PresetApplyMode = options?.mode === 'merge' ? 'merge' : 'replace'
-    // 默认 skip：云端恢复会触发网络下载，用户没明确选择就不能自动发生
-    const archivedStrategy: 'restore-first' | 'skip' =
-      options?.archivedStrategy === 'restore-first' ? 'restore-first' : 'skip'
     if (presetApplyInFlight) return presetApplyError(mode, '正在应用其他方案，请稍候')
     if (!isNonEmptyId(presetId)) return presetApplyError(mode, '无效的方案 ID')
     const g = configStore.getActiveGame()
     if (!g) return presetApplyError(mode, '未选择任何有效游戏')
-    // 方案应用是批量改名；云任务处于磁盘阶段时强行交错会产生半失败目录
-    if (cloudArchiveService.hasRunningDiskTaskForGame(g.id)) {
-      return presetApplyError(mode, '云端归档任务进行中，请稍后再试')
-    }
 
     presetApplyInFlight = true
     try {
-      const res = await presetEngine.applyPreset(g.id, presetId, { mode, archivedStrategy })
+      const res = await presetEngine.applyPreset(g.id, presetId, { mode })
       if (res.success) {
         dispatchReloadF10({ applyEchoGuard: false }).catch(() => {})
       }
@@ -3159,14 +2132,9 @@ function setupIpc() {
   })
 
   ipcMain.handle('appearance:setModSection', (_, modFullPath: string, sectionId: string) => {
-    if (isPathLockedByCloud(modFullPath)) {
-      console.warn('[LZ Main] cloud busy: appearance:setModSection')
-      return { success: false }
-    }
     const g = configStore.getActiveGame()
     if (g) modEngine.setModFolderPath(g.modFolderPath)
     const ok = modEngine.setModAppearanceSection(modFullPath, sectionId)
-    if (ok) scheduleCloudMetaSync(g?.id || '')
     return { success: ok }
   })
 
@@ -3260,8 +2228,6 @@ if (app) {
     setupIpc()
     createMainWindow()
     overlayManager.createOverlayWindow()
-    // 不阻塞窗口创建：WAL 扫描与大文件收尾可能耗时，成功/失败都由服务内部广播
-    void startCloudArchiveRuntime()
     registerHotkeys()
 
     // 启动前台游戏窗口智能跟随服务
@@ -3319,10 +2285,6 @@ if (app) {
     controllerService.stop()
     gameLifecycleService.dispose()
     gameFocusService.stopWatch()
-    cloudGameWatcher.stop()
-    cloudArchiveService.dispose()
-    for (const timer of cloudMetaSyncTimers.values()) clearTimeout(timer)
-    cloudMetaSyncTimers.clear()
     globalShortcut.unregisterAll()
   })
 

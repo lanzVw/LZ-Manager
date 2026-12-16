@@ -20,7 +20,7 @@ import {
   ArrowUpCircle,
   Keyboard,
   HardDrive,
-  RotateCcw, Pin, Wrench, ExternalLink, CloudUpload, CloudDownload, CloudOff
+  RotateCcw, Pin, Wrench, ExternalLink
 } from 'lucide-react'
 import { CharacterConflictReport, ModConflictSummary, AppearanceSection, ToggleModResult } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
@@ -41,9 +41,6 @@ import { useToast } from '../components/ui/Toast'
 import { MoveModModal } from '../components/MoveModModal'
 import { HotkeyConflictModal } from '../components/HotkeyConflictModal'
 import { StorageHealthModal } from '../components/StorageHealthModal'
-import { CloudBaseModConfirmModal, CloudDeleteConfirmModal, type CloudDeleteMode } from '../components/CloudDeleteConfirmModal'
-import { useCloudModActions, type CloudActionOutcome } from '../hooks/useCloudModActions'
-import { useCloud } from '../contexts/CloudContext'
 import { ModCard } from '../components/mods/ModCard'
 import { FixResultModal } from '../components/mods/FixResultModal'
 import { ContextMenu, type ContextMenuItem } from '../components/ui/ContextMenu'
@@ -234,14 +231,8 @@ export const ModsPage: React.FC<ModsPageProps> = ({
   const [renameTarget, setRenameTarget] = useState<any>(null)
   const [renameName, setRenameName] = useState('')
   const [trashTarget, setTrashTarget] = useState<any>(null)
-  const [cloudDeleteTarget, setCloudDeleteTarget] = useState<any>(null)
-  const [remoteDeleteTarget, setRemoteDeleteTarget] = useState<any>(null)
-  const [cloudActionBusy, setCloudActionBusy] = useState(false)
-  const [baseModConfirmBusy, setBaseModConfirmBusy] = useState(false)
   const [fixResult, setFixResult] = useState<any>(null)
   const [busy, setBusy] = useState(false)
-  const cloudActions = useCloudModActions(activeGame?.id)
-  const cloudStateEvent = useCloud().lastStateEvent
   const closeContext = useCallback(() => setContext(null), [])
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -847,98 +838,6 @@ export const ModsPage: React.FC<ModsPageProps> = ({
 
 
   const refreshMaintenance = () => { onRefresh(); loadConflicts() }
-
-  // 归档/恢复的终态由主进程广播，任务完成时列表里的 cloudStatus 才会变；这里只订阅一次事件，不轮询
-  useEffect(() => {
-    if (!cloudStateEvent || !activeGame?.id) return
-    if (cloudStateEvent.gameId !== activeGame.id) return
-    void onRefresh()
-  }, [cloudStateEvent, activeGame?.id, onRefresh])
-
-  const runCloudAction = async (action: () => Promise<CloudActionOutcome>, successTitle: string) => {
-    const result = await action()
-    if (result.ok) toast.success(successTitle)
-    else toast.error('云端操作失败', result.message)
-    return result
-  }
-
-  const handleCancelCloudTask = async (taskId: string) => {
-    const result = await cloudActions.cancel(taskId)
-    if (result.ok) toast.info('已请求取消云端任务')
-    else toast.error('取消失败', result.message)
-  }
-
-  const handleCloudDeleteChoose = async (mode: CloudDeleteMode) => {
-    if (!cloudDeleteTarget || cloudActionBusy) return
-    const target = cloudDeleteTarget
-    setCloudActionBusy(true)
-    try {
-      const res = await window.lz.trashMod(target.fullPath, { cloudDeleteMode: mode })
-      if (res?.success) {
-        setPinnedMods(removeModPin(target.fullPath))
-        toast.success(mode === 'local_and_remote' ? '已删除本地与云端归档' : '已移入回收站，云端归档保留')
-        setCloudDeleteTarget(null)
-        refreshMaintenance()
-      } else if (res?.needsCloudConfirm || res?.errorCode === 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED') {
-        // 已带 mode 仍被拦截说明元数据刚变过；弹窗本来就开着，保留原目标让用户重选，不再叠一层
-        setCloudDeleteTarget(target)
-      } else {
-        toast.error('删除失败', res?.error || '未知错误')
-      }
-    } catch (err: any) {
-      toast.error('删除失败', err?.message || String(err))
-    } finally {
-      setCloudActionBusy(false)
-    }
-  }
-
-  // 通用删除确认不带 cloudDeleteMode 调用：列表里的 cloudStatus 可能已过期，
-  // 主进程发现关联云端归档会拦下，这里改走云端二选一，避免用户不知情删掉有备份的 Mod
-  const handleTrashConfirm = async () => {
-    if (!trashTarget || busy) return
-    const target = trashTarget
-    setBusy(true)
-    try {
-      const r = await window.lz.trashMod(target.fullPath)
-      if (r?.success) {
-        setPinnedMods(removeModPin(target.fullPath))
-        toast.success('已移入回收站')
-        setTrashTarget(null)
-        refreshMaintenance()
-      } else if (r?.needsCloudConfirm || r?.errorCode === 'MOD_CLOUD_DELETE_CONFIRM_REQUIRED') {
-        setTrashTarget(null)
-        setCloudDeleteTarget(target)
-      } else {
-        toast.error('移入回收站失败', r?.error || '未知错误')
-      }
-    } catch (e: any) {
-      toast.error('移入回收站失败', e.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleDeleteRemoteArchive = async () => {
-    if (!remoteDeleteTarget || cloudActionBusy) return
-    const target = remoteDeleteTarget
-    setCloudActionBusy(true)
-    try {
-      const result = await runCloudAction(
-        () => cloudActions.deleteRemote(
-          { characterName: target.charName, modName: target.name, cloudStatus: target.cloudStatus },
-          false
-        ),
-        '已删除云端归档，本地文件保留'
-      )
-      if (result.ok) {
-        setRemoteDeleteTarget(null)
-        refreshMaintenance()
-      }
-    } finally {
-      setCloudActionBusy(false)
-    }
-  }
-
   const performRename = async (restore = false) => {
     if (!renameTarget || busy) return
     const next = renameName.trim()
@@ -1017,46 +916,6 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         onSelect: () => { void window.lz.openExternalUrl(source || `https://gamebanana.com/mods/${item.modId}`) }
       })
     }
-    // 云任务进行中时禁用云动作：主进程也会以 CLOUD_MOD_BUSY 拒绝，提前禁用避免无意义失败提示
-    const activeCloudTask = cloudActions.taskForMod(item.charName, item.name)
-    const cloudActionDisabled = Boolean(activeCloudTask)
-    const cloudTarget = {
-      characterName: item.charName,
-      modName: item.name,
-      cloudStatus: item.cloudStatus
-    }
-    const cloudGroup: ContextMenuItem[] = []
-    if (item.cloudStatus === 'archived') {
-      cloudGroup.push({
-        label: '从云端恢复',
-        icon: <CloudDownload className="w-3.5 h-3.5 text-primary" />,
-        disabled: cloudActionDisabled,
-        onSelect: () => { void runCloudAction(() => cloudActions.restore(cloudTarget), '已开始从云端恢复') }
-      })
-    } else if (item.cloudStatus === 'local_synced') {
-      cloudGroup.push({
-        label: '重新归档',
-        icon: <CloudUpload className="w-3.5 h-3.5 text-primary" />,
-        disabled: cloudActionDisabled,
-        onSelect: () => { void runCloudAction(() => cloudActions.archive(cloudTarget), '已开始重新归档') }
-      })
-    } else {
-      cloudGroup.push({
-        label: '云端归档',
-        icon: <CloudUpload className="w-3.5 h-3.5 text-primary" />,
-        disabled: cloudActionDisabled,
-        onSelect: () => { void runCloudAction(() => cloudActions.archive(cloudTarget), '已开始云端归档') }
-      })
-    }
-    if (item.cloudStatus) {
-      cloudGroup.push({
-        label: '删除云端归档',
-        icon: <CloudOff className="w-3.5 h-3.5 text-danger" />,
-        danger: true,
-        disabled: cloudActionDisabled,
-        onSelect: () => setRemoteDeleteTarget(item)
-      })
-    }
     return [[
       {
         label: modPinned ? '取消置顶' : '置顶模组',
@@ -1090,15 +949,11 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         icon: <AlertOctagon className={`w-3.5 h-3.5 ${item.modBroken ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`} />,
         onSelect: async () => { try { const r = await window.lz.setModBrokenStatus(item.fullPath, !item.modBroken); if (r?.success) { toast.success(item.modBroken ? '已取消失效标记' : '已标记为失效'); refreshMaintenance() } else toast.error('操作失败') } catch (e: any) { toast.error('操作失败', e.message) } }
       }
-    ], online, cloudGroup, [{
+    ], online, [{
       label: '移入回收站',
       icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
       danger: true,
-      onSelect: () => {
-        // 云端 Mod 的本地/远端去留必须在同一个弹窗里一次决定，不能再走通用删除确认
-        if (item.cloudStatus) setCloudDeleteTarget(item)
-        else setTrashTarget(item)
-      }
+      onSelect: () => setTrashTarget(item)
     }]]
   }
 
@@ -1843,8 +1698,6 @@ export const ModsPage: React.FC<ModsPageProps> = ({
                   updateItem={updatesMap[mod.fullPath]}
                   selectedChar={selectedChar}
                   sections={sections}
-                  activeTask={cloudActions.taskForMod(mod.charName, mod.name)}
-                  onCancelCloudTask={handleCancelCloudTask}
                   onSelect={handleCardSelect}
                   onToggle={handleToggle}
                   onMoveSection={handleMoveModSection}
@@ -1861,56 +1714,11 @@ export const ModsPage: React.FC<ModsPageProps> = ({
         <Input value={renameName} onChange={(e) => setRenameName(e.target.value)} autoFocus onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void performRename() }} />
         {renameTarget?.originalName && renameTarget.originalName !== renameTarget.name && <div className="mt-3 text-xs text-text-muted">原名：{renameTarget.originalName} <button type="button" className="text-primary hover:underline cursor-pointer" onClick={() => void performRename(true)}>恢复原名</button></div>}
       </Modal>
-      <Modal isOpen={Boolean(trashTarget)} onClose={() => setTrashTarget(null)} title="移入回收站" variant="danger" confirmText="移入回收站" cancelText="取消" loading={busy} onConfirm={() => void handleTrashConfirm()}>确定将「{trashTarget?.name}」移入回收站吗？</Modal>
-      {cloudDeleteTarget && (
-        <CloudDeleteConfirmModal
-          modName={cloudDeleteTarget.name}
-          archived={cloudDeleteTarget.cloudStatus === 'archived'}
-          busy={cloudActionBusy}
-          onCancel={() => { if (!cloudActionBusy) setCloudDeleteTarget(null) }}
-          onChoose={(mode) => { void handleCloudDeleteChoose(mode) }}
-        />
-      )}
-      <Modal
-        isOpen={Boolean(remoteDeleteTarget)}
-        onClose={() => { if (!cloudActionBusy) setRemoteDeleteTarget(null) }}
-        title="删除云端归档"
-        variant="danger"
-        confirmText="删除云端归档"
-        cancelText="取消"
-        loading={cloudActionBusy}
-        onConfirm={handleDeleteRemoteArchive}
-      >
-        <div className="space-y-2">
-          <p className="text-sm text-text leading-relaxed">
-            确定删除「<strong className="text-primary font-bold font-mono">{remoteDeleteTarget?.name}</strong>」的云端归档吗？
-          </p>
-          <p className="text-xs text-text-muted leading-relaxed">
-            仅删除云端备份，本地 Mod 文件保留。云端归档删除后无法恢复。
-          </p>
-          {remoteDeleteTarget?.cloudStatus === 'archived' && (
-            <p className="text-xs text-text-muted leading-relaxed">
-              该 Mod 本地只剩骨架；删除云端归档后骨架会保留为普通本地目录，可自行清理。
-            </p>
-          )}
-        </div>
-      </Modal>
-      <CloudBaseModConfirmModal
-        confirm={cloudActions.baseModConfirm}
-        busy={baseModConfirmBusy}
-        onCancel={cloudActions.dismissBaseModConfirm}
-        onConfirm={async () => {
-          if (baseModConfirmBusy) return
-          setBaseModConfirmBusy(true)
-          try {
-            const result = await cloudActions.confirmBaseMod()
-            if (result.ok) toast.success('已确认停用基底 Mod，开始归档')
-            else toast.error('归档失败', result.message)
-          } finally {
-            setBaseModConfirmBusy(false)
-          }
-        }}
-      />
+      <Modal isOpen={Boolean(trashTarget)} onClose={() => setTrashTarget(null)} title="移入回收站" variant="danger" confirmText="移入回收站" cancelText="取消" loading={busy} onConfirm={async () => {
+        if (!trashTarget || busy) return
+        setBusy(true)
+        try { const r = await window.lz.trashMod(trashTarget.fullPath); if (r?.success) { setPinnedMods(removeModPin(trashTarget.fullPath)); toast.success('已移入回收站'); setTrashTarget(null); refreshMaintenance() } else toast.error('移入回收站失败', r?.error || '未知错误') } catch (e: any) { toast.error('移入回收站失败', e.message) } finally { setBusy(false) }
+      }}>确定将「{trashTarget?.name}」移入回收站吗？</Modal>
       <FixResultModal isOpen={Boolean(fixResult)} result={fixResult} scopeLabel="当前模组" onClose={() => setFixResult(null)} />
       {/* 新建外观分区模态框 */}
 
