@@ -297,8 +297,8 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   // 加载 Mod 详情（isCancelled 可由调用方追加守卫；组件卸载与更新一次加载统一由 detailScope 作废旧请求）
   const loadDetails = async (isCancelled?: () => boolean) => {
     if (!detailScope.isActive()) return
-    const isStale = detailScope.begin()
-    const stale = () => isStale() || Boolean(isCancelled?.())
+    const isCurrent = detailScope.begin()
+    const stale = () => !isCurrent() || Boolean(isCancelled?.())
     setLoading(true)
     // 进入加载时先重置派生状态，避免残留上一条 Mod 的横幅与图片索引
     setUpdateInfo(null)

@@ -4,7 +4,7 @@ import path from 'path'
 import { createDetailLoadScope } from '../src/renderer/utils/detail-load-scope'
 
 describe('详情异步加载的组件生命周期守卫 (R7)', () => {
-  it('未激活或卸载后的 token 全部失效，重新激活不会复活旧请求', () => {
+  it('begin 返回的是当前有效性，卸载与重新激活不会复活旧请求', () => {
     const scope = createDetailLoadScope()
     const beforeActivate = scope.begin()
     expect(scope.isActive()).toBe(false)
@@ -12,18 +12,34 @@ describe('详情异步加载的组件生命周期守卫 (R7)', () => {
 
     scope.activate()
     expect(beforeActivate()).toBe(false)
-    const first = scope.begin()
-    expect(first()).toBe(true)
+    const firstIsCurrent = scope.begin()
+    expect(firstIsCurrent(), '当前最新请求必须被调用方视为有效').toBe(true)
 
     scope.deactivate()
     expect(scope.isActive()).toBe(false)
-    expect(first()).toBe(false)
+    expect(firstIsCurrent(), '卸载后旧请求必须失效').toBe(false)
 
     scope.activate()
-    expect(first()).toBe(false)
-    const second = scope.begin()
-    expect(second()).toBe(true)
-    expect(first()).toBe(false)
+    expect(firstIsCurrent()).toBe(false)
+    const secondIsCurrent = scope.begin()
+    expect(secondIsCurrent()).toBe(true)
+    expect(firstIsCurrent()).toBe(false)
+  })
+
+  it('详情页必须对 begin 的当前有效性取反后再决定丢弃回写', () => {
+    const source = fs.readFileSync(
+      path.join(process.cwd(), 'src/renderer/pages/ModDetailPage.tsx'),
+      'utf8'
+    )
+    const start = source.indexOf('const loadDetails = async')
+    const end = source.indexOf('// 云端任务结束', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const loader = source.slice(start, end)
+    // begin 返回 true 表示仍是当前加载；若直接把它当 stale，首个请求会丢弃自身且永不收尾 loading。
+    expect(loader).toContain('const isCurrent = detailScope.begin()')
+    expect(loader).toContain('const stale = () => !isCurrent() || Boolean(isCancelled?.())')
+    expect(loader).not.toContain('const isStale = detailScope.begin()')
   })
 
   it('同一挂载期内新加载使旧加载过期，只有最新请求可以写状态', () => {
@@ -53,8 +69,7 @@ describe('详情异步加载的组件生命周期守卫 (R7)', () => {
     expect(end).toBeGreaterThan(start)
     const loader = source.slice(start, end)
     expect(loader).toContain('if (!detailScope.isActive()) return')
-    expect(loader).toContain('const isStale = detailScope.begin()')
-    expect(loader).toContain('const stale = () => isStale() || Boolean(isCancelled?.())')
+    expect(loader).toContain('const stale = () => !isCurrent() || Boolean(isCancelled?.())')
     expect(loader).not.toMatch(/if \(isCancelled\?\.\(\)\) return/)
     expect(loader.match(/if \(stale\(\)\) return/g)?.length).toBeGreaterThanOrEqual(4)
     expect(loader).toContain('if (stale()) return')
