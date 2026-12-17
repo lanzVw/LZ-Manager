@@ -1160,6 +1160,84 @@ describe('CloudArchiveService swapped 事务续传', () => {
     expect(fs.existsSync(backupDir)).toBe(false)
     expect((await h.webdav.getManifest('zzz')).entries['角色A::ModR'].archiveId).toBe('archive-resume')
   })
+
+  it('其他任务运行时刷新恢复锁不接管其 WAL，任务正常收尾后原目录与备份目录不被陈旧锁占用', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    const entered = deferredGate()
+    const release = deferredGate()
+    const realCommit = h.webdav.commitManifestAtomic.bind(h.webdav)
+    h.webdav.commitManifestAtomic = async (gameId, mutator) => {
+      entered.resolve()
+      await release.promise
+      return realCommit(gameId, mutator)
+    }
+    const taskId = await h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    await entered.promise
+    const tx = cloudWal.readTransaction(taskId)!
+    expect(tx.phase).toBe('swapped')
+
+    // 模拟人工恢复别的 WAL 后主进程刷新锁；此时本任务仍由任务表锁定。
+    h.service.refreshRecoveryLocks()
+    expect(h.service.isModLocked('zzz', path.join(path.dirname(modDir), 'DISABLED_ModA'))).toBe(true)
+    release.resolve()
+    await vi.waitFor(() => expect(h.service.getTask(taskId)?.phase).toBe('completed'))
+
+    expect(cloudWal.readTransaction(taskId)).toBeNull()
+    expect(h.service.isModLocked('zzz', modDir)).toBe(false)
+    expect(h.service.isModLocked('zzz', tx.backupDir)).toBe(false)
+  })
+
+  it('markManual 写回 WAL 失败时仍列出内存告警并上锁；磁盘恢复后可先补落 manual 再进入恢复流程', async () => {
+    const h = setup()
+    const txId = 'manual-write-fails'
+    const modDir = path.join(h.roots.zzz, '角色M', 'ModLost')
+    fs.mkdirSync(modDir, { recursive: true })
+    const siblings = cloudWal.buildSiblingPaths(modDir, txId)
+    const { backupDir } = cloudWal.beginTransaction({
+      txId,
+      type: 'archive',
+      gameId: 'zzz',
+      modKey: '角色M::ModLost',
+      modDir,
+      stageDir: siblings.stageDir,
+      backupDir: siblings.backupDir,
+      archiveId: 'archive-manual',
+      archiveSha256: 'c'.repeat(64),
+      archiveSize: 10,
+      unpackedSize: 20,
+      unpackedFileCount: 1,
+      contentFingerprint: 'fp-manual',
+      manifestCommitted: false
+    })
+    cloudWal.updatePhase(txId, 'swapping')
+    fs.rmSync(modDir, { recursive: true, force: true })
+    const walBlocker = `${cloudWal.getWalFilePath(txId)}.tmp`
+    fs.mkdirSync(walBlocker, { recursive: true })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const resumed = await h.service.resumeSwappedTransactions()
+
+    expect(resumed.completed).toEqual([])
+    expect(cloudWal.readTransaction(txId)?.phase).toBe('swapping')
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
+    const items = h.service.listManualRecoveries()
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ txId, modDir, backupDir })
+    expect(items[0].lastError).toContain('WAL 自愈异常')
+    expect(warn).toHaveBeenCalled()
+
+    // 写盘故障仍存在时重试必须抛错，不能假装已补写成功。
+    expect(() => h.service.persistManualNotice(txId)).toThrow()
+    fs.rmdirSync(walBlocker)
+    expect(h.service.persistManualNotice(txId)).toBe(true)
+    h.service.refreshRecoveryLocks()
+    expect(cloudWal.readTransaction(txId)).toMatchObject({ phase: 'needs_manual_recovery', lastError: items[0].lastError })
+    expect(h.service.listManualRecoveries()).toHaveLength(1)
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+  })
 })
 
 function deferredGate(): { promise: Promise<void>; resolve: () => void } {

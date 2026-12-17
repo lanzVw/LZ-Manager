@@ -13,6 +13,7 @@ import type {
   CloudTaskType,
   GameConfig,
   WalPhase,
+  WalRecoveryItem,
   WalTransaction
 } from './types'
 import {
@@ -452,6 +453,8 @@ export class CloudArchiveService {
   private readonly waiters = new Map<string, Array<(state: CloudTaskState) => void>>()
   /** WAL 恢复锁定集：key = `${gameId}\0${resolvedDir}`，覆盖目录可能已被交换或待人工处理的事务 */
   private manualLocks = new Set<string>()
+  /** markManual 落盘失败时 WAL 仍是旧相位，只在内存保留告警；重启后由 recover 再尝试写回 */
+  private manualNotices = new Map<string, WalRecoveryItem>()
   private watcherUnsubscribe: (() => void) | null = null
   private pumping = false
   /** 孤儿清理/人工恢复与云任务入队互斥：确认的候选可能在清理期间被本机秒归档重新引用或恢复读取 */
@@ -683,12 +686,74 @@ export class CloudArchiveService {
    */
   public refreshRecoveryLocks(): void {
     const next = new Set<string>()
-    for (const tx of this.wal.listPendingTransactions()) {
+    // 运行中的任务由任务表本身锁定；若把它的 WAL 也并入恢复锁，任务正常收尾删除 WAL 后，
+    // 旧锁仍会残留到下次 refresh，导致用户的启停/改名/删除持续报忙。
+    const activeTaskIds = new Set(
+      [...this.tasks.values()].filter((task) => !task.finished).map((task) => task.state.taskId)
+    )
+    const pending = this.wal.listPendingTransactions()
+    for (const tx of pending) {
+      if (activeTaskIds.has(tx.txId)) continue
       if (tx.phase !== 'needs_manual_recovery' && tx.phase !== 'swapping' && tx.phase !== 'swapped') continue
       next.add(this.lockKey(tx.gameId, tx.modDir))
       next.add(this.lockKey(tx.gameId, tx.backupDir))
     }
     this.manualLocks = next
+    const pendingIds = new Set(pending.map((tx) => tx.txId))
+    for (const [txId, notice] of this.manualNotices) {
+      const tx = readTransaction(txId)
+      // WAL 已删除、已成功改写为 manual 或仅剩活动任务自己的旧快照时，不再把内存告警当作孤立人工项展示。
+      if (!pendingIds.has(txId) || !tx || tx.phase === 'needs_manual_recovery' || activeTaskIds.has(txId)) {
+        this.manualNotices.delete(txId)
+      } else if (notice.modDir !== tx.modDir || notice.backupDir !== tx.backupDir) {
+        this.manualNotices.delete(txId)
+      }
+    }
+  }
+
+  /** 启动自愈中无法把 manual 状态写回 WAL 的项只能暂存内存，必须与落盘项一起提供给界面。 */
+  private rememberManualNotices(items: WalRecoveryItem[]): void {
+    for (const item of items) {
+      const tx = readTransaction(item.txId)
+      if (!tx || tx.phase === 'needs_manual_recovery') {
+        this.manualNotices.delete(item.txId)
+      } else {
+        this.manualNotices.set(item.txId, item)
+      }
+    }
+  }
+
+  /** 用户重试写回失败的人工项时先补落 manual 相位；写盘仍失败则抛出，由 IPC 返回明确错误。 */
+  public persistManualNotice(txId: string): boolean {
+    const notice = this.manualNotices.get(txId)
+    if (!notice) return false
+    patchTransaction(txId, { phase: 'needs_manual_recovery', lastError: notice.lastError })
+    return true
+  }
+
+  /** 待人工处理项以 WAL 为准；写回失败但 WAL 仍保留的告警合并到同一列表，避免只上锁却无恢复入口。 */
+  public listManualRecoveries(): WalRecoveryItem[] {
+    const items: WalRecoveryItem[] = this.wal.listPendingTransactions()
+      .filter((tx) => tx.phase === 'needs_manual_recovery')
+      .map((tx) => ({
+        txId: tx.txId,
+        gameId: tx.gameId,
+        modKey: tx.modKey,
+        modDir: tx.modDir,
+        backupDir: tx.backupDir,
+        type: tx.type,
+        lastError: tx.lastError || '目录交换状态异常，需要人工恢复',
+        createdAt: tx.createdAt
+      }))
+    const seen = new Set(items.map((item) => item.txId))
+    for (const notice of this.manualNotices.values()) {
+      if (seen.has(notice.txId)) continue
+      const tx = readTransaction(notice.txId)
+      if (!tx || tx.phase === 'needs_manual_recovery') continue
+      if (tx.modDir !== notice.modDir || tx.backupDir !== notice.backupDir) continue
+      items.push({ ...notice })
+    }
+    return items
   }
 
   /** recover/resume 返回的 manual 项与 WAL 扫描结果合并，避免注入的 WAL 实现遗漏 */
@@ -1032,6 +1097,7 @@ export class CloudArchiveService {
     return this.runMaintenanceExclusive('续传归档恢复', async () => {
       this.refreshRecoveryLocks()
       const summary = await this.wal.recoverPendingTransactions()
+      this.rememberManualNotices(summary.manual)
       this.refreshRecoveryLocks()
       this.addManualLocks(summary.manual)
       try {
@@ -1250,6 +1316,8 @@ export class CloudArchiveService {
   ): void {
     if (task.finished) return
     task.finished = true
+    // 任务已不在活动表内：正常收尾不再持有锁；若收尾失败留下 WAL，则立即转为恢复锁。
+    this.refreshRecoveryLocks()
     task.errorDetails = errorDetails
     task.state.phase = phase
     task.state.percent = phase === 'completed' ? 100 : task.state.percent

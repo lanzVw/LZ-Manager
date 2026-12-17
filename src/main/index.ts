@@ -461,9 +461,9 @@ async function startCloudArchiveRuntime(): Promise<void> {
     if (resumed.errors.length > 0) {
       console.warn('[LZ Main] 云归档续传存在失败项:', resumed.errors.length)
     }
-    // 以落盘后的最终 WAL 为准广播人工恢复项（含 recovery 未能写入 manual 但保留了 WAL 的条目）
-    for (const tx of listPendingTransactions()) {
-      if (tx.phase !== 'needs_manual_recovery' || manualGameIds.has(tx.txId)) continue
+    // 同时包含已落盘的 manual 与 markManual 写回失败、仅保留在服务内存中的告警；后者 WAL 仍是旧相位。
+    for (const tx of cloudArchiveService.listManualRecoveries()) {
+      if (manualGameIds.has(tx.txId)) continue
       manualGameIds.add(tx.txId)
       broadcastCloudStateChanged({
         gameId: tx.gameId,
@@ -1388,7 +1388,11 @@ function setupIpc() {
       // 防止逐包复核后、DELETE 前本地恢复出一个正在被当作孤儿清理的包。
       const recovered = await cloudArchiveService.runRecoveryExclusive(async () => {
         const tx = readTransaction(payload.txId)
-        if (!tx || tx.phase !== 'needs_manual_recovery') return false
+        if (!tx) return false
+        if (tx.phase !== 'needs_manual_recovery') {
+          // 上次 markManual 写回失败只在内存告警；本次重试先把人工状态落盘，仍不可写则显式报错而不是静默忽略。
+          if (!cloudArchiveService.persistManualNotice(tx.txId)) return false
+        }
         if (tx.manifestCommitted) {
           // 清单已提交，只是此前删除 backup/temp 时遇到占用等瞬时错误：恢复成 swapped 后重试幂等收尾。
           // 失败时退回 manual 留在界面可重试；若其间崩溃，启动自愈会按 swapped + committed 继续清理。
@@ -1423,18 +1427,7 @@ function setupIpc() {
   ipcMain.handle('cloud:getQueueState', async (_, payload: any) => {
     try {
       const gameId = typeof payload?.gameId === 'string' ? payload.gameId : undefined
-      const manualRecoveries: WalRecoveryItem[] = listPendingTransactions()
-        .filter((tx) => tx.phase === 'needs_manual_recovery')
-        .map((tx) => ({
-          txId: tx.txId,
-          gameId: tx.gameId,
-          modKey: tx.modKey,
-          modDir: tx.modDir,
-          backupDir: tx.backupDir,
-          type: tx.type,
-          lastError: tx.lastError || '目录交换状态异常，需要人工恢复',
-          createdAt: tx.createdAt
-        }))
+      const manualRecoveries: WalRecoveryItem[] = cloudArchiveService.listManualRecoveries()
       return cloudOk({
         pausedByGame: cloudGameWatcher.getSnapshot().pausedByGame,
         // details 是 IPC 层增强：CloudTaskState 本体不含依赖清单（如 BaseMod dependents），
