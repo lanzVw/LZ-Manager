@@ -709,6 +709,12 @@ export class CloudArchiveService {
         this.manualNotices.delete(txId)
       }
     }
+    // 清理阶段异常且 manual 状态写盘失败时，WAL 仍是 preparing/uploading/staging；告警有效就必须与已落盘
+    // manual 一样锁住两份目录，不能在随后任意一次恢复锁刷新时被漏掉而允许改名覆盖现场。
+    for (const notice of this.manualNotices.values()) {
+      next.add(this.lockKey(notice.gameId, notice.modDir))
+      next.add(this.lockKey(notice.gameId, notice.backupDir))
+    }
   }
 
   /** 启动自愈中无法把 manual 状态写回 WAL 的项只能暂存内存，必须与落盘项一起提供给界面。 */
@@ -1317,7 +1323,12 @@ export class CloudArchiveService {
     if (task.finished) return
     task.finished = true
     // 任务已不在活动表内：正常收尾不再持有锁；若收尾失败留下 WAL，则立即转为恢复锁。
-    this.refreshRecoveryLocks()
+    // 对账是旁路加固，WAL 读目录异常不得阻断终态发射或让 waitForTask 永久悬挂；旧锁宁可保守保留。
+    try {
+      this.refreshRecoveryLocks()
+    } catch (err: any) {
+      this.warn(`任务终态刷新恢复锁失败: ${err?.code || err?.message || err}`)
+    }
     task.errorDetails = errorDetails
     task.state.phase = phase
     task.state.percent = phase === 'completed' ? 100 : task.state.percent

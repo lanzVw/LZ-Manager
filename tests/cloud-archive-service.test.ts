@@ -15,6 +15,7 @@ import {
   type CloudGameContext,
   type CloudModDetails,
   type CloudModOps,
+  type CloudWalOps,
   type CloudWebDavApi
 } from '../src/core/cloud-archive-service'
 import * as cloudWal from '../src/core/cloud-wal'
@@ -246,6 +247,7 @@ interface HarnessOptions {
   watcherPaused?: boolean
   now?: () => Date
   onExtract?: (opts: any, runDefault: () => Promise<any>) => Promise<any>
+  wal?: Partial<CloudWalOps>
 }
 
 interface FakeWatcher {
@@ -447,6 +449,7 @@ function setup(options: HarnessOptions = {}): Harness {
     modOps,
     watcher,
     primitives,
+    wal: options.wal ? ({ ...cloudWal, ...options.wal } as CloudWalOps) : undefined,
     isFixRunning: options.isFixRunning,
     onTaskUpdate: options.onTaskUpdate,
     pausePollIntervalMs: 5,
@@ -1189,10 +1192,9 @@ describe('CloudArchiveService swapped 事务续传', () => {
     expect(h.service.isModLocked('zzz', tx.backupDir)).toBe(false)
   })
 
-  it('markManual 写回 WAL 失败时仍列出内存告警并上锁；磁盘恢复后可先补落 manual 再进入恢复流程', async () => {
-    const h = setup()
+  it('清理阶段 markManual 写回失败仍列出内存告警并持续上锁；磁盘恢复后可先补落 manual 再进入恢复流程', async () => {
     const txId = 'manual-write-fails'
-    const modDir = path.join(h.roots.zzz, '角色M', 'ModLost')
+    const modDir = path.join(tmpRoot, 'mods', 'zzz', '角色M', 'ModLost')
     fs.mkdirSync(modDir, { recursive: true })
     const siblings = cloudWal.buildSiblingPaths(modDir, txId)
     const { backupDir } = cloudWal.beginTransaction({
@@ -1211,16 +1213,30 @@ describe('CloudArchiveService swapped 事务续传', () => {
       contentFingerprint: 'fp-manual',
       manifestCommitted: false
     })
-    cloudWal.updatePhase(txId, 'swapping')
-    fs.rmSync(modDir, { recursive: true, force: true })
+    cloudWal.updatePhase(txId, 'staging')
+    fs.mkdirSync(siblings.stageDir, { recursive: true })
     const walBlocker = `${cloudWal.getWalFilePath(txId)}.tmp`
     fs.mkdirSync(walBlocker, { recursive: true })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const h = setup({
+      wal: {
+        recoverPendingTransactions: () => cloudWal.recoverPendingTransactions({
+          removeFn: async (target) => {
+            if (target === siblings.stageDir) throw Object.assign(new Error('stage locked'), { code: 'EBUSY' })
+            await fs.promises.rm(target, { recursive: true, force: true })
+          }
+        })
+      }
+    })
 
     const resumed = await h.service.resumeSwappedTransactions()
 
     expect(resumed.completed).toEqual([])
-    expect(cloudWal.readTransaction(txId)?.phase).toBe('swapping')
+    expect(cloudWal.readTransaction(txId)?.phase).toBe('staging')
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
+    // 其它流程的恢复锁刷新不得把仍处旧相位的内存告警锁清掉。
+    h.service.refreshRecoveryLocks()
     expect(h.service.isModLocked('zzz', modDir)).toBe(true)
     expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
     const items = h.service.listManualRecoveries()
@@ -1237,6 +1253,23 @@ describe('CloudArchiveService swapped 事务续传', () => {
     expect(cloudWal.readTransaction(txId)).toMatchObject({ phase: 'needs_manual_recovery', lastError: items[0].lastError })
     expect(h.service.listManualRecoveries()).toHaveLength(1)
     expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+  })
+
+  it('终态刷新恢复锁时读取 WAL 异常不阻断终态发射与 waitForTask 唤醒', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const h = setup({
+      wal: {
+        listPendingTransactions: () => { throw Object.assign(new Error('wal directory unreadable'), { code: 'EIO' }) }
+      }
+    })
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+
+    const taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const done = await h.service.waitForTask(taskId)
+
+    expect(done.phase).toBe('completed')
+    expect(h.service.getTask(taskId)?.phase).toBe('completed')
+    expect(warn.mock.calls.some((args) => String(args[0]).includes('任务终态刷新恢复锁失败'))).toBe(true)
   })
 })
 
