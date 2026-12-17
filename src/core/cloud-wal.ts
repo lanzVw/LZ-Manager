@@ -35,6 +35,11 @@ export interface WalFsHooks {
   removeFn?: (target: string) => Promise<void>
   sleepFn?: (ms: number) => Promise<void>
   retryDelaysMs?: number[]
+  /**
+   * 归档清单已提交后，删除本地最后一份备份前核对远端归档内容。
+   * WAL 不访问网络，由编排层注入；未提供时归档清理必须停在待核对状态，不能默认可信。
+   */
+  beforeCleanupArchive?: (tx: WalTransaction) => Promise<void>
 }
 
 export interface BeginWalTransactionInput {
@@ -62,6 +67,8 @@ export interface WalRecoverySummary {
   manual: WalRecoveryItem[]
   /** swapped 但 manifestCommitted=false，由 M3 service 幂等补提交后再 completeTransaction */
   pendingManifestCommit: string[]
+  /** swapped 且清单已提交的归档，等待调用方核对远端内容后再 completeTransaction */
+  pendingCommittedCleanup: string[]
   /** 损坏/非法而被跳过的事务文件名（已 warn，绝不静默当作空目录） */
   corrupt: string[]
   /** 已成功改名隔离的损坏 WAL；原名保留在 corrupt 中，隔离失败不会出现在这里 */
@@ -534,6 +541,14 @@ async function finishSwapped(
     summary.pendingManifestCommit.push(tx.txId)
     return
   }
+  if (tx.type === 'archive') {
+    if (!hooks.beforeCleanupArchive) {
+      // 清单写入只证明“曾经上传并交换”，不证明远端字节此后未被截断或篡改；没有校验能力时不删备份
+      summary.pendingCommittedCleanup.push(tx.txId)
+      return
+    }
+    await hooks.beforeCleanupArchive(tx)
+  }
   await removePath(tx.backupDir, hooks)
   if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
   deleteWal(tx.txId)
@@ -663,6 +678,7 @@ export async function recoverPendingTransactions(
     recovered: [],
     manual: [],
     pendingManifestCommit: [],
+    pendingCommittedCleanup: [],
     corrupt: [],
     quarantined: []
   }
@@ -689,7 +705,9 @@ export async function recoverPendingTransactions(
     try {
       await recoverOne(tx, summary, hooks)
     } catch (err: any) {
-      const message = `WAL 自愈异常：${err?.code || err?.message || String(err)}`
+      // 仅写错误码会丢失“摘要不一致/备份占用”等人工处置线索；两段都是受控内部错误文本，不含凭据或远端地址
+      const reason = err?.message || String(err)
+      const message = `WAL 自愈异常：${typeof err?.code === 'string' && err.code ? `${err.code}: ` : ''}${reason}`
       try {
         await markManual(tx, summary, message)
       } catch (walErr: any) {

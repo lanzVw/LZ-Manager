@@ -72,6 +72,20 @@ export interface WebDavResponse {
   statusCode: number
   headers: http.IncomingHttpHeaders
   body: Buffer
+  /** 仅流式摘要分支填写；响应体不进入内存缓冲 */
+  sha256?: string
+  receivedBytes?: number
+}
+
+export interface RemoteFileDigest {
+  sha256: string
+  bytes: number
+}
+
+export interface HashFileOptions {
+  signal?: AbortSignal
+  /** 预期对象的最大字节数；分块响应也在首个越界块处立即终止，不承诺等待服务器发完 */
+  maxBytes?: number
 }
 
 export interface WebDavPropfindEntry {
@@ -150,6 +164,10 @@ interface RequestSpec {
   onProgress?: (bytes: number, total: number) => void
   /** 下载落盘路径：响应体直接流式写入文件，绝不整包缓冲进内存 */
   downloadPath?: string
+  /** GET 响应直接送入 SHA-256 与字节计数，既不落盘也不整包缓冲 */
+  hashResponse?: boolean
+  /** 哈希响应的字节上限；缺失长度或服务器谎报长度时按实际收到的字节计数判断 */
+  hashMaxBytes?: number
 }
 
 export interface PutFileOptions {
@@ -832,6 +850,28 @@ export class CloudWebDavClient {
     this.ensureSuccess(res, 'GET')
   }
 
+  /**
+   * 流式读取远端对象计算 SHA-256 与字节数，用于上传后/恢复收尾前核对归档内容。
+   * 与下载共用重定向、代理、重试、响应停滞与取消语义；不把大归档读入内存或重复落盘。
+   */
+  public async getFileSha256(relPath: string, options: HashFileOptions = {}): Promise<RemoteFileDigest> {
+    if (options.maxBytes !== undefined && (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 0)) {
+      throw new CloudWebDavError('CLOUD_SHA256_MISMATCH', '远端归档字节数上限无效')
+    }
+    const res = await this.sendWithRedirects(this.buildUrl(relPath), {
+      method: 'GET',
+      headers: {},
+      hashResponse: true,
+      hashMaxBytes: options.maxBytes,
+      signal: options.signal
+    })
+    this.ensureSuccess(res, 'GET')
+    if (typeof res.sha256 !== 'string' || typeof res.receivedBytes !== 'number') {
+      throw new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', '远端摘要响应不完整')
+    }
+    return { sha256: res.sha256, bytes: res.receivedBytes }
+  }
+
   /** 404 返回 null；401/403/5xx/网络错误照常抛错 */
   public async getTextOrNull(relPath: string): Promise<string | null> {
     const res = await this.sendWithRedirects(this.buildUrl(relPath), { method: 'GET', headers: {} })
@@ -1404,7 +1444,7 @@ export class CloudWebDavClient {
       await sleepWithSignal(
         scaledDelayMs,
         spec.signal,
-        spec.downloadPath ? '下载已取消' : '上传已取消'
+        spec.downloadPath || spec.hashResponse ? '下载已取消' : '上传已取消'
       )
       state.waitedMs += delayMs
       state.retries += 1
@@ -1420,7 +1460,7 @@ export class CloudWebDavClient {
   private async sendOnce(url: string, spec: RequestSpec): Promise<WebDavResponse> {
     const authHeaders = spec.stripAuth ? {} : await this.getAuthHeaders()
     const headers = { ...authHeaders, ...spec.headers }
-    const abortError = () => createAbortError(spec.downloadPath ? '下载已取消' : '上传已取消')
+    const abortError = () => createAbortError(spec.downloadPath || spec.hashResponse ? '下载已取消' : '上传已取消')
     const stallTimeoutMs = this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
     const responseStallTimeoutMs = this.options.responseStallTimeoutMs ?? DEFAULT_RESPONSE_STALL_TIMEOUT_MS
     const finalizeTimeoutMs = computeFinalizeTimeoutMs(
@@ -1593,6 +1633,86 @@ export class CloudWebDavClient {
               res.pipe(fileStream)
             })
             .catch((err: Error) => failDownload(err))
+          return
+        }
+
+        if (spec.hashResponse) {
+          const status = res.statusCode || 0
+          if (status < 200 || status >= 300) {
+            // 重定向/重试只需要状态和响应头。错误页可能无限流或长期不结束，排空会把恢复独占段永久卡住；
+            // 立即销毁该响应的连接后交回统一重定向/重试/错误映射，绝不把错误页当对象内容计算摘要。
+            res.on('error', () => { /* 主动销毁的传输错误不再参与结算 */ })
+            res.destroy()
+            finish(null, { statusCode: status, headers: res.headers, body: Buffer.alloc(0) })
+            return
+          }
+
+          const hash = createHash('sha256')
+          const rawLength = res.headers['content-length']
+          const parsedLength = Number(rawLength)
+          // 缺失长度时只能依赖 res.complete + 正常 end；声明了长度（含 0）就必须逐字节相符
+          const declaredLength = rawLength !== undefined && Number.isFinite(parsedLength) && parsedLength >= 0
+            ? parsedLength
+            : null
+          const maxBytes = spec.hashMaxBytes
+          const oversizeError = () => new CloudWebDavError(
+            'CLOUD_SHA256_MISMATCH',
+            `远端归档超过预期字节数上限（${maxBytes} 字节）`
+          )
+          let receivedBytes = 0
+          let failed = false
+          const failHash = (err: Error) => {
+            if (failed || settled) return
+            failed = true
+            if (responseStallTimer) {
+              clearTimeout(responseStallTimer)
+              responseStallTimer = null
+            }
+            res.destroy()
+            finish(err)
+          }
+          if (maxBytes !== undefined && declaredLength !== null && declaredLength > maxBytes) {
+            // 已声明的超长对象无需下载任何正文；分块或谎报长度由下面的实际计数兜底
+            failHash(oversizeError())
+            return
+          }
+          const armHashStall = () => {
+            if (responseStallTimer) clearTimeout(responseStallTimer)
+            responseStallTimer = setTimeout(() => {
+              failHash(createTimeoutError('ERR_LZ_RESPONSE_STALL_TIMEOUT', 'response stall timeout'))
+            }, responseStallTimeoutMs)
+          }
+          armHashStall()
+          res.on('data', (chunk: Buffer) => {
+            if (failed || settled) return
+            receivedBytes += chunk.length
+            if (maxBytes !== undefined && receivedBytes > maxBytes) {
+              failHash(oversizeError())
+              return
+            }
+            hash.update(chunk)
+            armHashStall()
+          })
+          res.on('end', () => {
+            if (failed || settled) return
+            if (responseStallTimer) {
+              clearTimeout(responseStallTimer)
+              responseStallTimer = null
+            }
+            if (!res.complete || (declaredLength !== null && receivedBytes !== declaredLength)) {
+              failHash(new Error('远端归档校验未完整接收'))
+              return
+            }
+            finish(null, {
+              statusCode: status,
+              headers: res.headers,
+              body: Buffer.alloc(0),
+              sha256: hash.digest('hex'),
+              receivedBytes
+            })
+          })
+          res.on('aborted', () => failHash(new Error('远端归档校验连接提前中断')))
+          res.on('error', (err) => failHash(err))
           return
         }
 

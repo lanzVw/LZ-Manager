@@ -137,6 +137,8 @@ class FakeWebDav implements CloudWebDavApi {
     | null = null
   public readonly cleanupCalls: CleanupOrphanBlobsOptions[] = []
   public readonly cleanupProtectedIds: string[][] = []
+  /** 覆盖远端流式摘要读取，用于模拟同长度损坏或校验链路失败 */
+  public onSha256: ((relPath: string, bytes: Buffer, options?: { signal?: AbortSignal; maxBytes?: number }) => Promise<{ sha256: string; bytes: number } | void> | { sha256: string; bytes: number } | void) | null = null
 
   public ensure(gameId: string): CloudManifestV1 {
     let manifest = this.manifests.get(gameId)
@@ -157,6 +159,24 @@ class FakeWebDav implements CloudWebDavApi {
     this.calls.push(`head:${relPath}`)
     const bytes = this.blobs.get(relPath)
     return bytes ? { headers: { 'content-length': String(bytes.length) } } : null
+  }
+
+  public async getFileSha256(
+    relPath: string,
+    options: { signal?: AbortSignal; maxBytes?: number } = {}
+  ): Promise<{ sha256: string; bytes: number }> {
+    this.calls.push(`sha256:${relPath}`)
+    const aborted = () => Object.assign(new Error('远端摘要读取已取消'), { name: 'AbortError' })
+    if (options.signal?.aborted) throw aborted()
+    const bytes = this.blobs.get(relPath)
+    if (!bytes) throw Object.assign(new Error('远端 blob 不存在'), { code: 'CLOUD_WEBDAV_HTTP_ERROR' })
+    if (options.maxBytes !== undefined && bytes.length > options.maxBytes) {
+      throw Object.assign(new Error('远端归档超过预期字节数上限'), { code: 'CLOUD_SHA256_MISMATCH' })
+    }
+    const overridden = await this.onSha256?.(relPath, bytes, options)
+    if (options.signal?.aborted) throw aborted()
+    if (overridden) return overridden
+    return { sha256: crypto.createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length }
   }
 
   public async getManifest(gameId: string): Promise<CloudManifestV1> {
@@ -587,6 +607,112 @@ describe('CloudArchiveService 归档 / 秒归档 / 二次归档（T15）', () =>
     expect(h.webdav.blobs.has(newRel)).toBe(true)
     // 旧 blob 只允许异步 DELETE，绝不能被新包覆写
     expect(h.webdav.blobs.get(oldRel)?.equals(oldBytes)).toBe(true)
+  })
+})
+
+describe('CloudArchiveService 上传后远端内容核验', () => {
+  it('上传与长度检查通过后读取远端实际摘要，再进入 WAL 与清单提交', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+
+    const result = await archive(h.service)
+
+    expect(result.phase).toBe('completed')
+    const putCall = h.webdav.calls.findIndex((call) => call.startsWith('put:'))
+    const headCall = h.webdav.calls.findIndex((call) => call.startsWith('head:'))
+    const shaCall = h.webdav.calls.findIndex((call) => call.startsWith('sha256:'))
+    const commitCall = h.webdav.calls.findIndex((call) => call === 'commit:zzz')
+    expect(putCall).toBeGreaterThan(-1)
+    expect(headCall).toBeGreaterThan(putCall)
+    expect(shaCall).toBeGreaterThan(headCall)
+    expect(commitCall).toBeGreaterThan(shaCall)
+  })
+
+  it('远端同为原长度但内容被替换时拒绝提交清单、不交换目录，本地 Mod 原样保留', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    h.webdav.onPut = (relPath, localFile) => {
+      const good = fs.readFileSync(localFile)
+      const corrupted = Buffer.from(good)
+      corrupted[Math.floor(corrupted.length / 2)] ^= 0xff
+      h.webdav.blobs.set(relPath, corrupted)
+    }
+
+    const result = await archive(h.service)
+
+    expect(result.phase).toBe('failed')
+    expect(result.errorCode).toBe('CLOUD_SHA256_MISMATCH')
+    expect((await h.webdav.getManifest('zzz')).entries).toEqual({})
+    expect(h.webdav.calls.some((call) => call === 'commit:zzz')).toBe(false)
+    // 归档前会按规范先停用；失败发生在交换之前，因此仅是 DISABLED_ 原目录，业务文件未动
+    const untouched = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(fs.existsSync(modDir)).toBe(false)
+    expect(fs.readFileSync(path.join(untouched, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(untouched, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+    expect(fs.existsSync(path.join(untouched, 'mod.json'))).toBe(true)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+  })
+
+  it('上传后远端摘要读取失败时失败关闭，不把无法验证的 blob 写进清单', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    h.webdav.onSha256 = () => {
+      throw Object.assign(new Error('verify readback failed'), { code: 'CLOUD_WEBDAV_HTTP_ERROR' })
+    }
+
+    const result = await archive(h.service)
+
+    expect(result.phase).toBe('failed')
+    expect(result.errorCode).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect((await h.webdav.getManifest('zzz')).entries).toEqual({})
+    expect(h.webdav.calls.some((call) => call === 'commit:zzz')).toBe(false)
+    const untouched = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(fs.existsSync(modDir)).toBe(false)
+    expect(fs.readFileSync(path.join(untouched, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(untouched, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+  })
+
+  it('上传后摘要校验途中游戏启动会中止读取；恢复后重新打包上传，第二次核验通过才完成', async () => {
+    const entered = deferredGate()
+    let firstVerification = true
+    let h!: Harness
+    h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    h.webdav.onSha256 = async (_relPath, _bytes, options) => {
+      if (!firstVerification) return
+      firstVerification = false
+      entered.resolve()
+      await new Promise<void>((_resolve, reject) => {
+        const abort = () => reject(Object.assign(new Error('远端摘要校验已取消'), { name: 'AbortError' }))
+        if (options?.signal?.aborted) abort()
+        else options?.signal?.addEventListener('abort', abort, { once: true })
+      })
+    }
+    const taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    await entered.promise
+    expect(h.service.getTask(taskId)?.finished).toBeFalsy()
+
+    h.watcher.setPaused(true)
+    await vi.waitFor(() => expect(h.service.getTask(taskId)?.phase).toBe('paused_by_game'))
+    expect(h.service.getTask(taskId)?.finished).toBeFalsy()
+    expect((await h.webdav.getManifest('zzz')).entries).toEqual({})
+    const untouched = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(fs.existsSync(modDir)).toBe(false)
+    expect(fs.readFileSync(path.join(untouched, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(untouched, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+
+    h.watcher.setPaused(false)
+    const result = await h.service.waitForTask(taskId)
+    expect(result.phase).toBe('completed')
+    expect(h.webdav.calls.filter((call) => call.startsWith('sha256:'))).toHaveLength(2)
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    const stored = h.webdav.blobs.get(`zzz/blobs/${entry.archiveId}.7z`)!
+    expect(crypto.createHash('sha256').update(stored).digest('hex')).toBe(entry.archiveSha256)
   })
 })
 
@@ -1027,6 +1153,9 @@ describe('CloudArchiveService 清单原语与改名契约', () => {
 })
 
 describe('CloudArchiveService swapped 事务续传', () => {
+  const resumeBlob = Buffer.alloc(12, 1)
+  const resumeBlobSha256 = crypto.createHash('sha256').update(resumeBlob).digest('hex')
+
   function swappedArchiveTx(txId: string): { modDir: string; backupDir: string } {
     const root = path.join(tmpRoot, 'mods', 'zzz')
     const modDir = path.join(root, '角色A', 'ModR')
@@ -1047,8 +1176,8 @@ describe('CloudArchiveService swapped 事务续传', () => {
       stageDir: siblings.stageDir,
       backupDir: siblings.backupDir,
       archiveId: 'archive-resume',
-      archiveSha256: 'b'.repeat(64),
-      archiveSize: 12,
+      archiveSha256: resumeBlobSha256,
+      archiveSize: resumeBlob.length,
       unpackedSize: 20,
       unpackedFileCount: 1,
       contentFingerprint: 'fp-resume',
@@ -1071,11 +1200,159 @@ describe('CloudArchiveService swapped 事务续传', () => {
 
     expect(result.completed).toContain(txId)
     expect(result.errors).toEqual([])
+    const shaCall = h.webdav.calls.indexOf('sha256:zzz/blobs/archive-resume.7z')
+    const commitCall = h.webdav.calls.indexOf('commit:zzz')
+    expect(shaCall).toBeGreaterThan(-1)
+    expect(commitCall).toBeGreaterThan(shaCall)
     const manifest = await h.webdav.getManifest('zzz')
     expect(manifest.entries['角色A::ModR'].archiveId).toBe('archive-resume')
     expect(manifest.entries['角色A::ModR'].metaSnapshot.name).toBe('续传Mod')
     expect(fs.existsSync(path.join(tmpRoot, 'appdata', 'LZ Manager', 'cloud-wal', `tx-${txId}.json`))).toBe(false)
     expect(fs.existsSync(backupDir)).toBe(false)
+  })
+
+  it('远端 blob 同为 12 字节但内容不同：拒绝补提交，保留 WAL、备份与原目录锁', async () => {
+    const txId = 'resume-corrupt-same-length'
+    const { modDir, backupDir } = swappedArchiveTx(txId)
+    const h = setup()
+    const corrupted = Buffer.from(resumeBlob)
+    corrupted[5] ^= 0x80
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', corrupted)
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+
+    const result = await h.service.resumeSwappedTransactions()
+
+    expect(result.completed).toEqual([])
+    expect(result.errors).toHaveLength(1)
+    expect(result.errors[0]).toMatchObject({ txId, code: 'CLOUD_SHA256_MISMATCH' })
+    expect(result.errors[0].message).toContain('SHA-256')
+    expect(h.webdav.calls).toContain('sha256:zzz/blobs/archive-resume.7z')
+    expect(h.webdav.calls).not.toContain('commit:zzz')
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModR']).toBeUndefined()
+    expect(cloudWal.readTransaction(txId)).toMatchObject({ phase: 'swapped', manifestCommitted: false })
+    expect(fs.readFileSync(path.join(backupDir, 'old.ini'), 'utf8')).toBe('old')
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
+  })
+
+  it('远端摘要读取暂时失败时不当成已校验，保留 WAL 与备份供下次续传', async () => {
+    const txId = 'resume-sha-read-fails'
+    const { modDir, backupDir } = swappedArchiveTx(txId)
+    const h = setup()
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', resumeBlob)
+    h.webdav.onSha256 = () => {
+      throw Object.assign(new Error('readback interrupted'), { code: 'CLOUD_WEBDAV_HTTP_ERROR' })
+    }
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+
+    const result = await h.service.resumeSwappedTransactions()
+
+    expect(result.completed).toEqual([])
+    expect(result.errors).toEqual([
+      { txId, code: 'CLOUD_WEBDAV_HTTP_ERROR', message: 'readback interrupted' }
+    ])
+    expect(h.webdav.calls).not.toContain('commit:zzz')
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModR']).toBeUndefined()
+    expect(cloudWal.readTransaction(txId)).toMatchObject({ phase: 'swapped', manifestCommitted: false })
+    expect(fs.readFileSync(path.join(backupDir, 'old.ini'), 'utf8')).toBe('old')
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+
+    // 网络恢复后的下一次续传才允许提交清单并释放备份
+    h.webdav.onSha256 = null
+    const retried = await h.service.resumeSwappedTransactions()
+    expect(retried.completed).toEqual([txId])
+    expect(retried.errors).toEqual([])
+    expect(backupDir && fs.existsSync(backupDir)).toBe(false)
+  })
+
+  it('清单已提交的归档在启动收尾前再次核对远端内容，校验时备份仍在，通过后才清理', async () => {
+    const txId = 'resume-committed-verified'
+    const { modDir, backupDir } = swappedArchiveTx(txId)
+    const h = setup()
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', resumeBlob)
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+    cloudWal.patchTransaction(txId, { manifestCommitted: true })
+    let backupSeenDuringVerify = false
+    h.webdav.onSha256 = () => {
+      backupSeenDuringVerify = fs.existsSync(backupDir)
+    }
+
+    const result = await h.service.resumeSwappedTransactions()
+
+    expect(result.completed).toEqual([txId])
+    expect(result.errors).toEqual([])
+    expect(backupSeenDuringVerify).toBe(true)
+    expect(h.webdav.calls).toContain('sha256:zzz/blobs/archive-resume.7z')
+    expect(fs.existsSync(backupDir)).toBe(false)
+    expect(cloudWal.readTransaction(txId)).toBeNull()
+    expect(fs.existsSync(path.join(modDir, 'mod.json'))).toBe(true)
+  })
+
+  it('注入的 WAL 实现忽略校验钩子时，pendingCommittedCleanup 仍由服务逐项核验后再清理，默认放行', async () => {
+    const txId = 'resume-committed-fallback'
+    const { modDir, backupDir } = swappedArchiveTx(txId)
+    const h = setup({
+      wal: { recoverPendingTransactions: () => cloudWal.recoverPendingTransactions() }
+    })
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', resumeBlob)
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+    cloudWal.patchTransaction(txId, { manifestCommitted: true })
+    let backupSeen = false
+    h.webdav.onSha256 = () => {
+      backupSeen = fs.existsSync(backupDir)
+    }
+
+    const result = await h.service.resumeSwappedTransactions()
+
+    expect(result.completed).toEqual([txId])
+    expect(result.errors).toEqual([])
+    expect(backupSeen).toBe(true)
+    expect(h.webdav.calls).toContain('sha256:zzz/blobs/archive-resume.7z')
+    expect(fs.existsSync(backupDir)).toBe(false)
+    expect(cloudWal.readTransaction(txId)).toBeNull()
+    expect(fs.readFileSync(path.join(modDir, 'mod.json'), 'utf8')).toContain('续传Mod')
+  })
+
+  it('清单已提交但远端内容同长度损坏：启动收尾转人工并保留备份，修复前重试拒绝清理，恢复内容后才可完成', async () => {
+    const txId = 'resume-committed-corrupt'
+    const { modDir, backupDir } = swappedArchiveTx(txId)
+    const h = setup()
+    const corrupted = Buffer.from(resumeBlob)
+    corrupted[3] ^= 0x40
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', corrupted)
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+    cloudWal.patchTransaction(txId, { manifestCommitted: true })
+
+    const result = await h.service.resumeSwappedTransactions()
+
+    expect(result.completed).toEqual([])
+    expect(cloudWal.readTransaction(txId)).toMatchObject({
+      phase: 'needs_manual_recovery',
+      manifestCommitted: true
+    })
+    expect(cloudWal.readTransaction(txId)?.lastError).toContain('SHA-256')
+    expect(fs.readFileSync(path.join(backupDir, 'old.ini'), 'utf8')).toBe('old')
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
+    const notices = h.service.listManualRecoveries()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ txId, type: 'archive', backupDir })
+    expect(notices[0].lastError).toContain('SHA-256')
+
+    await expect(h.service.completeCommittedRecovery(txId)).rejects.toMatchObject({ code: 'CLOUD_SHA256_MISMATCH' })
+    expect(cloudWal.readTransaction(txId)?.phase).toBe('needs_manual_recovery')
+    expect(fs.readFileSync(path.join(backupDir, 'old.ini'), 'utf8')).toBe('old')
+
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', resumeBlob)
+    let backupSeenDuringRetry = false
+    h.webdav.onSha256 = () => {
+      backupSeenDuringRetry = fs.existsSync(backupDir)
+    }
+    expect(await h.service.completeCommittedRecovery(txId)).toBe(true)
+    expect(backupSeenDuringRetry).toBe(true)
+    expect(fs.existsSync(backupDir)).toBe(false)
+    expect(cloudWal.readTransaction(txId)).toBeNull()
+    expect(fs.readFileSync(path.join(modDir, 'mod.json'), 'utf8')).toContain('续传Mod')
   })
 
   it.each([
@@ -1572,6 +1849,96 @@ describe('CloudArchiveService 秒归档字段校验（F5）', () => {
     const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
     expect(entry.unpackedSize).toBe(h.packResults.at(-1)!.unpackedSize)
     expect(entry.unpackedFileCount).toBeGreaterThan(0)
+  })
+
+  it('秒归档发现远端同长度损坏时不引用旧 blob，自动改为打包上传新归档并只提交已核验内容', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    await archive(h.service)
+    await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    const disabledDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    const oldCloud = readJson(path.join(disabledDir, 'mod.json')).cloudArchive
+    const oldRel = `zzz/blobs/${oldCloud.archiveId}.7z`
+    const corrupted = Buffer.from(h.webdav.blobs.get(oldRel)!)
+    corrupted[Math.floor(corrupted.length / 2)] ^= 0x5a
+    h.webdav.blobs.set(oldRel, corrupted)
+    const packCount = h.packCalls.length
+    const putCount = h.webdav.calls.filter((call) => call.startsWith('put:')).length
+
+    const again = await archive(h.service)
+
+    expect(again.phase).toBe('completed')
+    expect(again.instantArchive).toBeFalsy()
+    expect(h.packCalls).toHaveLength(packCount + 1)
+    expect(h.webdav.calls.filter((call) => call.startsWith('put:'))).toHaveLength(putCount + 1)
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    expect(entry.archiveId).not.toBe(oldCloud.archiveId)
+    const newBytes = h.webdav.blobs.get(`zzz/blobs/${entry.archiveId}.7z`)!
+    expect(crypto.createHash('sha256').update(newBytes).digest('hex')).toBe(entry.archiveSha256)
+    expect(h.webdav.calls).toContain(`sha256:zzz/blobs/${entry.archiveId}.7z`)
+    const updated = readJson(path.join(disabledDir, 'mod.json')).cloudArchive
+    expect(updated.archiveId).toBe(entry.archiveId)
+    expect(updated.archiveSha256).toBe(entry.archiveSha256)
+  })
+
+  it('秒归档摘要读取暂时失败时整个任务失败关闭，不提交清单，也不删除唯一完整的本地副本', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    await archive(h.service)
+    await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    const disabledDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    const oldCloud = readJson(path.join(disabledDir, 'mod.json')).cloudArchive
+    h.webdav.onSha256 = () => {
+      throw Object.assign(new Error('instant verify readback failed'), { code: 'CLOUD_WEBDAV_HTTP_ERROR' })
+    }
+
+    const again = await archive(h.service)
+
+    expect(again.phase).toBe('failed')
+    expect(again.errorCode).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBe(oldCloud.archiveId)
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('local_synced')
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(disabledDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+  })
+
+  it('秒归档 HEAD 命中后 GET 判定旧对象不存在：改为重新打包上传，不让已停用本地 Mod 卡在失败态', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    await archive(h.service)
+    await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    const disabledDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    const oldCloud = readJson(path.join(disabledDir, 'mod.json')).cloudArchive
+    const oldRel = `zzz/blobs/${oldCloud.archiveId}.7z`
+    h.webdav.onSha256 = (relPath) => {
+      if (relPath === oldRel) {
+        throw Object.assign(new Error('GET old blob failed'), {
+          code: 'CLOUD_WEBDAV_HTTP_ERROR',
+          details: { httpStatus: 404 }
+        })
+      }
+    }
+    const packCount = h.packCalls.length
+
+    const again = await archive(h.service)
+
+    expect(again.phase).toBe('completed')
+    expect(again.instantArchive).toBeFalsy()
+    expect(h.packCalls).toHaveLength(packCount + 1)
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    expect(entry.archiveId).not.toBe(oldCloud.archiveId)
+    const stored = h.webdav.blobs.get(`zzz/blobs/${entry.archiveId}.7z`)!
+    expect(crypto.createHash('sha256').update(stored).digest('hex')).toBe(entry.archiveSha256)
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('archived')
   })
 
   it('秒归档保留 localCloud.archivedAt，不刷新为当前时间', async () => {

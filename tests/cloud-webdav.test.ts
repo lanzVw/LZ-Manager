@@ -1637,6 +1637,235 @@ describe('流式下载', () => {
   })
 })
 
+describe('远端归档流式 SHA-256 校验', () => {
+  it('大响应按块计算摘要且不触发 JSON 缓冲上限，也不在磁盘落包', async () => {
+    const payload = randomBytes(200_000)
+    const server = await startServer((req, res) => {
+      expect(req.method).toBe('GET')
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      for (let offset = 0; offset < payload.length; offset += 8192) {
+        res.write(payload.subarray(offset, offset + 8192))
+      }
+      res.end()
+    })
+
+    const digest = await makeClient(server.url, { maxResponseBytes: 64 }).getFileSha256('zzz/blobs/a.7z')
+
+    expect(digest).toEqual({
+      sha256: createHash('sha256').update(payload).digest('hex'),
+      bytes: payload.length
+    })
+  })
+
+  it('无 Content-Length 的 chunked 响应在完整结束时同样给出摘要', async () => {
+    const payload = randomBytes(65_537)
+    const server = await startServer(async (_req, res) => {
+      res.statusCode = 200
+      res.write(payload.subarray(0, 1024))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      res.end(payload.subarray(1024))
+    })
+
+    const digest = await makeClient(server.url).getFileSha256('zzz/blobs/chunked.7z')
+
+    expect(digest.sha256).toBe(createHash('sha256').update(payload).digest('hex'))
+    expect(digest.bytes).toBe(payload.length)
+  })
+
+  it('404 与 401 沿用统一 HTTP/鉴权错误映射', async () => {
+    const server = await startServer((req, res) => {
+      res.statusCode = req.url?.includes('private') ? 401 : 404
+      res.end('no body')
+    })
+
+    await expectCloudErrorAsync(
+      () => makeClient(server.url).getFileSha256('zzz/blobs/missing.7z'),
+      'CLOUD_WEBDAV_HTTP_ERROR'
+    )
+    await expectCloudErrorAsync(
+      () => makeClient(server.url).getFileSha256('zzz/blobs/private.7z'),
+      'CLOUD_WEBDAV_AUTH_FAILED'
+    )
+  })
+
+  it('Content-Length 未收满即断开时拒绝给出摘要', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '1000')
+      res.write(Buffer.alloc(10, 1))
+      setTimeout(() => res.destroy(), 20)
+    })
+
+    await expectCloudErrorAsync(
+      () => makeClient(server.url, { responseStallTimeoutMs: 2_000 }).getFileSha256('zzz/blobs/trunc.7z'),
+      'CLOUD_WEBDAV_HTTP_ERROR'
+    )
+  })
+
+  it('响应中途静默超时按响应停滞失败', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '1000')
+      res.write(Buffer.alloc(10, 1))
+    })
+    const started = Date.now()
+    let caught: any
+    try {
+      await makeClient(server.url, { responseStallTimeoutMs: 100 }).getFileSha256('zzz/blobs/stall.7z')
+    } catch (err) {
+      caught = err
+    }
+
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(caught.message).toContain('网络错误或超时')
+    expect(Date.now() - started).toBeLessThan(1_500)
+  })
+
+  it('预先取消与读取中途取消均以 AbortError 结束', async () => {
+    const server = await startServer(async (_req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Length', '200000')
+      res.write(Buffer.alloc(100000, 1))
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      res.end(Buffer.alloc(100000, 2))
+    })
+
+    const preAbort = new AbortController()
+    preAbort.abort()
+    let preError: any
+    try {
+      await makeClient(server.url).getFileSha256('zzz/blobs/pre.7z', { signal: preAbort.signal })
+    } catch (err) {
+      preError = err
+    }
+    expect(preError?.name).toBe('AbortError')
+
+    const midAbort = new AbortController()
+    setTimeout(() => midAbort.abort(), 20)
+    let midError: any
+    try {
+      await makeClient(server.url).getFileSha256('zzz/blobs/mid.7z', { signal: midAbort.signal })
+    } catch (err) {
+      midError = err
+    }
+    expect(midError?.name).toBe('AbortError')
+  })
+
+  it('503 后重试成功时只返回完整成功响应的摘要', async () => {
+    const payload = randomBytes(32_768)
+    let attempts = 0
+    const server = await startServer((_req, res) => {
+      attempts += 1
+      if (attempts === 1) {
+        res.statusCode = 503
+        res.end('busy')
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      res.end(payload)
+    })
+
+    const digest = await makeClient(server.url, { retry: { baseDelayMs: 5, jitterMs: 0 } })
+      .getFileSha256('zzz/blobs/retry.7z')
+
+    expect(attempts).toBe(2)
+    expect(digest).toEqual({
+      sha256: createHash('sha256').update(payload).digest('hex'),
+      bytes: payload.length
+    })
+  })
+
+  it('重定向响应的正文长期不结束时仍按 Location 继续，绝不等待或摘要错误页', async () => {
+    const payload = randomBytes(4096)
+    const server = await startServer((req, res) => {
+      if (req.url?.endsWith('/redirect.7z')) {
+        res.statusCode = 302
+        res.setHeader('Location', '/final/blob.7z')
+        res.write(Buffer.alloc(512, 7))
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      res.end(payload)
+    })
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const digest = await Promise.race([
+        makeClient(server.url).getFileSha256('zzz/blobs/redirect.7z'),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('hash redirect hung on non-2xx body')), 1_500)
+        })
+      ])
+      expect(digest).toEqual({
+        sha256: createHash('sha256').update(payload).digest('hex'),
+        bytes: payload.length
+      })
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    expect(server.records.map((record) => record.method)).toEqual(['GET', 'GET'])
+  })
+
+  it('503 响应头已到但正文不结束时仍能在退避后重试并得到完整摘要', async () => {
+    const payload = randomBytes(16_384)
+    let attempts = 0
+    const server = await startServer((_req, res) => {
+      attempts += 1
+      if (attempts === 1) {
+        res.statusCode = 503
+        res.write('still thinking')
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      res.end(payload)
+    })
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const digest = await Promise.race([
+        makeClient(server.url, { retry: { baseDelayMs: 5, jitterMs: 0 } }).getFileSha256('zzz/blobs/retry-body.7z'),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('hash retry hung on non-2xx body')), 1_500)
+        })
+      ])
+      expect(attempts).toBe(2)
+      expect(digest.sha256).toBe(createHash('sha256').update(payload).digest('hex'))
+      expect(digest.bytes).toBe(payload.length)
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  })
+
+  it('分块 200 响应实际字节数超过上限时立即拒绝，不等到无限流结束', async () => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 200
+      // 不声明 Content-Length（chunked）；正文一直不结束，只能靠收到的字节计数及时止损
+      res.write(randomBytes(600))
+      res.write(randomBytes(600))
+    })
+    let caught: any
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        makeClient(server.url, { responseStallTimeoutMs: 5_000 })
+          .getFileSha256('zzz/blobs/oversize-chunked.7z', { maxBytes: 1000 })
+          .catch((err) => { caught = err }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('oversize chunked hash was not cut off')), 1_500)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe('CLOUD_SHA256_MISMATCH')
+    expect(caught.message).toContain('字节数上限')
+  })
+})
+
 describe('manifest 404 / 损坏 / 三路合并 (T6)', () => {
   it('returns an empty manifest on first 404', async () => {
     const server = await startServer((req, res) => {

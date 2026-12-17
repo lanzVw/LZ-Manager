@@ -319,21 +319,76 @@ describe('T13 崩溃自愈（4 种崩溃态）', () => {
     expect(walExists(tx.txId)).toBe(true)
   })
 
-  it('swapped + manifestCommitted=true：清理 backupDir 与 WAL', async () => {
-    const target = makeMod('crash-swapped')
-    const tx = beginFor(target, { txId: 'id-swapped' })
+  function committedSwappedArchive(txId: string): { target: string; tx: ReturnType<typeof beginFor> } {
+    const target = makeMod(`committed-${txId}`)
+    const tx = beginFor(target, { txId })
     writeAt(tx.stageDir, 'a.ini', 'new')
     savePhase(tx.txId, 'swapped')
     fs.renameSync(target, tx.backupDir)
     fs.renameSync(tx.stageDir, target)
     patchTransaction(tx.txId, { manifestCommitted: true })
+    return { target, tx }
+  }
+
+  it('swapped + manifestCommitted=true 的归档没有远端校验钩子时保留 backupDir 与 WAL', async () => {
+    const { target, tx } = committedSwappedArchive('id-swapped')
 
     const summary = await recoverPendingTransactions()
 
+    expect(summary.recovered).not.toContain(tx.txId)
+    expect(summary.pendingCommittedCleanup).toEqual([tx.txId])
+    expect(summary.manual).toEqual([])
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('new')
+    expect(fs.readFileSync(path.join(tx.backupDir, 'a.ini'), 'utf8')).toBe('old')
+    expect(walExists(tx.txId)).toBe(true)
+  })
+
+  it('归档清理前先等待远端摘要校验成功，校验时备份仍在', async () => {
+    const { target, tx } = committedSwappedArchive('id-swapped-verified')
+    const order: string[] = []
+
+    const summary = await recoverPendingTransactions({
+      beforeCleanupArchive: async (candidate) => {
+        expect(candidate.txId).toBe(tx.txId)
+        expect(candidate.manifestCommitted).toBe(true)
+        expect(fs.existsSync(candidate.backupDir)).toBe(true)
+        order.push('verified')
+      }
+    })
+
+    expect(order).toEqual(['verified'])
     expect(summary.recovered).toContain(tx.txId)
+    expect(summary.pendingCommittedCleanup).toEqual([])
     expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('new')
     expect(fs.existsSync(tx.backupDir)).toBe(false)
     expect(walExists(tx.txId)).toBe(false)
+  })
+
+  it('归档远端摘要校验失败时转人工告警并原样保留备份，不删除 WAL', async () => {
+    const { target, tx } = committedSwappedArchive('id-swapped-corrupt')
+
+    const summary = await recoverPendingTransactions({
+      beforeCleanupArchive: async () => {
+        throw new Error('远端 SHA-256 不一致')
+      }
+    })
+
+    expect(summary.recovered).not.toContain(tx.txId)
+    expect(summary.pendingCommittedCleanup).toEqual([])
+    expect(summary.manual).toHaveLength(1)
+    expect(summary.manual[0]).toMatchObject({
+      txId: tx.txId,
+      type: 'archive',
+      backupDir: tx.backupDir,
+      lastError: expect.stringContaining('远端 SHA-256 不一致')
+    })
+    expect(readTransaction(tx.txId)).toMatchObject({
+      phase: 'needs_manual_recovery',
+      manifestCommitted: true
+    })
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('new')
+    expect(fs.readFileSync(path.join(tx.backupDir, 'a.ini'), 'utf8')).toBe('old')
+    expect(walExists(tx.txId)).toBe(true)
   })
 
   it('swapped + manifestCommitted=false：保留 backupDir 与 WAL，交给 service 补提交', async () => {

@@ -39,9 +39,9 @@ import {
   recoverPendingTransactions,
   updatePhase
 } from './cloud-wal'
-import type { BeginWalTransactionInput, WalRecoverySummary, WalTransactionPatch } from './cloud-wal'
+import type { BeginWalTransactionInput, WalFsHooks, WalRecoverySummary, WalTransactionPatch } from './cloud-wal'
 import { probeFreeDiskBytes } from './cloud-disk-space'
-import type { CleanupOrphanBlobsOptions, CleanupOrphanBlobsResult } from './cloud-webdav'
+import type { CleanupOrphanBlobsOptions, CleanupOrphanBlobsResult, HashFileOptions } from './cloud-webdav'
 import { resolveCloudTempRoot, resolvePathInsideRoot, toWinLongPath } from './user-paths'
 
 /**
@@ -117,6 +117,8 @@ export interface CloudWebDavApi {
     mutator: (draft: CloudManifestV1) => void
   ): Promise<CloudManifestV1>
   putFile(relPath: string, localFile: string, options?: CloudPutFileOptions): Promise<void>
+  /** 流式读取远端对象计算 SHA-256 与字节数；用于提交清单或删除本地备份前核对实际内容 */
+  getFileSha256(relPath: string, options?: HashFileOptions): Promise<{ sha256: string; bytes: number }>
   delete(relPath: string): Promise<boolean>
   cleanupOrphanBlobs(options: CleanupOrphanBlobsOptions): Promise<CleanupOrphanBlobsResult>
 }
@@ -148,7 +150,7 @@ export interface CloudWalOps {
   readTransaction(txId: string): WalTransaction | null
   completeTransaction(txId: string): Promise<void>
   atomicSwapModDir(tx: WalTransaction): Promise<WalTransaction>
-  recoverPendingTransactions(): Promise<WalRecoverySummary>
+  recoverPendingTransactions(hooks?: WalFsHooks): Promise<WalRecoverySummary>
   /** 同步读取全部在途 WAL 事务；用于刷新人工恢复锁定集 */
   listPendingTransactions(): WalTransaction[]
   buildSiblingPaths(modDir: string, shortId: string): { stageDir: string; backupDir: string }
@@ -1094,6 +1096,65 @@ export class CloudArchiveService {
   }
 
   /**
+   * 远端清单与 WAL 记录的摘要、字节数必须同时匹配。HEAD 只证明对象存在且长度相同，
+   * 不能证明内容未在上传链路或存储端被替换，因此提交清单和删除最后一份本地备份前都要核验。
+   */
+  private async assertRemoteArchiveIntact(
+    archive: Pick<WalTransaction, 'gameId' | 'archiveId' | 'archiveSha256' | 'archiveSize'>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const expected = String(archive.archiveSha256 ?? '').trim().toLowerCase()
+    if (!/^[a-f0-9]{64}$/.test(expected) || !Number.isSafeInteger(archive.archiveSize) || archive.archiveSize < 0) {
+      throw new CloudArchiveServiceError(
+        'CLOUD_SHA256_MISMATCH',
+        '归档记录的长度或 SHA-256 无效，拒绝提交清单或清理本地备份'
+      )
+    }
+    // 带上限：远端若返回超长分块响应，在越界块处立即失败，不把启动恢复/人工恢复无限拖住
+    const actual = await this.webdav.getFileSha256(blobRelPath(archive.gameId, archive.archiveId), {
+      signal,
+      maxBytes: archive.archiveSize
+    })
+    if (actual.sha256 !== expected) {
+      throw new CloudArchiveServiceError(
+        'CLOUD_SHA256_MISMATCH',
+        '远端归档 SHA-256 校验失败，拒绝提交清单或清理本地备份'
+      )
+    }
+    if (actual.bytes !== archive.archiveSize) {
+      throw new CloudArchiveServiceError(
+        'CLOUD_SHA256_MISMATCH',
+        `远端归档字节数与 WAL 不符（期望 ${archive.archiveSize}，实际 ${actual.bytes}），拒绝提交清单或清理本地备份`
+      )
+    }
+  }
+
+  /**
+   * 人工确认后的已提交事务收尾。归档型必须先从远端读回并核对内容，网络失败或内容不符时
+   * 保持人工状态与备份原样；只有核验通过（或恢复型事务已校验过下载包）才允许删除本地备份。
+   */
+  public async completeCommittedRecovery(txId: string): Promise<boolean> {
+    const tx = this.wal.readTransaction(txId)
+    if (!tx) return false
+    if (!tx.manifestCommitted || (tx.phase !== 'needs_manual_recovery' && tx.phase !== 'swapped')) return false
+    if (tx.type === 'archive') await this.assertRemoteArchiveIntact(tx)
+    // 核验通过后才切回 swapped；校验失败留在人工状态，不把待核对事务伪装成可自动收尾。
+    this.wal.patchTransaction(txId, { phase: 'swapped', lastError: undefined })
+    try {
+      await this.wal.completeTransaction(txId)
+    } catch (cleanupErr: any) {
+      try {
+        this.wal.patchTransaction(txId, {
+          phase: 'needs_manual_recovery',
+          lastError: `WAL 收尾清理失败：${cleanupErr?.code || cleanupErr?.message || cleanupErr}`
+        })
+      } catch (_) { /* 保留 swapped + committed，至少下次启动还能重试清理 */ }
+      throw cleanupErr
+    }
+    return true
+  }
+
+  /**
    * 续传 swapped + manifestCommitted=false 的归档事务。
    * 单个事务失败只汇总，不阻塞其它事务，也不删除 WAL。
    */
@@ -1102,7 +1163,11 @@ export class CloudArchiveService {
     // 并在第一次触碰磁盘前先从 WAL 建立锁定，不能等异步 recovery 返回后才上锁。
     return this.runMaintenanceExclusive('续传归档恢复', async () => {
       this.refreshRecoveryLocks()
-      const summary = await this.wal.recoverPendingTransactions()
+      const summary = await this.wal.recoverPendingTransactions({
+        beforeCleanupArchive: async (tx) => {
+          await this.assertRemoteArchiveIntact(tx)
+        }
+      })
       this.rememberManualNotices(summary.manual)
       this.refreshRecoveryLocks()
       this.addManualLocks(summary.manual)
@@ -1117,7 +1182,29 @@ export class CloudArchiveService {
   }
 
   private async resumeSwappedTransactionsLocked(summary: WalRecoverySummary): Promise<CloudResumeResult> {
-    const result: CloudResumeResult = { completed: [], skipped: [], errors: [] }
+    // WAL 已通过注入钩子核验并自动收尾的事务同样属于本次续传完成项，不能悄悄消失
+    const result: CloudResumeResult = { completed: [...summary.recovered], skipped: [], errors: [] }
+
+    // 正常经本服务调用 recover 时已由钩子核验并收尾；这里仍处理未识别钩子的注入实现，
+    // 任何待清理归档都必须先核验再 complete，未知状态一律保留现场。
+    for (const txId of summary.pendingCommittedCleanup || []) {
+      try {
+        const tx = this.wal.readTransaction(txId)
+        if (!tx) {
+          result.errors.push({ txId, message: 'WAL 事务不存在' })
+          continue
+        }
+        if (tx.type !== 'archive' || !tx.manifestCommitted || tx.phase !== 'swapped') {
+          result.errors.push({ txId, code: 'CLOUD_MANUAL_RECOVERY_REQUIRED', message: 'WAL 状态不满足已提交归档的清理条件' })
+          continue
+        }
+        await this.assertRemoteArchiveIntact(tx)
+        await this.wal.completeTransaction(txId)
+        result.completed.push(txId)
+      } catch (err: any) {
+        result.errors.push({ txId, code: asServiceError(err).code, message: err?.message || String(err) })
+      }
+    }
 
     for (const txId of summary.pendingManifestCommit) {
       try {
@@ -1155,6 +1242,8 @@ export class CloudArchiveService {
           })
           continue
         }
+        // 恢复续传同样不能只凭长度相同就补提交；读取远端实际字节并核对 WAL 摘要后才触碰清单与备份
+        await this.assertRemoteArchiveIntact(tx)
         const manifest = await this.webdav.getManifest(tx.gameId)
         const existing = manifest.entries[tx.modKey]
         if (!existing || existing.archiveId !== tx.archiveId) {
@@ -1586,7 +1675,7 @@ export class CloudArchiveService {
       try {
         // 阶段创建与真正开始之间可能刚被 watcher 置暂停：不要先跑一段做工再中断
         if (stage.signal.aborted) throw createStageAbortedError()
-        const instantHead = await this.tryInstantArchiveHead(ctx.game.id, localCloud, decisionScan, task.forceReupload)
+        const instantHead = await this.tryInstantArchiveHead(ctx.game.id, localCloud, decisionScan, task.forceReupload, stage.signal)
         if (instantHead) {
           instantArchive = true
           archiveId = localCloud.archiveId
@@ -1649,6 +1738,8 @@ export class CloudArchiveService {
             '上传后远端 blob 缺失或长度不符'
           )
         }
+        // 服务端可能返回 2xx 却保存了同长度的损坏内容；提交清单/删除本地原目录前必须回读实际摘要
+        await this.assertRemoteArchiveIntact({ gameId: ctx.game.id, archiveId, archiveSha256, archiveSize }, stage.signal)
         // upload/finalizing 仍在可中断窗口：确认完成前游戏已启动时不得开始交换/提交
         if (stage.signal.aborted) throw createStageAbortedError()
         break
@@ -1736,7 +1827,8 @@ export class CloudArchiveService {
     gameId: string,
     localCloud: any,
     scan: ModAssetClassification,
-    forceReupload: boolean
+    forceReupload: boolean,
+    signal?: AbortSignal
   ): Promise<boolean> {
     if (forceReupload) return false
     if (localCloud?.status !== 'local_synced') return false
@@ -1761,8 +1853,30 @@ export class CloudArchiveService {
       return false
     }
     if (localCloud.contentFingerprint !== scan.contentFingerprint) return false
-    const head = await this.webdav.head(blobRelPath(gameId, localCloud.archiveId))
-    return contentLengthOf(head) === localCloud.archiveSize
+    const archiveRelPath = blobRelPath(gameId, localCloud.archiveId)
+    const head = await this.webdav.head(archiveRelPath)
+    if (contentLengthOf(head) !== localCloud.archiveSize) return false
+    try {
+      // 秒归档会立刻把本地原目录换成骨架；仅凭 HEAD 长度相同就信任旧 blob 等于拿损坏远端替换唯一本地副本
+      await this.assertRemoteArchiveIntact({
+        gameId,
+        archiveId: localCloud.archiveId,
+        archiveSha256: localCloud.archiveSha256,
+        archiveSize: localCloud.archiveSize
+      }, signal)
+      return true
+    } catch (err) {
+      const httpStatus = err?.details?.httpStatus
+      const oldBlobUnusable = (err instanceof CloudArchiveServiceError && err.code === 'CLOUD_SHA256_MISMATCH') ||
+        (err?.code === 'CLOUD_WEBDAV_HTTP_ERROR' && (httpStatus === 404 || httpStatus === 410))
+      if (oldBlobUnusable) {
+        // 本地内容仍完整且指纹未变：旧包摘要不符或 HEAD 后被判定不存在，放弃引用并走正常打包上传签发新 archiveId
+        this.warn(`秒归档跳过：旧远端归档不可用（${localCloud.archiveId}），改为重新打包上传`)
+        return false
+      }
+      // 网络/鉴权/取消等无法得出结论的失败直接上抛，不拿本地唯一副本冒险交换或提交
+      throw err
+    }
   }
 
   private async executeRestore(task: InternalTask): Promise<void> {

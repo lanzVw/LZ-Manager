@@ -58,10 +58,8 @@ import {
 } from '../core/cloud-archive-service'
 import { CloudWebDavClient } from '../core/cloud-webdav'
 import {
-  completeTransaction,
   listPendingTransactions,
   listQuarantinedWalFiles,
-  patchTransaction,
   readTransaction,
   rollbackManualTransaction
 } from '../core/cloud-wal'
@@ -312,6 +310,7 @@ const cloudWebDavApi: CloudWebDavApi = {
   readManifestWithFallback: (gameId) => makeCloudWebDavClient().readManifestWithFallback(gameId),
   commitManifestAtomic: (gameId, mutator) => makeCloudWebDavClient().commitManifestAtomic(gameId, mutator),
   putFile: (relPath, localFile, options) => makeCloudWebDavClient().putFile(relPath, localFile, options),
+  getFileSha256: (relPath, options) => makeCloudWebDavClient().getFileSha256(relPath, options),
   delete: (relPath) => makeCloudWebDavClient().delete(relPath),
   cleanupOrphanBlobs: (options) => makeCloudWebDavClient().cleanupOrphanBlobs(options)
 }
@@ -1396,20 +1395,8 @@ function setupIpc() {
           if (!cloudArchiveService.persistManualNotice(tx.txId)) return false
         }
         if (tx.manifestCommitted) {
-          // 清单已提交，只是此前删除 backup/temp 时遇到占用等瞬时错误：恢复成 swapped 后重试幂等收尾。
-          // 失败时退回 manual 留在界面可重试；若其间崩溃，启动自愈会按 swapped + committed 继续清理。
-          patchTransaction(tx.txId, { phase: 'swapped', lastError: undefined })
-          try {
-            await completeTransaction(tx.txId)
-          } catch (cleanupErr: any) {
-            try {
-              patchTransaction(tx.txId, {
-                phase: 'needs_manual_recovery',
-                lastError: `WAL 收尾清理失败：${cleanupErr?.code || cleanupErr?.message || cleanupErr}`
-              })
-            } catch (_) { /* 保留 swapped + committed，至少下次启动还能重试清理 */ }
-            throw cleanupErr
-          }
+          // 已提交归档先回读远端摘要再收尾；核验或清理失败均由服务保持/恢复 manual，备份不会被提前删除。
+          if (!(await cloudArchiveService.completeCommittedRecovery(tx.txId))) return false
         } else {
           // 未提交清单的 manual 表示交换未完成、原目录应还原；走 WAL 的幂等回滚并直接放弃事务，绝不伪装成 swapped 触发归档补提交。
           const rolledBack = await rollbackManualTransaction(tx.txId)
