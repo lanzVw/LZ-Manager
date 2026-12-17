@@ -1007,6 +1007,62 @@ describe('上传错误原因保留与令牌桶吞吐 (U1)', () => {
     }
   })
 
+  it('refills by elapsed monotonic time when timer callbacks arrive late', async () => {
+    vi.useFakeTimers()
+    try {
+      const bytesPerSecond = 2048 * 1024
+      // 模拟 Windows 约 15.6ms 计时粒度：原 50ms setInterval 实测约 62.5ms 才触发，
+      // 即每 1ms 假时钟定时器时间对应 1.25ms 真实流逝时间。
+      const monotonicNow = () => performance.now() * 1.25
+      const throttle = new ThrottleTransform(bytesPerSecond, monotonicNow)
+      let delivered = 0
+      throttle.on('data', (chunk: Buffer) => { delivered += chunk.length })
+      throttle.write(Buffer.alloc(4 * 1024 * 1024, 0x5a))
+      await vi.advanceTimersByTimeAsync(0)
+      const initialBurst = delivered
+      expect(initialBurst).toBe(computeThrottleCapacity(bytesPerSecond))
+
+      const startedAt = monotonicNow()
+      await vi.advanceTimersByTimeAsync(1000)
+      const elapsedMs = monotonicNow() - startedAt
+      const steadyDelivered = delivered - initialBurst
+      const expected = (bytesPerSecond * elapsedMs) / 1000
+      // 旧实现每次 50ms tick 固定补 bps/20（不按真实流逝时间），在约 62.5ms 实际
+      // 间隔下只能送到约 80%；新实现按单调时钟实测间隔补充，贴近设定且不超速。
+      expect(steadyDelivered / expected).toBeGreaterThan(0.98)
+      expect(steadyDelivered / expected).toBeLessThanOrEqual(1.005)
+      throttle.destroy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds catch-up credit after a long event-loop stall', async () => {
+    vi.useFakeTimers()
+    try {
+      const bytesPerSecond = 2048 * 1024
+      let clock = 0
+      const throttle = new ThrottleTransform(bytesPerSecond, () => clock)
+      let delivered = 0
+      throttle.on('data', (chunk: Buffer) => { delivered += chunk.length })
+      throttle.write(Buffer.alloc(4 * 1024 * 1024, 0x5b))
+      await vi.advanceTimersByTimeAsync(0)
+      const initialBurst = delivered
+      expect(initialBurst).toBe(computeThrottleCapacity(bytesPerSecond))
+
+      // 模拟事件循环停顿 10s 后定时器才恢复执行：只允许补发 100ms 上限，不能把
+      // 整段停顿的令牌一次性灌给下游（无界突发）
+      clock = 10_000
+      await vi.advanceTimersByTimeAsync(50)
+      const catchUp = delivered - initialBurst
+      expect(catchUp).toBeGreaterThan(0)
+      expect(catchUp).toBeLessThanOrEqual(Math.ceil((bytesPerSecond * 100) / 1000))
+      throttle.destroy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps uploads without a positive limit unthrottled', async () => {
     const server = await startServer((_req, res) => {
       res.statusCode = 201

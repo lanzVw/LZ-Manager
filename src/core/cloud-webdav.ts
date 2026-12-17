@@ -409,37 +409,66 @@ function decodeXmlText(text: string): string {
     .replace(/&amp;/g, '&')
 }
 
+// 容量按 50ms 窗口计算，而 Windows 计时粒度约 15.6ms：setInterval(50) 实测约 62.5ms
+// 才触发。若每次 tick 先把令牌封顶到 50ms 容量，多出的 12.5ms 额度会被静默丢弃，
+// 稳态吞吐就掉到约 80%；有等待发送的数据时允许本次按实际流逝时间补充并先消费、
+// 再把剩余令牌封顶回容量，单次最大补额限制在 100ms 内以避免事件循环长时间停顿后
+// 产生无界突发。
+const THROTTLE_WINDOW_MS = 50
+const THROTTLE_TICK_MS = 50
+const THROTTLE_MAX_CATCHUP_MS = 100
+
 /**
- * 令牌桶容量：至少保留 64KB 最小突发；高限速时容量必须覆盖单个 50ms tick 的补充量，
- * 否则 tick 末封顶会把稳态吞吐压到 capacity/0.05，设定 2048KB/s 也跑不满。
+ * 令牌桶容量：至少保留 64KB 最小突发；高限速时容量必须覆盖一个 50ms 窗口的补充量，
+ * 否则 tick 末封顶会把稳态吞吐压到 capacity/tick，设定 2048KB/s 也跑不满。
  */
 export function computeThrottleCapacity(bytesPerSecond: number): number {
-  return Math.max(64 * 1024, Math.ceil((bytesPerSecond * 50) / 1000))
+  return Math.max(64 * 1024, Math.ceil((bytesPerSecond * THROTTLE_WINDOW_MS) / 1000))
 }
 
-/** 按动态容量（下限 64KB，高限速时抬升到覆盖单个 50ms tick 补充量）切片的令牌桶；uploadLimitKBps <= 0 时调用方不接此流 */
+/** 按动态容量（下限 64KB，高限速时抬升到覆盖 50ms 窗口补充量）切片的令牌桶；uploadLimitKBps <= 0 时调用方不接此流 */
 export class ThrottleTransform extends Transform {
   private readonly bytesPerSecond: number
   private readonly timer: NodeJS.Timeout
+  private readonly now: () => number
   private tokens = 0
   private readonly capacity: number
+  private lastRefillAt: number
   private pending: Buffer | null = null
   private pendingCallback: TransformCallback | null = null
   private blocked = false
 
-  constructor(bytesPerSecond: number) {
+  constructor(bytesPerSecond: number, now: () => number = () => performance.now()) {
     super()
     this.bytesPerSecond = bytesPerSecond
     this.capacity = computeThrottleCapacity(bytesPerSecond)
     this.tokens = this.capacity
+    this.now = now
+    this.lastRefillAt = this.now()
     this.timer = setInterval(() => {
-      this.tokens = Math.min(this.capacity, this.tokens + this.bytesPerSecond / 20)
+      // 有待发数据且未被背压拦住时，令牌会在本次 tick 被立刻消费：按单调时钟实际
+      // 流逝时间补充，允许临时超过容量后再把未消费余量封回容量。没有等待数据或
+      // 被背压拦住时桶本来就该在容量处封顶，不能凭空多攒信用。
+      const waiting = this.pending !== null && !this.blocked
+      const maxCatchup = (this.bytesPerSecond * THROTTLE_MAX_CATCHUP_MS) / 1000
+      this.refill(waiting ? this.capacity + maxCatchup : this.capacity)
       this.flush()
-    }, 50)
+      if (this.tokens > this.capacity) this.tokens = this.capacity
+    }, THROTTLE_TICK_MS)
     this.timer.unref?.()
   }
 
+  private refill(maxTokens: number): void {
+    const current = this.now()
+    const elapsedMs = Math.min(THROTTLE_MAX_CATCHUP_MS, Math.max(0, current - this.lastRefillAt))
+    this.lastRefillAt = current
+    const credit = (this.bytesPerSecond * elapsedMs) / 1000
+    this.tokens = Math.min(maxTokens, this.tokens + credit)
+  }
+
   public _transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
+    // 新数据到达前先按实际流逝时间补齐空闲期间应得的令牌（仍以容量为突发上限）
+    this.refill(this.capacity)
     this.pending = chunk
     this.pendingCallback = callback
     this.flush()
