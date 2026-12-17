@@ -15,7 +15,7 @@ import type { ProxyEvent } from '../../m5-retry-gate/retry-proxy'
  * 场景 C：连续 429 有界失败（最多 5 次尝试），UI toast/任务错误含固定文案；清故障后经 UI 再次归档成功
  *
  * 安全边界：
- * - 不读写/覆盖真实 config.json、不读取 safeStorage、不打印 webdavUrl/用户名/密码/Authorization。
+ * - 仅在内存保留真实配置非敏感原值；测试期临时修改并在退出前恢复，不读取 safeStorage、不打印 webdavUrl/用户名/密码/Authorization。
  * - 真实 APPDATA 凭据只由应用自身使用；Node 侧仅在内存中持有 webdavUrl 构造代理，日志只输出布尔/长度。
  * - 只操作本 spec 自建的 M5GUI_<runTag>_RETRY* 合成 Mod 与 /LZManagerArchive-M5fix2check 下本次归档。
  * - 不触碰真实 Mod（RabbitFX / 月纱花嫁）与真实预设；cloud-cache 先备份、finally 逐字节恢复。
@@ -748,7 +748,7 @@ test('M5 §6.2 429/503 + Retry-After 真机等价门禁', async () => {
     expect(cfg.backendProfile).toBe('standard_webdav')
     expect(cfg.remoteBasePath, '远端根原值应为 /LZManagerArchive').toBe(ORIG_BASE)
     expect(cfg.uploadLimitKBps, '上传限速原值应为 2048').toBe(ORIG_LIMIT)
-    expect(cfg.pauseWhenGameRunning, 'pauseWhenGameRunning 原值应为 false').toBe(false)
+    expect(typeof cfg.pauseWhenGameRunning, 'pauseWhenGameRunning 原值应为布尔值').toBe('boolean')
     expect(String(cfg.webdavUrl || '').length, '真实配置应有 webdavUrl').toBeGreaterThan(0)
 
     await attachProgressHistory(win)
@@ -1282,9 +1282,13 @@ test('M5 §6.2 429/503 + Retry-After 真机等价门禁', async () => {
     // 1) 应用仍在运行且配置指向测试根时：先取消未终态自有任务、删本轮自有远端归档，再恢复原配置
     if (win && app && originalCfg) {
       if (proxy && testConfigApplied) {
+        let ownTasksDrained = true
         try {
           const qs0 = await getQueueState(win)
-          if (qs0?.ok) {
+          if (!qs0?.ok) {
+            ownTasksDrained = false
+            cleanupIssues.push('取消前无法读取队列状态，跳过远端清理')
+          } else {
             const running = (qs0.data.tasks as QueueTask[]).filter(
               (t) => ownTaskIds.includes(t.taskId) && !['completed', 'failed', 'cancelled'].includes(t.phase)
             )
@@ -1300,17 +1304,24 @@ test('M5 §6.2 429/503 + Retry-After 真机等价门禁', async () => {
                   /* ignore */
                 }
               }
+              let still: QueueTask[] = running
               for (let i = 0; i < 60; i += 1) {
                 await sleep(500)
                 const q = await getQueueState(win)
-                const still = ((q?.data?.tasks as QueueTask[]) || []).filter(
+                still = ((q?.data?.tasks as QueueTask[]) || []).filter(
                   (t) => ownTaskIds.includes(t.taskId) && !['completed', 'failed', 'cancelled'].includes(t.phase)
                 )
                 if (still.length === 0) break
               }
+              if (still.length > 0) {
+                ownTasksDrained = false
+                cleanupIssues.push(`自有任务 30s 内未到终态，跳过远端清理: ${still.map((t) => `${t.taskId}:${t.phase}`).join(',')}`)
+              }
             }
           }
         } catch (e) {
+          ownTasksDrained = false
+          cleanupIssues.push(`取消前读取自有任务状态异常，跳过远端清理: ${String(e).slice(0, 200)}`)
           log(`[finally:cancel] 异常: ${String(e).slice(0, 200)}`)
         }
 
@@ -1318,9 +1329,18 @@ test('M5 §6.2 429/503 + Retry-After 真机等价门禁', async () => {
         log('[finally:ownRemote] 在恢复原配置前，经代理从测试根删除本轮合成 Mod 的远端归档')
         for (const name of allNames) {
           if (remoteDeletedNames.has(name)) continue
+          if (!ownTasksDrained) {
+            log(`[finally:ownRemote] 自有任务未终止，跳过 ${name}`)
+            continue
+          }
           try {
-            const r = await win.evaluate(async ({ modId }) => {
-              const res = await (window as any).lz.cloud.deleteRemoteArchive({
+            const r = await win.evaluate(async ({ modId, expectedRoot }) => {
+              const lz = (window as any).lz
+              const cfg = await lz.getConfig()
+              if (cfg?.cloudArchive?.remoteBasePath !== expectedRoot) {
+                return { ok: false, code: 'CLEANUP_TEST_ROOT_NOT_CONFIRMED' }
+              }
+              const res = await lz.cloud.deleteRemoteArchive({
                 gameId: 'zzz',
                 modId,
                 deleteLocalSkeleton: false
@@ -1334,7 +1354,7 @@ test('M5 §6.2 429/503 + Retry-After 真机等价门禁', async () => {
                   localDeleted: res.data?.localDeleted
                 }
               }
-            }, { modId: `${CHAR}::${name}` })
+            }, { modId: `${CHAR}::${name}`, expectedRoot: NEW_REMOTE_BASE })
             log(`[finally:ownRemote] ${name}: ${JSON.stringify(r)}`)
             if (r?.ok && r.data?.deleted) {
               remoteDeletedNames.add(name)
@@ -1614,6 +1634,9 @@ test('M5 §6.2 429/503 + Retry-After 真机等价门禁', async () => {
         const expectedLimit = originalCfg ? originalCfg.uploadLimitKBps : ORIG_LIMIT
         const expectedPause = originalCfg ? originalCfg.pauseWhenGameRunning : false
         if (
+          diskCfg.activeGameId !== originalCfg?.activeGameId ||
+          diskCfg.enabled !== originalCfg?.enabled ||
+          diskCfg.backendProfile !== originalCfg?.backendProfile ||
           diskCfg.remoteBasePath !== expectedBase ||
           diskCfg.uploadLimitKBps !== expectedLimit ||
           diskCfg.pauseWhenGameRunning !== expectedPause ||
