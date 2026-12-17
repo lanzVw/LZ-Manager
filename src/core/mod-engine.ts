@@ -9,6 +9,7 @@ import { parseIniNamespace, parseShaderCacheValue, parseD3dxCacheRules, contains
 import { getHttpFetch } from './http-client'
 import { LEGACY_PERSIST_BACKUP_SUFFIX, LZ_PERSIST_BACKUP_SUFFIX } from './ini-backup'
 import { resolvePathInsideRoot } from './user-paths'
+import { findLogicalModDirs, stripDisabledPrefixes } from './mod-dir-discovery'
 
 /** 内容哈希，用于市场截图去重（同一张图可能既在根目录又出现在市场接口里） */
 function hashBuffer(buf: Buffer): string {
@@ -250,8 +251,10 @@ export class ModEngine {
 
   /**
    * 远端归档被删除后清除本地 mod.json.cloudArchive，避免骨架继续指向已删 archiveId。
-   * 目录不存在 / mod.json 缺失或损坏都只 warn 并返回 false：远端墓碑已经提交，
-   * 本地元数据清理失败不能反推成「远端删除失败」。
+   * 半失败改名或手工复制可能留下同名的启用/停用（含重复 DISABLED_ 前缀）副本，扫描把它们
+   * 投影为同一 modKey，因此必须逐个清理所有匹配目录，不能清到第一个就返回而留下失效引用。
+   * 某副本 mod.json 缺失/损坏/写入失败时继续尝试其余副本，但整体返回 false；已成功的清理不回滚。
+   * 远端墓碑已经提交，本地元数据清理失败只记录结果，不能反推成「远端删除失败」。
    * cloudArchive 只存在于 mod.json，tags.json 不承载该字段，因此无需做 tags 双写。
    */
   public clearCloudArchiveMeta(modRoot: string, characterName: string, modName: string): boolean {
@@ -261,8 +264,7 @@ export class ModEngine {
       return false
     }
     const safeChar = this.sanitizeSegment(characterName)
-    let baseName = this.sanitizeSegment(modName)
-    while (baseName.startsWith('DISABLED_')) baseName = baseName.slice('DISABLED_'.length)
+    const baseName = stripDisabledPrefixes(this.sanitizeSegment(modName))
     if (!safeChar || !baseName) {
       console.warn('[ModEngine] 清理云端元数据跳过：角色名或 Mod 名非法')
       return false
@@ -276,44 +278,54 @@ export class ModEngine {
       console.warn(`[ModEngine] 清理云端元数据跳过：角色目录不存在 (${safeChar})`)
       return false
     }
-    let modDir: string | null = null
-    for (const candidate of [path.join(charDir, baseName), path.join(charDir, `DISABLED_${baseName}`)]) {
-      const safeDir = resolve(candidate)
-      if (safeDir && fs.existsSync(safeDir)) {
-        modDir = safeDir
-        break
-      }
+
+    // 共用发现口径：重复前缀同样属于被扫描归一为同一 Mod 的残留，符号链接不跟随，
+    // Windows 下沿用文件系统的大小写不敏感，避免非规范大小写调用反而漏清。
+    const scan = findLogicalModDirs(root, charDir, baseName)
+    if ('error' in scan) {
+      console.warn(`[ModEngine] 清理云端元数据跳过：无法读取角色目录 (${safeChar}): ${scan.error}`)
+      return false
     }
-    if (!modDir) {
+    const matchedDirs = scan.dirs
+    if (matchedDirs.length === 0) {
       console.warn(`[ModEngine] 清理云端元数据跳过：Mod 目录不存在 (${safeChar}/${baseName})`)
       return false
     }
-    const metaPath = path.join(modDir, 'mod.json')
-    if (!fs.existsSync(metaPath)) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不存在 (${safeChar}/${baseName})`)
-      return false
+
+    let allSucceeded = true
+    for (const modDir of matchedDirs) {
+      const folderName = path.basename(modDir)
+      const metaPath = path.join(modDir, 'mod.json')
+      if (!fs.existsSync(metaPath)) {
+        console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不存在 (${safeChar}/${folderName})`)
+        allSucceeded = false
+        continue
+      }
+      let meta: any
+      try {
+        meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+      } catch (err: any) {
+        console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不可读 (${safeChar}/${folderName}): ${err?.message || String(err)}`)
+        allSucceeded = false
+        continue
+      }
+      if (!isRecord(meta)) {
+        console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不是对象 (${safeChar}/${folderName})`)
+        allSucceeded = false
+        continue
+      }
+      // 副本可能本来就无云归属（例如另一份是后来放入的普通 Mod）：不写盘、不刷新它的 updatedAt
+      if (!Object.prototype.hasOwnProperty.call(meta, 'cloudArchive')) continue
+      try {
+        delete meta.cloudArchive
+        meta.updatedAt = new Date().toISOString()
+        fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
+      } catch (err: any) {
+        console.warn(`[ModEngine] 清理云端元数据失败 (${safeChar}/${folderName}): ${err?.message || String(err)}`)
+        allSucceeded = false
+      }
     }
-    let meta: any
-    try {
-      meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
-    } catch (err: any) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不可读 (${safeChar}/${baseName}): ${err?.message || String(err)}`)
-      return false
-    }
-    if (!isRecord(meta)) {
-      console.warn(`[ModEngine] 清理云端元数据跳过：mod.json 不是对象 (${safeChar}/${baseName})`)
-      return false
-    }
-    if (!Object.prototype.hasOwnProperty.call(meta, 'cloudArchive')) return true
-    try {
-      delete meta.cloudArchive
-      meta.updatedAt = new Date().toISOString()
-      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8')
-      return true
-    } catch (err: any) {
-      console.warn(`[ModEngine] 清理云端元数据失败 (${safeChar}/${baseName}): ${err?.message || String(err)}`)
-      return false
-    }
+    return allSucceeded
   }
 
   public setPersistBridge(manager: PersistBridgeManager, envRoot: string, enabled: boolean = true, cacheSize: number = 12) {

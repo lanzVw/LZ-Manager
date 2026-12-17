@@ -48,6 +48,7 @@ import type {
 } from '../core/types'
 import type { ModExclusivityMode } from '../core/types'
 import { getLegacyQaqUserDataDir, getLzUserDataDir, resolveModFixerUserDataDir, resolvePathInsideRoot, toWinLongPath } from '../core/user-paths'
+import { findLogicalModDirs, stripDisabledPrefixes as stripDisabledPrefix } from '../core/mod-dir-discovery'
 import { migrateLegacyUserData } from './user-data-migration'
 import {
   CloudArchiveService,
@@ -1080,10 +1081,16 @@ function setupIpc() {
     return null
   }
 
-  const stripDisabledPrefix = (name: string): string => {
-    let base = name
-    while (base.startsWith('DISABLED_')) base = base.slice('DISABLED_'.length)
-    return base
+  // 与 ModEngine 共用同一发现口径：启用、停用及重复 DISABLED_ 前缀都可能是同一逻辑 Mod 的副本。
+  // 清扫/删除不能只探测前两种固定名字，否则双前缀残留会被跳过并误报已处理。
+  const findCloudModDirs = (modRoot: string, characterName: string, bareName: string): string[] => {
+    if (!modRoot) return []
+    const scan = findLogicalModDirs(modRoot, path.join(modRoot, characterName), stripDisabledPrefix(bareName))
+    if ('error' in scan) {
+      console.warn('[LZ Main] 扫描同名本地 Mod 副本失败:', scan.error)
+      return []
+    }
+    return scan.dirs
   }
 
   type ModCloudArchiveRead =
@@ -1130,10 +1137,9 @@ function setupIpc() {
     folderName: string
   ): Promise<boolean> => {
     const modRoot = game.modFolderPath || ''
-    const enabled = path.join(modRoot, characterName, folderName)
-    const disabled = path.join(modRoot, characterName, `DISABLED_${folderName}`)
-    const target = fs.existsSync(enabled) ? enabled : disabled
-    if (!fs.existsSync(target)) return true
+    // 发现器已把启用形态排在停用/重复前缀之前；只移走选中的主目录，其余副本的云引用已由调用方清除
+    const target = findCloudModDirs(modRoot, characterName, folderName)[0]
+    if (!target) return true
     const safe = resolvePathInsideRoot(modRoot, target)
     if (!safe) {
       console.warn('[LZ Main] 本地删除 Mod 目录被路径守卫拒绝:', target)
@@ -1265,12 +1271,14 @@ function setupIpc() {
       // 动作前先避让云锁：墓碑/blob/本地删除都会和交换窗口抢同一目录。
       // 启用/停用两种形态都查（isModLocked 内部也会剥 DISABLED_），目录缺失时
       // 仍看 isModBusy——needs_manual_recovery 下 modDir 可能已不存在而 backup 还在。
-      const localDir = enabledPath && fs.existsSync(enabledPath)
-        ? enabledPath
-        : disabledPath && fs.existsSync(disabledPath) ? disabledPath : ''
+      const localDirs = game?.modFolderPath
+        ? findCloudModDirs(game.modFolderPath, parsed.characterName, bareName)
+        : []
+      const localDir = localDirs[0] || ''
       if (
         (enabledPath && cloudArchiveService.isModLocked(gameId, enabledPath)) ||
         (disabledPath && cloudArchiveService.isModLocked(gameId, disabledPath)) ||
+        localDirs.some((dir) => cloudArchiveService.isModLocked(gameId, dir)) ||
         cloudArchiveService.isModBusy(`${parsed.characterName}::${bareName}`)
       ) {
         return cloudFailure({ code: 'CLOUD_MOD_BUSY', message: '云任务进行中，暂不能删除归档' })
@@ -1290,17 +1298,20 @@ function setupIpc() {
       }
       const manifestEntryFound = entry !== undefined
       await deleteCloudRemoteArchive(gameId, modKey, entry?.archiveId || localArchiveId)
+      // 墓碑已提交后先清理全部同名副本的 cloudArchive，再考虑删除本地骨架：
+      // 启用/停用目录可能并存，且删除成功时只会移走其中一个，不能把 localDeleted:true 当成“没有残留引用”
+      if (game?.modFolderPath && localDir) {
+        const metaCleared = modEngine.clearCloudArchiveMeta(game.modFolderPath, parsed.characterName, bareName)
+        if (!metaCleared) {
+          console.warn('[LZ Main] 远端归档已删除，但本地同名副本的云引用未全部清理，请检查副本 mod.json')
+        }
+      }
       let localDeleted: boolean | undefined
       if (payload.deleteLocalSkeleton === true) {
         // deleted 语义指远端墓碑；本地删除结果单独透出，失败时不能报成整体成功
         localDeleted = game
           ? await removeLocalModDir(game, entry?.characterName || parsed.characterName, entry?.folderName || bareName)
           : false
-      }
-      // 远端墓碑已提交；本地目录仍在时清掉 cloudArchive，
-      // 让残留骨架变成无云归属的普通目录，而不是继续指向已删除的 archiveId
-      if (game?.modFolderPath && localDir && localDeleted !== true) {
-        modEngine.clearCloudArchiveMeta(game.modFolderPath, parsed.characterName, bareName)
       }
       broadcastCloudStateChanged({ gameId, reason: 'remote_deleted', affectedModIds: [modKey] })
       return cloudOk({
@@ -2533,6 +2544,12 @@ function setupIpc() {
         errorCode: typeof err?.code === 'string' ? err.code : 'CLOUD_WEBDAV_HTTP_ERROR',
         error: err?.message || '删除云端归档失败'
       }
+    }
+    // 墓碑已提交：在调用方移走选中的那个目录之前清掉所有同名启用/停用副本的云引用，
+    // 否则本地删除成功时另一个副本仍保留已删 archiveId，详情页也会继续把它当成云端 Mod
+    const metaCleared = modEngine.clearCloudArchiveMeta(game.modFolderPath, characterName, folderName)
+    if (!metaCleared) {
+      console.warn('[LZ Main] 远端归档已删除，但本地同名副本的云引用未全部清理，请检查副本 mod.json')
     }
     broadcastCloudStateChanged({ gameId: game.id, reason: 'remote_deleted', affectedModIds: [modKey] })
     return null

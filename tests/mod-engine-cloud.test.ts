@@ -374,4 +374,101 @@ describe('clearCloudArchiveMeta：远端删档后的本地元数据清理', () =
     expect(engine.clearCloudArchiveMeta(otherRoot, '角色B', 'Other')).toBe(true)
     expect(Object.prototype.hasOwnProperty.call(readMeta(modDir), 'cloudArchive')).toBe(false)
   })
+
+  it('同名启用与停用目录并存时两边都清理，各自其它元数据与目录内容保留', () => {
+    const enabled = makeMod('角色A', 'Dual', {
+      name: '启用副本',
+      description: '保留启用',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+      cloudArchive: cloudMeta('local_synced')
+    })
+    const disabled = makeMod('角色A', 'DISABLED_Dual', {
+      name: '停用副本',
+      description: '保留停用',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+      cloudArchive: cloudMeta('archived')
+    })
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'Dual')).toBe(true)
+
+    for (const [modDir, name, description] of [
+      [enabled, '启用副本', '保留启用'],
+      [disabled, '停用副本', '保留停用']
+    ]) {
+      const meta = readMeta(modDir)
+      expect(Object.prototype.hasOwnProperty.call(meta, 'cloudArchive')).toBe(false)
+      expect(meta.name).toBe(name)
+      expect(meta.description).toBe(description)
+      expect(typeof meta.updatedAt).toBe('string')
+      expect(meta.updatedAt).not.toBe('2020-01-01T00:00:00.000Z')
+      expect(fs.readFileSync(path.join(modDir, 'mod.ini'), 'utf8')).toContain('hash = abc')
+    }
+  })
+
+  it('重复 DISABLED_ 历史半失败前缀也属于同一逻辑 Mod；相似名称不是目标', () => {
+    const targets = [
+      makeMod('角色A', 'Many', { cloudArchive: cloudMeta('local_synced') }),
+      makeMod('角色A', 'DISABLED_Many', { cloudArchive: cloudMeta('archived') }),
+      makeMod('角色A', 'DISABLED_DISABLED_Many', { cloudArchive: cloudMeta('archived') })
+    ]
+    // Windows 目录名不区分大小写，不能把仅大小写不同的名字当独立旁观目录（会落到同一目录）
+    const bystanders = ['Many_backup', 'DISABLED_Many_backup', 'DISABLED_Many2', 'x_Many'].map((folder) =>
+      makeMod('角色A', folder, { name: folder, cloudArchive: cloudMeta('local_synced') })
+    )
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'DISABLED_Many')).toBe(true)
+
+    for (const modDir of targets) {
+      expect(Object.prototype.hasOwnProperty.call(readMeta(modDir), 'cloudArchive')).toBe(false)
+    }
+    for (const modDir of bystanders) {
+      expect(readMeta(modDir).cloudArchive.archiveId).toBe('arc-1')
+      expect(readMeta(modDir).name).toBe(path.basename(modDir))
+    }
+  })
+
+  it('一份无 cloudArchive 时保持其 updatedAt 不动，另一份仍被清理', () => {
+    const plain = makeMod('角色A', 'Mixed', {
+      name: '普通副本',
+      updatedAt: '2020-01-01T00:00:00.000Z'
+    })
+    const tracked = makeMod('角色A', 'DISABLED_Mixed', { cloudArchive: cloudMeta('archived') })
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'Mixed')).toBe(true)
+
+    expect(readMeta(plain)).toEqual({ name: '普通副本', updatedAt: '2020-01-01T00:00:00.000Z' })
+    expect(Object.prototype.hasOwnProperty.call(readMeta(tracked), 'cloudArchive')).toBe(false)
+  })
+
+  it('某一副本 mod.json 损坏时仍清理其余副本，但整体返回 false 且不改写损坏文件', () => {
+    const brokenEnabled = makeMod('角色A', 'HalfBroken', { cloudArchive: cloudMeta('local_synced') })
+    const brokenEnabledMeta = path.join(brokenEnabled, 'mod.json')
+    fs.writeFileSync(brokenEnabledMeta, '{ enabled not json', 'utf8')
+    const healthyDisabled = makeMod('角色A', 'DISABLED_HalfBroken', { cloudArchive: cloudMeta('archived') })
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'HalfBroken')).toBe(false)
+
+    expect(fs.readFileSync(brokenEnabledMeta, 'utf8')).toBe('{ enabled not json')
+    expect(Object.prototype.hasOwnProperty.call(readMeta(healthyDisabled), 'cloudArchive')).toBe(false)
+
+    const healthyEnabled = makeMod('角色A', 'HalfBroken2', { cloudArchive: cloudMeta('local_synced') })
+    const brokenDisabled = makeMod('角色A', 'DISABLED_HalfBroken2', { cloudArchive: cloudMeta('archived') })
+    const brokenDisabledMeta = path.join(brokenDisabled, 'mod.json')
+    fs.writeFileSync(brokenDisabledMeta, '{ disabled not json', 'utf8')
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'HalfBroken2')).toBe(false)
+
+    expect(fs.readFileSync(brokenDisabledMeta, 'utf8')).toBe('{ disabled not json')
+    expect(Object.prototype.hasOwnProperty.call(readMeta(healthyEnabled), 'cloudArchive')).toBe(false)
+  })
+
+  it.runIf(process.platform === 'win32')('Windows 大小写不敏感：非规范大小写调用仍能命中并清理全部副本', () => {
+    const enabled = makeMod('角色A', 'CaseDual', { cloudArchive: cloudMeta('local_synced') })
+    const disabled = makeMod('角色A', 'DISABLED_CaseDual', { cloudArchive: cloudMeta('archived') })
+
+    expect(engine.clearCloudArchiveMeta(modsRoot, '角色A', 'casedual')).toBe(true)
+
+    expect(Object.prototype.hasOwnProperty.call(readMeta(enabled), 'cloudArchive')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(readMeta(disabled), 'cloudArchive')).toBe(false)
+  })
 })
