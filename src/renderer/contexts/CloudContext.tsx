@@ -12,6 +12,7 @@ import type {
   CloudRetryManualRecoveryPayload,
   CloudRetryResult,
   CloudStateChangedEvent,
+  WalQuarantinedFile,
   WalRecoveryItem
 } from '../../core/types'
 
@@ -20,6 +21,7 @@ interface CloudContextType {
   tasks: Record<string, CloudQueueTask>
   pausedByGame: boolean
   manualRecoveries: WalRecoveryItem[]
+  quarantinedWal: WalQuarantinedFile[]
   /** 主进程广播的全量事件；消费者按 gameId 自行过滤 */
   lastStateEvent: (CloudStateChangedEvent & { at: number }) | null
   queueError: string | null
@@ -50,6 +52,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
   const [tasks, setTasks] = useState<Record<string, CloudQueueTask>>(EMPTY_TASKS)
   const [pausedByGame, setPausedByGame] = useState(false)
   const [manualRecoveries, setManualRecoveries] = useState<WalRecoveryItem[]>([])
+  const [quarantinedWal, setQuarantinedWal] = useState<WalQuarantinedFile[]>([])
   const [lastStateEvent, setLastStateEvent] = useState<
     (CloudStateChangedEvent & { at: number }) | null
   >(null)
@@ -73,6 +76,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
         setTasks(next)
         setPausedByGame(res.data.pausedByGame)
         setManualRecoveries(res.data.manualRecoveries)
+        setQuarantinedWal(res.data.quarantinedWal || [])
         setQueueError(null)
       } else {
         // 只暴露错误、保留上一份状态：瞬时读取失败不应把恢复横幅和任务列表清空
@@ -90,6 +94,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
       setTasks(EMPTY_TASKS)
       setPausedByGame(false)
       setManualRecoveries([])
+      setQuarantinedWal([])
       setQueueError(null)
       return
     }
@@ -97,6 +102,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
     setTasks(EMPTY_TASKS)
     setPausedByGame(false)
     setManualRecoveries([])
+    setQuarantinedWal([])
     setQueueError(null)
     void refresh()
 
@@ -180,6 +186,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
       tasks,
       pausedByGame,
       manualRecoveries,
+      quarantinedWal,
       lastStateEvent,
       queueError,
       refresh,
@@ -193,6 +200,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
       tasks,
       pausedByGame,
       manualRecoveries,
+      quarantinedWal,
       lastStateEvent,
       queueError,
       refresh,

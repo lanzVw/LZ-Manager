@@ -860,6 +860,13 @@ export interface WalRecoveryItem {
   createdAt: string
 }
 
+/** 启动自愈隔离的损坏 WAL：只改名保留原文，不参与后续恢复也不自动删除 */
+export interface WalQuarantinedFile {
+  originalName: string
+  quarantinedName: string
+  reason?: string
+}
+
 export type CloudErrorCode =
   | 'CLOUD_NOT_CONFIGURED'
   | 'CLOUD_SECRETS_MISSING'
@@ -1015,6 +1022,7 @@ export interface CloudQueueState {
   pausedByGame: boolean
   tasks: CloudQueueTask[]
   manualRecoveries: WalRecoveryItem[]
+  quarantinedWal: WalQuarantinedFile[]
 }
 
 export interface CloudCancelTaskPayload {

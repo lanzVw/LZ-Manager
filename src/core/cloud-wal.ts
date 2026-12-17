@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import type { CloudErrorCode, WalPhase, WalRecoveryItem, WalTransaction } from './types'
+import type { CloudErrorCode, WalPhase, WalQuarantinedFile, WalRecoveryItem, WalTransaction } from './types'
 import { getCloudWalDir, toWinLongPath } from './user-paths'
 
 /**
@@ -64,6 +64,8 @@ export interface WalRecoverySummary {
   pendingManifestCommit: string[]
   /** 损坏/非法而被跳过的事务文件名（已 warn，绝不静默当作空目录） */
   corrupt: string[]
+  /** 已成功改名隔离的损坏 WAL；原名保留在 corrupt 中，隔离失败不会出现在这里 */
+  quarantined: WalQuarantinedFile[]
 }
 
 export class CloudWalError extends Error {
@@ -177,24 +179,34 @@ function validateWal(value: any, fileName: string): string | null {
   return null
 }
 
-function parseWalFile(filePath: string): WalTransaction | null {
+interface InvalidWalFile {
+  name: string
+  reason: string
+}
+
+function inspectWalFile(filePath: string): { tx: WalTransaction | null; reason?: string } {
   const fileName = path.basename(filePath)
   let parsed: any
   try {
     parsed = JSON.parse(fs.readFileSync(toWinLongPath(filePath), 'utf8'))
   } catch (err: any) {
     console.warn(`[cloud-wal] 跳过损坏的 WAL 文件 ${fileName}: ${err?.message || err}`)
-    return null
+    // 原因会进入恢复摘要，JSON.parse 的报错可能夹带原文片段，这里只给固定文案
+    return { tx: null, reason: 'JSON 解析失败' }
   }
   const problem = validateWal(parsed, fileName)
   if (problem) {
     console.warn(`[cloud-wal] 跳过非法的 WAL 文件 ${fileName}: ${problem}`)
-    return null
+    return { tx: null, reason: problem }
   }
-  return parsed as WalTransaction
+  return { tx: parsed as WalTransaction }
 }
 
-function loadWalTransactions(): { valid: WalTransaction[]; corrupt: string[] } {
+function parseWalFile(filePath: string): WalTransaction | null {
+  return inspectWalFile(filePath).tx
+}
+
+function loadWalTransactions(): { valid: WalTransaction[]; corrupt: InvalidWalFile[] } {
   const dir = getWalDirPath()
   let names: string[]
   try {
@@ -205,14 +217,55 @@ function loadWalTransactions(): { valid: WalTransaction[]; corrupt: string[] } {
   }
 
   const valid: WalTransaction[] = []
-  const corrupt: string[] = []
+  const corrupt: InvalidWalFile[] = []
   for (const name of names.sort()) {
     if (!WAL_FILE_PATTERN.test(name)) continue
-    const tx = parseWalFile(path.join(dir, name))
-    if (tx) valid.push(tx)
-    else corrupt.push(name)
+    const inspected = inspectWalFile(path.join(dir, name))
+    if (inspected.tx) valid.push(inspected.tx)
+    else corrupt.push({ name, reason: inspected.reason || 'WAL 内容非法' })
   }
   return { valid, corrupt }
+}
+
+const QUARANTINED_WAL_RE = /^tx-([A-Za-z0-9_-]{1,128})\.json\.corrupt(?:\.\d+)?$/
+
+/**
+ * 损坏 WAL 不能静默删除：改名保留原文便于人工排查，同时移出 tx-*.json 扫描集合，
+ * 避免每次启动重复告警或把它当空目录。重名时追加序号，绝不覆盖既存隔离现场。
+ */
+function quarantineWalFile(dir: string, fileName: string, reason: string): WalQuarantinedFile | null {
+  let quarantinedName = `${fileName}.corrupt`
+  let suffix = 1
+  while (fs.existsSync(toWinLongPath(path.join(dir, quarantinedName)))) {
+    quarantinedName = `${fileName}.corrupt.${suffix}`
+    suffix += 1
+  }
+  try {
+    fs.renameSync(toWinLongPath(path.join(dir, fileName)), toWinLongPath(path.join(dir, quarantinedName)))
+  } catch (err: any) {
+    console.warn(`[cloud-wal] 隔离损坏的 WAL 文件 ${fileName} 失败: ${err?.message || err}`)
+    return null
+  }
+  console.warn(`[cloud-wal] 已隔离损坏的 WAL 文件 ${fileName} → ${quarantinedName}: ${reason}`)
+  return { originalName: fileName, quarantinedName, reason }
+}
+
+/** 只读列出已隔离文件供队列状态/UI 展示；不读取损坏内容，不触碰原事务关联目录 */
+export function listQuarantinedWalFiles(): WalQuarantinedFile[] {
+  let names: string[]
+  try {
+    names = fs.readdirSync(toWinLongPath(getWalDirPath()))
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return []
+    throw err
+  }
+  return names
+    .filter((name) => QUARANTINED_WAL_RE.test(name))
+    .sort()
+    .map((quarantinedName) => ({
+      originalName: quarantinedName.replace(/\.corrupt(?:\.\d+)?$/, ''),
+      quarantinedName
+    }))
 }
 
 export function beginTransaction(input: BeginWalTransactionInput): WalTransaction {
@@ -551,19 +604,27 @@ export async function recoverPendingTransactions(
     recovered: [],
     manual: [],
     pendingManifestCommit: [],
-    corrupt: []
+    corrupt: [],
+    quarantined: []
   }
   const loaded = loadWalTransactions()
-  summary.corrupt = loaded.corrupt
+  const dir = getWalDirPath()
+  summary.corrupt = loaded.corrupt.map((item) => item.name)
+  for (const bad of loaded.corrupt) {
+    const moved = quarantineWalFile(dir, bad.name, bad.reason)
+    if (moved) summary.quarantined.push(moved)
+  }
 
   for (const tx of loaded.valid) {
     try {
-      // 每条 WAL 在触碰任何路径前复验兄弟约束；被篡改的 WAL 只上报，不删不改
+      // 每条 WAL 在触碰任何路径前复验兄弟约束；被篡改的 WAL 只上报原文，不删关联目录
       assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
     } catch (err: any) {
       const fileName = `tx-${tx.txId}.json`
       console.warn(`[cloud-wal] 跳过不合规的 WAL 文件 ${fileName}: ${err?.message || err}`)
       summary.corrupt.push(fileName)
+      const moved = quarantineWalFile(dir, fileName, '兄弟目录约束不合规')
+      if (moved) summary.quarantined.push(moved)
       continue
     }
     try {

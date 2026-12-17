@@ -22,17 +22,22 @@ import type { BaseModDependent, ToggleModResult } from '../core/types'
 /**
  * 云端恢复人工处理横幅。
  *
- * 只在 CloudProvider 内渲染，靠 useCloud 拿 WAL 待恢复事务；忽略状态只存在本组件内，
- * 不落盘——它只影响本次会话的展示，不该让用户永久看不到未处理的备份。
+ * 只在 CloudProvider 内渲染，靠 useCloud 拿 WAL 待恢复事务与已隔离的损坏记录；
+ * 忽略状态只存在本组件内、不落盘，只影响本次会话展示，不该让用户永久看不到未处理的备份。
+ * 隔离项不提供自动重试（内容已不可信），只提示具体文件名供人工排查。
  */
 function CloudRecoveryBanner() {
-  const { manualRecoveries, retryManualRecovery } = useCloud()
+  const { manualRecoveries, quarantinedWal, retryManualRecovery } = useCloud()
   const toast = useToast()
   const [dismissed, setDismissed] = useState<Set<string>>(new Set())
+  const [dismissedQuarantine, setDismissedQuarantine] = useState<Set<string>>(new Set())
   const [retryingTxId, setRetryingTxId] = useState<string | null>(null)
 
   const items = manualRecoveries.filter((item) => !dismissed.has(item.txId))
-  if (items.length === 0) return null
+  const quarantinedItems = quarantinedWal.filter(
+    (item) => !dismissedQuarantine.has(item.quarantinedName)
+  )
+  if (items.length === 0 && quarantinedItems.length === 0) return null
 
   const handleRetry = async (txId: string) => {
     setRetryingTxId(txId)
@@ -100,6 +105,33 @@ function CloudRecoveryBanner() {
           </Button>
           <Button size="xs" variant="ghost" onClick={() => handleDismiss(item.txId)}>
             忽略
+          </Button>
+        </div>
+      ))}
+      {quarantinedItems.map((item) => (
+        <div key={`quarantined:${item.quarantinedName}`} className="flex items-center gap-3 text-xs">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div className="min-w-0 flex-1">
+            <span className="font-medium text-text">发现损坏的云端事务记录，已隔离保留</span>
+            <span className="ml-2 font-mono text-[11px] text-text-muted">
+              {item.quarantinedName}
+            </span>
+            <span className="ml-2 text-[11px] text-text-muted">
+              该记录不会自动恢复或删除；请检查对应备份目录后手工处理
+            </span>
+          </div>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() =>
+              setDismissedQuarantine((prev) => {
+                const next = new Set(prev)
+                next.add(item.quarantinedName)
+                return next
+              })
+            }
+          >
+            知道了
           </Button>
         </div>
       ))}

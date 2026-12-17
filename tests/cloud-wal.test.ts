@@ -12,6 +12,7 @@ import {
   getWalDirPath,
   getWalFilePath,
   listPendingTransactions,
+  listQuarantinedWalFiles,
   patchTransaction,
   readTransaction,
   recoverPendingTransactions,
@@ -127,17 +128,60 @@ describe('cloud-wal 持久化', () => {
     await expect(completeTransaction(tx.txId)).resolves.toBeUndefined()
   })
 
-  it('WAL JSON 损坏时 warn 并跳过，不误判为空目录', async () => {
+  it('WAL JSON 损坏时 warn、跳过并以 .corrupt 隔离，恢复摘要与列表可核验且下次不再告警', async () => {
     fs.mkdirSync(getWalDirPath(), { recursive: true })
-    fs.writeFileSync(path.join(getWalDirPath(), 'tx-broken.json'), '{ not json')
+    const badPath = path.join(getWalDirPath(), 'tx-broken.json')
+    const raw = '{ not json'
+    fs.writeFileSync(badPath, raw)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     expect(listPendingTransactions()).toEqual([])
     expect(warn.mock.calls.some((args) => String(args[0]).includes('tx-broken.json'))).toBe(true)
 
     const summary = await recoverPendingTransactions()
+    const quarantinedPath = path.join(getWalDirPath(), 'tx-broken.json.corrupt')
     expect(summary.corrupt).toEqual(['tx-broken.json'])
     expect(summary.manual).toEqual([])
+    expect(summary.quarantined).toEqual([
+      {
+        originalName: 'tx-broken.json',
+        quarantinedName: 'tx-broken.json.corrupt',
+        reason: 'JSON 解析失败'
+      }
+    ])
+    expect(fs.existsSync(badPath)).toBe(false)
+    expect(fs.readFileSync(quarantinedPath, 'utf8')).toBe(raw)
+    expect(listPendingTransactions()).toEqual([])
+    expect(listQuarantinedWalFiles()).toEqual([
+      { originalName: 'tx-broken.json', quarantinedName: 'tx-broken.json.corrupt' }
+    ])
+
+    warn.mockClear()
+    const again = await recoverPendingTransactions()
+    expect(again.corrupt).toEqual([])
+    expect(again.quarantined).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+    expect(fs.readFileSync(quarantinedPath, 'utf8')).toBe(raw)
+  })
+
+  it('同名损坏 WAL 再次出现时隔离文件名递增，不覆盖先前的现场', async () => {
+    fs.mkdirSync(getWalDirPath(), { recursive: true })
+    const badPath = path.join(getWalDirPath(), 'tx-repeat.json')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    fs.writeFileSync(badPath, '{ first')
+    const first = await recoverPendingTransactions()
+    fs.writeFileSync(badPath, '{ second')
+    const second = await recoverPendingTransactions()
+
+    expect(first.quarantined.map((item) => item.quarantinedName)).toEqual(['tx-repeat.json.corrupt'])
+    expect(second.quarantined.map((item) => item.quarantinedName)).toEqual(['tx-repeat.json.corrupt.1'])
+    expect(fs.readFileSync(path.join(getWalDirPath(), 'tx-repeat.json.corrupt'), 'utf8')).toBe('{ first')
+    expect(fs.readFileSync(path.join(getWalDirPath(), 'tx-repeat.json.corrupt.1'), 'utf8')).toBe('{ second')
+    expect(listQuarantinedWalFiles().map((item) => item.quarantinedName)).toEqual([
+      'tx-repeat.json.corrupt',
+      'tx-repeat.json.corrupt.1'
+    ])
   })
 
   it('拒绝非同级兄弟目录与重复 txId', () => {
@@ -421,23 +465,32 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
     expect(warn.mock.calls.some((args) => String(args[0]).includes('非普通文件'))).toBe(true)
   })
 
-  it('WAL 内 backupDir 越出兄弟约束时列入 corrupt，不触碰被指向目录、保留 WAL', async () => {
+  it('WAL 内 backupDir 越出兄弟约束时 quarantine 保留原文，不触碰被指向目录且不再参与恢复', async () => {
     const tx = beginFor(modDir, { txId: 'id-tampered' })
     const ordinary = path.join(modParent, 'ordinary')
     fs.mkdirSync(ordinary, { recursive: true })
     fs.writeFileSync(path.join(ordinary, 'keep.ini'), 'keep')
     const walPath = getWalFilePath(tx.txId)
-    const raw = JSON.parse(fs.readFileSync(walPath, 'utf8'))
+    const rawText = fs.readFileSync(walPath, 'utf8')
+    const raw = JSON.parse(rawText)
     raw.backupDir = ordinary
-    fs.writeFileSync(walPath, JSON.stringify(raw, null, 2))
+    const tamperedText = JSON.stringify(raw, null, 2)
+    fs.writeFileSync(walPath, tamperedText)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     const summary = await recoverPendingTransactions()
+    const quarantinedPath = path.join(getWalDirPath(), `tx-${tx.txId}.json.corrupt`)
 
     expect(summary.corrupt).toEqual([`tx-${tx.txId}.json`])
     expect(summary.manual).toEqual([])
+    expect(summary.quarantined.map((item) => item.originalName)).toEqual([`tx-${tx.txId}.json`])
     expect(fs.readFileSync(path.join(ordinary, 'keep.ini'), 'utf8')).toBe('keep')
-    expect(walExists(tx.txId)).toBe(true)
+    expect(walExists(tx.txId)).toBe(false)
+    expect(fs.readFileSync(quarantinedPath, 'utf8')).toBe(tamperedText)
+    expect(listPendingTransactions()).toEqual([])
+    expect(listQuarantinedWalFiles().map((item) => item.quarantinedName)).toEqual([
+      `tx-${tx.txId}.json.corrupt`
+    ])
     expect(warn.mock.calls.some((args) => String(args[0]).includes('不合规'))).toBe(true)
   })
 
@@ -510,7 +563,7 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
     expect(summary.manual).toEqual([])
   })
 
-  it('WAL 内容 txId 与文件名不一致时列入 corrupt，不执行恢复', async () => {
+  it('WAL 内容 txId 与文件名不一致时 quarantine，不执行恢复且保留 stage 现场', async () => {
     const tx = beginFor(modDir, { txId: 'inner-id' })
     writeAt(tx.stageDir, 'new.ini', 'new')
     const mismatched = path.join(getWalDirPath(), 'tx-other-id.json')
@@ -518,11 +571,20 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     const summary = await recoverPendingTransactions()
+    const quarantinedPath = path.join(getWalDirPath(), 'tx-other-id.json.corrupt')
 
     expect(summary.corrupt).toEqual(['tx-other-id.json'])
     expect(summary.recovered).toEqual([])
+    expect(summary.quarantined).toEqual([
+      {
+        originalName: 'tx-other-id.json',
+        quarantinedName: 'tx-other-id.json.corrupt',
+        reason: 'txId 与文件名不一致'
+      }
+    ])
     expect(fs.existsSync(tx.stageDir)).toBe(true)
-    expect(fs.existsSync(mismatched)).toBe(true)
+    expect(fs.existsSync(mismatched)).toBe(false)
+    expect(fs.existsSync(quarantinedPath)).toBe(true)
     expect(warn).toHaveBeenCalled()
   })
 

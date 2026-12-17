@@ -60,6 +60,7 @@ import {
   assertSiblingPair,
   completeTransaction,
   listPendingTransactions,
+  listQuarantinedWalFiles,
   patchTransaction,
   readTransaction,
   recoverPendingTransactions,
@@ -1432,7 +1433,9 @@ function setupIpc() {
           ...task,
           details: cloudArchiveService.getTaskErrorDetails(task.taskId) ?? undefined
         })),
-        manualRecoveries
+        manualRecoveries,
+        // 已隔离的损坏 WAL 不属于任何可恢复任务，按目录只读列出供恢复横幅提示
+        quarantinedWal: listQuarantinedWalFiles()
       })
     } catch (err: any) {
       logCloudFailure('cloud:getQueueState', err)
