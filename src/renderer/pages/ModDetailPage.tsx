@@ -48,6 +48,7 @@ import {
 import { parseIniHotkeys, ParsedHotkey } from '../overlay/iniParser'
 import { getHotkeyDescription, getHotkeyTypeLabel, isModifierKey, isNonKeyboardHotkey } from '../overlay/hotkeyPresentation'
 import { toFileUrl } from '../utils/fileUrl'
+import { createDetailLoadScope } from '../utils/detail-load-scope'
 import { ModDetailedInfo, ModConflictSummary, ModPersistInfo, ModPersistVariable, AppearanceSection, ToggleModResult } from '../../core/types'
 import { CropDialog } from '../components/CropDialog'
 import { MoveModModal } from '../components/MoveModModal'
@@ -181,6 +182,13 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   onRenamed
 }) => {
   const toast = useToast()
+  const [detailScope] = useState(createDetailLoadScope)
+  useEffect(() => {
+    detailScope.activate()
+    return () => {
+      detailScope.deactivate()
+    }
+  }, [detailScope])
   const [details, setDetails] = useState<ModDetailedInfo | null>(null)
   const [loading, setLoading] = useState<boolean>(true)
   const [isMarketDrawerOpen, setIsMarketDrawerOpen] = useState(false)
@@ -273,9 +281,11 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   const [selectedBackupStamp, setSelectedBackupStamp] = useState<string | null>(null)
   const [restoringBackup, setRestoringBackup] = useState<boolean>(false)
 
-  const loadSections = async (charName: string) => {
+  const loadSections = async (charName: string, isCancelled?: () => boolean) => {
+    if (!detailScope.isActive()) return
     try {
       const list = await window.lz.getAppearanceSections(charName)
+      if (isCancelled?.() || !detailScope.isActive()) return
       if (list && Array.isArray(list)) {
         setSections(list)
       }
@@ -284,8 +294,11 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     }
   }
 
-  // 加载 Mod 详情（isCancelled: useEffect 注入的竞态守卫，切换 Mod 后过期响应直接丢弃）
+  // 加载 Mod 详情（isCancelled 可由调用方追加守卫；组件卸载与更新一次加载统一由 detailScope 作废旧请求）
   const loadDetails = async (isCancelled?: () => boolean) => {
+    if (!detailScope.isActive()) return
+    const isStale = detailScope.begin()
+    const stale = () => isStale() || Boolean(isCancelled?.())
     setLoading(true)
     // 进入加载时先重置派生状态，避免残留上一条 Mod 的横幅与图片索引
     setUpdateInfo(null)
@@ -293,7 +306,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     setCurrentImageIndex(0)
     try {
       const data = await window.lz.getModDetails(modFullPath)
-      if (isCancelled?.()) return
+      if (stale()) return
       if (data) {
         setDetails(data)
         setAuthor(data.metadata?.author || '')
@@ -305,20 +318,20 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         setBrokenReason(data.metadata?.brokenReason || '')
 
         // 加载该角色的外观分区
-        await loadSections(data.characterName)
-        if (isCancelled?.()) return
+        await loadSections(data.characterName, stale)
+        if (stale()) return
 
         // 解析与智能关联所有 INI 快捷键与档位
         const allHotkeys: ParsedHotkey[] = []
         if (data.iniFiles && data.iniFiles.length > 0) {
           setSelectedIni(data.iniFiles[0].fullPath)
           const firstContent = await window.lz.readIni(data.iniFiles[0].fullPath)
-          if (isCancelled?.()) return
+          if (stale()) return
           setIniContent(firstContent ?? '')
 
           for (const ini of data.iniFiles) {
             const raw = ini.fullPath === data.iniFiles[0].fullPath ? firstContent : await window.lz.readIni(ini.fullPath)
-            if (isCancelled?.()) return
+            if (stale()) return
             if (raw) {
               allHotkeys.push(...parseIniHotkeys(raw))
             }
@@ -350,12 +363,12 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         setParsedHotkeys(uniqueHotkeys)
 
         // 检查 3DMigoto 资源冲突
-        checkConflicts(data.characterName, data.name, isCancelled)
+        checkConflicts(data.characterName, data.name, stale)
       }
     } catch (err) {
       console.error('Failed to load mod details:', err)
     } finally {
-      if (!isCancelled?.()) {
+      if (!stale()) {
         setLoading(false)
       }
     }
