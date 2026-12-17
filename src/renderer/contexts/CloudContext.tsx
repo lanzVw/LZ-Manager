@@ -46,10 +46,12 @@ export function cloudErrorOf(res: CloudResult<unknown>): string {
 
 const EMPTY_TASKS: Record<string, CloudQueueTask> = {}
 
-export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode }> = ({
-  gameId,
-  children
-}) => {
+export const CloudProvider: React.FC<{
+  gameId: string
+  children: React.ReactNode
+  /** 队列状态之外的消费方（如 Overlay 列表）用同一订阅刷新自己的磁盘视图，避免重复注册 IPC 监听。 */
+  onStateChanged?: (event: CloudStateChangedEvent) => void
+}> = ({ gameId, children, onStateChanged }) => {
   const [tasks, setTasks] = useState<Record<string, CloudQueueTask>>(EMPTY_TASKS)
   const [pausedByGame, setPausedByGame] = useState(false)
   const [manualRecoveries, setManualRecoveries] = useState<WalRecoveryItem[]>([])
@@ -65,6 +67,11 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
   useEffect(() => {
     gameIdRef.current = gameId
   }, [gameId])
+  // 回调放进 ref：调用方传内联函数时不应导致 IPC 退订重订，更不能漏掉订阅间隙里的事件
+  const onStateChangedRef = useRef(onStateChanged)
+  useEffect(() => {
+    onStateChangedRef.current = onStateChanged
+  }, [onStateChanged])
 
   const refresh = useCallback(async () => {
     const target = gameIdRef.current
@@ -133,6 +140,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
     })
     const offStateChanged = window.lz.cloud.onStateChanged((event) => {
       setLastStateEvent({ ...event, at: Date.now() })
+      onStateChangedRef.current?.(event)
       // 主进程向主窗与 overlay 各广播一份全量事件；这里只对当前游戏刷新，
       // lastStateEvent 仍记录全量，消费方需要时按 gameId 过滤
       if (event.gameId === gameId) void refresh()

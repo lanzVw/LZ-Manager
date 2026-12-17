@@ -2756,6 +2756,7 @@ function setupIpc() {
 
   const presetApplyError = (mode: PresetApplyMode, message: string): PresetApplyResult => ({
     success: false,
+    fullyApplied: false,
     applied: 0,
     enabled: 0,
     disabled: 0,

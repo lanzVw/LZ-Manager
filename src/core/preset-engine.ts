@@ -172,6 +172,7 @@ export class PresetEngine {
   private emptyApplyResult(mode: PresetApplyMode, message?: string): PresetApplyResult {
     return {
       success: false,
+      fullyApplied: false,
       applied: 0,
       enabled: 0,
       disabled: 0,
@@ -531,6 +532,7 @@ export class PresetEngine {
       const result: PresetApplyResult = {
         // 跳过归档项不影响 success（其余 Mod 已按要求切换），但会阻止 fullyApplied
         success: res.failed.length === 0 && restoreFailed.length === 0,
+        fullyApplied,
         applied: res.applied,
         enabled: res.enabled,
         disabled: res.disabled,

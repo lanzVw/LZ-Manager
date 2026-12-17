@@ -220,6 +220,11 @@ export interface PresetRestoreFailure {
 
 export interface PresetApplyResult {
   success: boolean
+  /**
+   * 目标状态是否完整落地：跳过已归档项、缺失引用或任一切换失败时为 false。
+   * success 只表示没有切换/恢复失败，不能单独当作「已生效」展示。
+   */
+  fullyApplied: boolean
   applied: number
   enabled: number
   disabled: number

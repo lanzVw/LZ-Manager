@@ -41,7 +41,7 @@ import { SegmentedControl } from '../components/ui/SegmentedControl'
 import { ScrollContainer } from '../components/ui/ScrollContainer'
 import { parseIniHotkeys, ParsedHotkey } from './iniParser'
 import { getHotkeyDescription, getHotkeyTypeLabel, isModifierKey } from './hotkeyPresentation'
-import { ModDetailedInfo, ModPersistVariable, ToggleModResult, ModExclusivityMode } from '../../core/types'
+import { ModDetailedInfo, ModPersistVariable, ToggleModResult, ModExclusivityMode, CloudStateChangedEvent } from '../../core/types'
 import { planPresetApply } from '../../core/preset-plan'
 import {
   applyModRenames,
@@ -68,6 +68,7 @@ import {
   pickUniqueEnabledOfficialCharacter,
   withLastCharacterForGame
 } from './overlay-character-selection'
+import { formatOverlayPresetToast } from './overlay-preset-feedback'
 import {
   getModEnterDelayMs,
   MOD_SWITCH_MOTION_CLEAR_MS,
@@ -230,6 +231,7 @@ export const OverlayApp: React.FC = () => {
   const lastSelfDispatchTime = useRef<number>(0)
   // 同一 Mod 连点会触发两次 rename，第二次的旧路径已经失效；用稳定 id 做单飞锁
   const toggleInFlightRef = useRef<Set<string>>(new Set())
+  const presetApplyInFlightRef = useRef<boolean>(false)
   const [isDraggingStrip, setIsDraggingStrip] = useState<boolean>(false)
   const {
     scrollTo: scrollCharStripTo,
@@ -422,6 +424,17 @@ export const OverlayApp: React.FC = () => {
       console.error('Failed to load overlay data:', err)
     }
   }, [readLastCharacterForGame, selectCharacter])
+
+  // 归档完成/恢复/删档会改变 cloudStatus；悬浮窗可能在主窗操作期间一直可见，不能等下次 overlay:shown 才重扫，
+  // 否则会把已归档项当普通项乐观切换，或继续拦截已恢复的 Mod。整页重读同时刷新列表与已打开的详情快照。
+  const handleCloudStateChanged = useCallback(
+    (event: CloudStateChangedEvent) => {
+      const activeId = activeGameIdRef.current
+      if (!activeId || event.gameId !== activeId) return
+      void loadData(activeId, false)
+    },
+    [loadData]
+  )
 
   // 预设变更只影响方案列表与激活标识，走 loadData 会连带重扫头像与配置，代价过高
   const refreshPresets = useCallback(async () => {
@@ -1038,28 +1051,24 @@ export const OverlayApp: React.FC = () => {
   // 悬浮窗固定走严格还原，和主窗一键应用保持同一语义，避免两个入口行为分叉；
   // 悬浮窗不做联网恢复策略选择，显式 skip，由结果文案告知哪些归档 Mod 被跳过
   const handleApplyPreset = async (presetId: string) => {
+    // 主进程虽然会拒绝重叠请求，但后到的点击仍会生成竞争提示；悬浮窗自身也只允许一笔应用在途
+    if (presetApplyInFlightRef.current) return
+    presetApplyInFlightRef.current = true
     showToast('正在应用预设方案...')
     try {
       const res = await window.lz.applyPreset(presetId, { mode: 'replace', archivedStrategy: 'skip' })
       if (res && res.success) {
-        setActivePresetId(presetId)
+        // activePresetId 只以刷新后的磁盘值为准：部分生效不会被核心持久化为当前方案
         await refreshPresets()
         const updated = await window.lz.scanMods()
         setModsData(updated || {})
-        const skipped = res.missing.length > 0 ? ` · 跳过 ${res.missing.length} 项失效引用` : ''
-        const skippedArchived = res.skippedArchived?.length || 0
-        const restoreFailed = res.restoreFailed?.length || 0
-        const archived = skippedArchived > 0 ? ` · 跳过 ${skippedArchived} 个已归档 Mod` : ''
-        const failed = restoreFailed > 0 ? ` · ${restoreFailed} 个已归档 Mod 恢复失败` : ''
-        showToast(`已生效：启用 ${res.enabled} 项 · 停用 ${res.disabled} 项${skipped}${archived}${failed}`)
-      } else {
-        // 部分失败时引擎已给出「N 项成功 / M 项失败」的具体原因，优先透传
-        const restoreFailed = res?.restoreFailed?.length || 0
-        const suffix = restoreFailed > 0 ? ` · ${restoreFailed} 个已归档 Mod 恢复失败` : ''
-        showToast((res?.message || '预设应用失败') + suffix)
       }
+      // 核心的 success 只表示没有硬失败；是否完整落地（含跳过归档/缺失项）由共享格式化器决定文案
+      showToast(formatOverlayPresetToast(res))
     } catch {
       showToast('预设切换异常')
+    } finally {
+      presetApplyInFlightRef.current = false
     }
   }
 
@@ -1473,7 +1482,7 @@ export const OverlayApp: React.FC = () => {
   }, [currentMods, focusedModIndex, displayCharacters, selectedCharIndex, activeDetailMod, isHotkeyPanelOpen, isCharDrawerOpen, isSettingsOpen, selectCharacter])
 
   return (
-    <CloudProvider gameId={activeGame?.id || ''}>
+    <CloudProvider gameId={activeGame?.id || ''} onStateChanged={handleCloudStateChanged}>
       <div
         className="w-full h-full p-2 flex flex-col select-none antialiased overflow-hidden font-sans text-text relative bg-transparent box-border"
       >
