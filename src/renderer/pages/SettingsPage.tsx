@@ -40,6 +40,7 @@ import type {
 import { useTheme } from '../contexts/ThemeContext'
 import { useCloud, cloudErrorOf } from '../contexts/CloudContext'
 import { createLatestRequestGuard } from '../utils/latest-request'
+import { settleUploadLimitInput } from '../utils/upload-limit-input'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { HoverHint } from '../components/ui/HoverHint'
@@ -341,6 +342,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     ...createDefaultCloudArchiveConfig(config?.cloudArchive?.deviceId || ''),
     ...(config?.cloudArchive || {})
   }))
+  // 上传限速在输入期间只改字符串草稿，失焦/保存/测试时才归一为数值，避免清空或中间态被写成 0
+  const [uploadLimitInput, setUploadLimitInput] = useState(() => String(cloudForm.uploadLimitKBps))
   const [cloudSecrets, setCloudSecrets] = useState<CloudSecretStatus | null>(null)
   const [webdavPasswordInput, setWebdavPasswordInput] = useState('')
   const [archivePasswordInput, setArchivePasswordInput] = useState('')
@@ -625,6 +628,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setCloudForm((prev) => ({ ...prev, ...patch }))
   }
 
+  // 返回本次实际生效的合法数值：失焦后显示规范十进制，非法草稿恢复上一个合法值
+  const commitUploadLimitInput = (): number => {
+    const settled = settleUploadLimitInput(uploadLimitInput, cloudForm.uploadLimitKBps)
+    setUploadLimitInput(settled.input)
+    if (settled.value !== cloudForm.uploadLimitKBps) patchCloudForm({ uploadLimitKBps: settled.value })
+    return settled.value
+  }
+
   const loadCloudSecretStatus = async () => {
     try {
       const res = await window.lz.cloud.getSecretStatus()
@@ -649,13 +660,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const stored = (
       cloudArchiveSignature === 'null' ? undefined : JSON.parse(cloudArchiveSignature)
     ) as CloudArchiveConfig | undefined
-    setCloudForm({
+    const nextCloudForm = {
       ...createDefaultCloudArchiveConfig(stored?.deviceId || ''),
       ...(stored || {})
-    })
+    }
+    setCloudForm(nextCloudForm)
+    setUploadLimitInput(String(nextCloudForm.uploadLimitKBps))
   }, [cloudArchiveSignature])
 
   const handleSaveCloudConfig = async () => {
+    // 点击保存/测试前浏览器通常会先触发失焦，但键盘或程序触发不保证；提交时再归一一次，
+    // 让草稿与发送给主进程的数值一致，不能把空串交给清洗层悄悄丢掉后仍提示保存成功
+    const uploadLimitKBps = commitUploadLimitInput()
     setSavingCloud(true)
     try {
       const patch: Partial<CloudArchiveConfig> = {
@@ -664,7 +680,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         webdavUrl: cloudForm.webdavUrl.trim(),
         remoteBasePath: cloudForm.remoteBasePath.trim(),
         username: cloudForm.username,
-        uploadLimitKBps: cloudForm.uploadLimitKBps,
+        uploadLimitKBps: uploadLimitKBps,
         pauseWhenGameRunning: cloudForm.pauseWhenGameRunning,
         autoSyncMetaOnChange: cloudForm.autoSyncMetaOnChange,
         compressionLevel: cloudForm.compressionLevel
@@ -675,7 +691,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const cfg = await window.lz.getConfig()
       const stored = cfg?.cloudArchive as CloudArchiveConfig | undefined
       if (stored) {
-        setCloudForm({ ...createDefaultCloudArchiveConfig(stored.deviceId || ''), ...stored })
+        const nextCloudForm = { ...createDefaultCloudArchiveConfig(stored.deviceId || ''), ...stored }
+        setCloudForm(nextCloudForm)
+        setUploadLimitInput(String(nextCloudForm.uploadLimitKBps))
         if (stored.webdavUrl !== patch.webdavUrl) {
           toast.warning('服务器地址不合法，已保留原值', '请填写以 http:// 或 https:// 开头的完整地址')
         } else {
@@ -730,12 +748,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }
 
   const handleTestCloudConnection = async () => {
+    const uploadLimitKBps = commitUploadLimitInput()
     setTestingCloud(true)
     setCloudTestResult(null)
     setCloudTestError(null)
     try {
       const res = await window.lz.cloud.testConnection({
-        configOverride: { ...cloudForm },
+        configOverride: { ...cloudForm, uploadLimitKBps },
         tempWebdavPassword: webdavPasswordInput || undefined
       })
       if (!res.ok) {
@@ -2019,10 +2038,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 type="number"
                 min={0}
                 step={256}
-                value={cloudForm.uploadLimitKBps}
-                onChange={(e) =>
-                  patchCloudForm({ uploadLimitKBps: Math.max(0, Number(e.target.value) || 0) })
-                }
+                value={uploadLimitInput}
+                onChange={(e) => setUploadLimitInput(e.target.value)}
+                onBlur={commitUploadLimitInput}
                 className="w-full sm:w-56 font-mono text-xs"
               />
             </div>
