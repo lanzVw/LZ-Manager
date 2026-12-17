@@ -9,6 +9,7 @@ import {
   beginTransaction,
   buildSiblingPaths,
   completeTransaction,
+  discardUnswappedTransaction,
   getWalDirPath,
   getWalFilePath,
   listPendingTransactions,
@@ -431,6 +432,231 @@ describe('T13 崩溃自愈（4 种崩溃态）', () => {
   })
 })
 
+describe('discardUnswappedTransaction 即时清理', () => {
+  function stagedTx(txId: string, phase: 'preparing' | 'uploading' | 'staging' | 'swapping' | 'swapped' | 'needs_manual_recovery') {
+    const target = makeMod(`discard-${txId}`)
+    const tempArchive = writeAt(path.join(modRoot, '.lz_cloud_tmp'), `${txId}.7z`, 'zip')
+    const tx = beginFor(target, { txId, tempArchivePath: tempArchive })
+    writeAt(tx.stageDir, 'a.ini', 'new')
+    savePhase(tx.txId, phase)
+    return { target, tx, tempArchive }
+  }
+
+  it.each(['preparing', 'uploading', 'staging'] as const)('%s：原目录未动，可立即清理 stage、临时包与 WAL', async (phase) => {
+    const { target, tx, tempArchive } = stagedTx(`ok-${phase}`, phase)
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(true)
+
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(tx.stageDir)).toBe(false)
+    expect(fs.existsSync(tempArchive)).toBe(false)
+    expect(walExists(tx.txId)).toBe(false)
+  })
+
+  it('swapping 但原目录完好且没有 backup：证明尚未交换，可立即清理废料', async () => {
+    const { target, tx, tempArchive } = stagedTx('first-rename-failed', 'swapping')
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(true)
+
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(tx.backupDir)).toBe(false)
+    expect(fs.existsSync(tx.stageDir)).toBe(false)
+    expect(fs.existsSync(tempArchive)).toBe(false)
+    expect(walExists(tx.txId)).toBe(false)
+  })
+
+  it.each(['swapped', 'needs_manual_recovery'] as const)('%s：可能已交换或待人工确认，绝不丢弃现场', async (phase) => {
+    const { target, tx, tempArchive } = stagedTx(`keep-${phase}`, phase)
+    fs.renameSync(target, tx.backupDir)
+    fs.renameSync(tx.stageDir, target)
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(false)
+
+    expect(fs.readFileSync(path.join(tx.backupDir, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('new')
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(readTransaction(tx.txId)?.phase).toBe(phase)
+  })
+
+  it('swapping 且原目录与 backup 同时存在：状态不明时保留全部现场', async () => {
+    const { target, tx, tempArchive } = stagedTx('swapping-ambiguous', 'swapping')
+    fs.mkdirSync(tx.backupDir, { recursive: true })
+    fs.writeFileSync(path.join(tx.backupDir, 'a.ini'), 'backup')
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(false)
+
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.readFileSync(path.join(tx.backupDir, 'a.ini'), 'utf8')).toBe('backup')
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+  })
+
+  it('backup 路径存在非目录条目（异常占用）：同样视为状态不明确，不清理 WAL 或 stage', async () => {
+    const { target, tx, tempArchive } = stagedTx('backup-occupied-file', 'staging')
+    fs.writeFileSync(tx.backupDir, 'unexpected-entry', 'utf8')
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(false)
+
+    expect(fs.readFileSync(tx.backupDir, 'utf8')).toBe('unexpected-entry')
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+  })
+
+  it('WAL 被篡改成同父目录但不同事务的 stage 兄弟：在删除前拒绝，替身目录保留', async () => {
+    const { target, tx, tempArchive } = stagedTx('bound-stage', 'staging')
+    const decoyDir = path.join(modParent, '.__lzt_stage_other-transaction')
+    writeAt(decoyDir, 'keep.ini', 'keep')
+    const walFile = getWalFilePath(tx.txId)
+    const raw = JSON.parse(fs.readFileSync(walFile, 'utf8'))
+    raw.stageDir = decoyDir
+    fs.writeFileSync(walFile, JSON.stringify(raw))
+
+    await expect(discardUnswappedTransaction(tx.txId)).rejects.toMatchObject({ code: 'CLOUD_INVALID_PATH' })
+
+    expect(fs.readFileSync(path.join(decoyDir, 'keep.ini'), 'utf8')).toBe('keep')
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+  })
+
+  it('WAL 被篡改成同父目录但不同事务的 backup 兄弟：拒绝而非仅因目录存在就当作可恢复状态', async () => {
+    const { target, tx, tempArchive } = stagedTx('bound-backup', 'staging')
+    const decoyBackup = path.join(modParent, '.__lzt_bak_other-transaction')
+    writeAt(decoyBackup, 'keep.ini', 'keep')
+    const walFile = getWalFilePath(tx.txId)
+    const raw = JSON.parse(fs.readFileSync(walFile, 'utf8'))
+    raw.backupDir = decoyBackup
+    fs.writeFileSync(walFile, JSON.stringify(raw))
+
+    await expect(discardUnswappedTransaction(tx.txId)).rejects.toMatchObject({ code: 'CLOUD_INVALID_PATH' })
+
+    expect(fs.readFileSync(path.join(decoyBackup, 'keep.ini'), 'utf8')).toBe('keep')
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+  })
+
+  it('begin 拒绝把 Mod 目录本身当作 stage（即使目录名碰巧符合隐藏前缀）', () => {
+    const aliasDir = path.join(modParent, '.__lzt_stage_alias-id')
+    fs.mkdirSync(aliasDir, { recursive: true })
+    expect(() => beginFor(aliasDir, { txId: 'alias-id', stageDir: aliasDir })).toThrowError(CloudWalError)
+    expect(listPendingTransactions()).toEqual([])
+  })
+
+  it('WAL 与 backupDir 同时存在时即使 phase 仍写着未交换，也保留全部现场', async () => {
+    const { target, tx, tempArchive } = stagedTx('phase-lies-backup-exists', 'staging')
+    fs.mkdirSync(tx.backupDir, { recursive: true })
+    fs.writeFileSync(path.join(tx.backupDir, 'marker.ini'), 'occupied')
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(false)
+
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+  })
+
+  it('swapping 且实际已第一重改名（原目录缺失、backup 存在）：不当作可丢弃，保留备份/WAL', async () => {
+    const { target, tx, tempArchive } = stagedTx('left-shifted', 'swapping')
+    fs.renameSync(target, tx.backupDir)
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(false)
+
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readFileSync(path.join(tx.backupDir, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+  })
+
+  it('manifestCommitted=true 的未交换 WAL 不按废料丢弃', async () => {
+    const { target, tx, tempArchive } = stagedTx('premature-committed', 'staging')
+    patchTransaction(tx.txId, { manifestCommitted: true })
+
+    expect(await discardUnswappedTransaction(tx.txId)).toBe(false)
+
+    expect(readTransaction(tx.txId)).toMatchObject({ phase: 'staging', manifestCommitted: true })
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+  })
+
+  it('清理临时包失败：WAL/stage 均保留，原目录完好；故障解除后重试才整体收尾', async () => {
+    const { target, tx, tempArchive } = stagedTx('temp-unlink-fails', 'staging')
+    let blocked = true
+    const hooks = {
+      removeFn: async (dest: string) => {
+        if (blocked && path.resolve(dest) === path.resolve(tempArchive)) {
+          throw Object.assign(new Error('temp locked'), { code: 'EBUSY' })
+        }
+        await fs.promises.rm(dest, { recursive: true, force: true })
+      }
+    }
+
+    await expect(discardUnswappedTransaction(tx.txId, hooks)).rejects.toMatchObject({ code: 'EBUSY' })
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+
+    blocked = false
+    expect(await discardUnswappedTransaction(tx.txId, hooks)).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(false)
+    expect(fs.existsSync(tx.stageDir)).toBe(false)
+    expect(walExists(tx.txId)).toBe(false)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+  })
+
+  it('清理 stage 失败：已删临时包不阻止保留 WAL 与 stage，重试只收尾剩余项', async () => {
+    const { target, tx, tempArchive } = stagedTx('stage-rm-fails', 'staging')
+    let blocked = true
+    const hooks = {
+      removeFn: async (dest: string) => {
+        if (blocked && path.resolve(dest) === path.resolve(tx.stageDir)) {
+          throw Object.assign(new Error('stage locked'), { code: 'EBUSY' })
+        }
+        await fs.promises.rm(dest, { recursive: true, force: true })
+      }
+    }
+
+    await expect(discardUnswappedTransaction(tx.txId, hooks)).rejects.toMatchObject({ code: 'EBUSY' })
+    expect(fs.existsSync(tempArchive)).toBe(false)
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+
+    blocked = false
+    expect(await discardUnswappedTransaction(tx.txId, hooks)).toBe(true)
+    expect(fs.existsSync(tx.stageDir)).toBe(false)
+    expect(walExists(tx.txId)).toBe(false)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+  })
+
+  it('WAL 被篡改成越界兄弟路径时在删除任何文件前拒绝', async () => {
+    const { target, tx, tempArchive } = stagedTx('tampered-discard', 'staging')
+    const victimDir = path.join(root, 'outside-stage')
+    fs.mkdirSync(victimDir, { recursive: true })
+    fs.writeFileSync(path.join(victimDir, 'keep.ini'), 'keep')
+    const walFile = getWalFilePath(tx.txId)
+    const raw = JSON.parse(fs.readFileSync(walFile, 'utf8'))
+    raw.stageDir = victimDir
+    fs.writeFileSync(walFile, JSON.stringify(raw))
+
+    await expect(discardUnswappedTransaction(tx.txId)).rejects.toMatchObject({ code: 'CLOUD_INVALID_PATH' })
+
+    expect(fs.existsSync(path.join(victimDir, 'keep.ini'))).toBe(true)
+    expect(fs.existsSync(tempArchive)).toBe(true)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+  })
+})
+
 describe('atomicSwapModDir', () => {
   it('正常路径：交换成功后停在 swapped，complete 才清理 backupDir 与 WAL', async () => {
     const target = makeMod('swap-ok')
@@ -473,6 +699,42 @@ describe('atomicSwapModDir', () => {
     expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
     expect(fs.existsSync(tx.stageDir)).toBe(false)
     expect(fs.existsSync(tx.backupDir)).toBe(false)
+    expect(walExists(tx.txId)).toBe(false)
+  })
+
+  it('第二步失败且回滚成功后 stage 清理失败：不丢 WAL，失败结果保留原目录并可由恢复重试清理', async () => {
+    const target = makeMod('swap-rollback-cleanup-fail')
+    const tx = beginFor(target, { txId: 'id-rollback-cleanup-fail' })
+    writeAt(tx.stageDir, 'a.ini', 'new')
+    const realRename = fs.promises.rename.bind(fs.promises)
+    const realRm = fs.promises.rm.bind(fs.promises)
+    const hooks = {
+      renameFn: async (src: string, dest: string) => {
+        if (path.resolve(src) === path.resolve(tx.stageDir) && path.resolve(dest) === path.resolve(target)) {
+          throw Object.assign(new Error('simulated swap io error'), { code: 'EIO' })
+        }
+        await realRename(src, dest)
+      },
+      removeFn: async (dest: string) => {
+        if (path.resolve(dest) === path.resolve(tx.stageDir)) {
+          throw Object.assign(new Error('simulated stage busy'), { code: 'EBUSY' })
+        }
+        await realRm(dest, { recursive: true, force: true })
+      }
+    }
+
+    await expect(atomicSwapModDir(tx, hooks)).rejects.toMatchObject({ code: 'EIO', message: 'simulated swap io error' })
+
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(tx.backupDir)).toBe(false)
+    expect(fs.existsSync(tx.stageDir)).toBe(true)
+    expect(readTransaction(tx.txId)?.phase).toBe('swapping')
+    expect(walExists(tx.txId)).toBe(true)
+
+    const summary = await recoverPendingTransactions()
+    expect(summary.recovered).toContain(tx.txId)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(tx.stageDir)).toBe(false)
     expect(walExists(tx.txId)).toBe(false)
   })
 

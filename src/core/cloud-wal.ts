@@ -119,22 +119,21 @@ export function buildSiblingPaths(
   }
 }
 
-export function assertSiblingPair(modDir: string, stageDir: string, backupDir: string): void {
-  const parent = path.dirname(path.resolve(modDir))
-  if (path.dirname(stageDir) !== parent) {
-    throw new CloudWalError('CLOUD_INVALID_PATH', `stageDir 必须是 modDir 的同级兄弟目录: ${stageDir}`)
+/**
+ * stage/backup 必须精确绑定当前事务：只校验“同父目录 + 保留前缀”不够，
+ * 被篡改的 WAL 可指向另一个事务的合法兄弟目录，或把 modDir 本身写成 stage 以致清理时删掉原目录。
+ */
+export function assertSiblingPair(modDir: string, stageDir: string, backupDir: string, txId: string): void {
+  const resolvedModDir = path.resolve(modDir)
+  if (sameFsPath(stageDir, resolvedModDir) || sameFsPath(backupDir, resolvedModDir)) {
+    throw new CloudWalError('CLOUD_INVALID_PATH', 'stageDir 与 backupDir 不能指向 modDir 本身')
   }
-  if (path.dirname(backupDir) !== parent) {
-    throw new CloudWalError('CLOUD_INVALID_PATH', `backupDir 必须是 modDir 的同级兄弟目录: ${backupDir}`)
+  const expected = buildSiblingPaths(resolvedModDir, txId)
+  if (!sameFsPath(stageDir, expected.stageDir)) {
+    throw new CloudWalError('CLOUD_INVALID_PATH', `stageDir 必须是绑定当前事务的同级兄弟目录: ${stageDir}`)
   }
-  if (!path.basename(stageDir).startsWith('.__lzt_stage_')) {
-    throw new CloudWalError('CLOUD_INVALID_PATH', `stageDir 必须以 .__lzt_stage_ 开头: ${stageDir}`)
-  }
-  if (!path.basename(backupDir).startsWith('.__lzt_bak_')) {
-    throw new CloudWalError('CLOUD_INVALID_PATH', `backupDir 必须以 .__lzt_bak_ 开头: ${backupDir}`)
-  }
-  if (path.resolve(stageDir) === path.resolve(backupDir)) {
-    throw new CloudWalError('CLOUD_INVALID_PATH', 'stageDir 与 backupDir 不能是同一目录')
+  if (!sameFsPath(backupDir, expected.backupDir)) {
+    throw new CloudWalError('CLOUD_INVALID_PATH', `backupDir 必须是绑定当前事务的同级兄弟目录: ${backupDir}`)
   }
 }
 
@@ -303,7 +302,7 @@ export function beginTransaction(input: BeginWalTransactionInput): WalTransactio
   const modDir = path.resolve(input.modDir)
   const stageDir = path.resolve(input.stageDir)
   const backupDir = path.resolve(input.backupDir)
-  assertSiblingPair(modDir, stageDir, backupDir)
+  assertSiblingPair(modDir, stageDir, backupDir, input.txId)
   if (input.tempArchivePath !== undefined && !isOwnedTempArchivePath(input.tempArchivePath, input.txId, modDir)) {
     throw new CloudWalError('CLOUD_INVALID_PATH', '临时归档必须位于受管临时目录且以本事务 ID 命名')
   }
@@ -446,7 +445,7 @@ export async function atomicSwapModDir(
   if (!current) {
     throw new CloudWalError('CLOUD_INVALID_PATH', `WAL 事务不存在: ${tx.txId}`)
   }
-  assertSiblingPair(current.modDir, current.stageDir, current.backupDir)
+  assertSiblingPair(current.modDir, current.stageDir, current.backupDir, current.txId)
   patchTransaction(tx.txId, { phase: 'swapping', lastError: undefined })
 
   await renameWithRetry(current.modDir, current.backupDir, hooks)
@@ -465,8 +464,13 @@ export async function atomicSwapModDir(
       throw new CloudWalError('CLOUD_MANUAL_RECOVERY_REQUIRED', message)
     }
 
-    // 回滚成功：原目录已复位，stage 是废料；按 §4.3.2 删除 stage 与 WAL 后抛出原始错误
-    await removePath(current.stageDir, hooks).catch(() => {})
+    // 回滚成功：原目录已复位，stage 是废料；只有 stage 确实清掉才能关闭 WAL，否则留下 swapping 供即时清理/启动恢复重试
+    try {
+      await removePath(current.stageDir, hooks)
+    } catch (cleanupErr: any) {
+      console.warn(`[cloud-wal] 交换失败已回滚，但清理 stage 失败，保留 WAL 待重试: ${cleanupErr?.code || cleanupErr?.message || cleanupErr}`)
+      throw swapErr
+    }
     deleteWal(current.txId)
     throw swapErr
   }
@@ -488,14 +492,44 @@ export async function completeTransaction(txId: string, hooks: WalFsHooks = {}):
     )
   }
   // WAL 可能被外部篡改；删除 backupDir 前复验兄弟约束，避免误删无关目录
-  assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
+  assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir, tx.txId)
   await removePath(tx.backupDir, hooks)
   if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
   deleteWal(txId)
 }
 
+/**
+ * 任务失败/取消后即时丢弃尚未完成交换的事务，避免模型目录未动却把 stage/临时包留到下次启动。
+ * 只清理能证明原目录仍完好的现场：任一目录形态不明确、备份已出现或清单已提交时返回 false，保留 WAL 走恢复。
+ */
+export async function discardUnswappedTransaction(txId: string, hooks: WalFsHooks = {}): Promise<boolean> {
+  const tx = readTransaction(txId)
+  if (!tx || tx.manifestCommitted) return false
+  const unswappedPhase = tx.phase === 'preparing' || tx.phase === 'uploading' || tx.phase === 'staging'
+  const firstRenameFailed = tx.phase === 'swapping'
+  if (!unswappedPhase && !firstRenameFailed) return false
+  assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir, tx.txId)
+  // modDir 完好且 backupDir 没有任何条目才说明两重交换均未发生；不再靠 phase 单独推断，避免误删已完成交换的备份。
+  // 不能只用 dirExists：同名普通文件或悬空链接同样占用 backup 路径，属于状态不明，必须保留现场。
+  if (!dirExists(tx.modDir) || anyPathEntryExists(tx.backupDir)) return false
+  if (tx.tempArchivePath) await removeTempArchiveFile(tx.tempArchivePath, hooks)
+  await removePath(tx.stageDir, hooks)
+  deleteWal(txId)
+  return true
+}
+
 function pathExists(targetPath: string): boolean {
   return fs.existsSync(toWinLongPath(targetPath))
+}
+
+function anyPathEntryExists(targetPath: string): boolean {
+  try {
+    fs.lstatSync(toWinLongPath(targetPath))
+    return true
+  } catch (err: any) {
+    // 只有确认不存在才可当作空位；权限/IO 异常无法证明，按占用处理
+    return err?.code !== 'ENOENT'
+  }
 }
 
 function dirExists(targetPath: string): boolean {
@@ -642,7 +676,7 @@ async function recoverOne(
 export async function rollbackManualTransaction(txId: string, hooks: WalFsHooks = {}): Promise<boolean> {
   const tx = readTransaction(txId)
   if (!tx || tx.phase !== 'needs_manual_recovery' || tx.manifestCommitted) return false
-  assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
+  assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir, tx.txId)
   const modExists = dirExists(tx.modDir)
   const backupExists = dirExists(tx.backupDir)
   // 两份同时存在或同时缺失都无法证明哪边是原目录；已提交清单的 manual 属于收尾重试，不能走回滚
@@ -693,7 +727,7 @@ export async function recoverPendingTransactions(
   for (const tx of loaded.valid) {
     try {
       // 每条 WAL 在触碰任何路径前复验兄弟约束；被篡改的 WAL 只上报原文，不删关联目录
-      assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
+      assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir, tx.txId)
     } catch (err: any) {
       const fileName = `tx-${tx.txId}.json`
       console.warn(`[cloud-wal] 跳过不合规的 WAL 文件 ${fileName}: ${err?.message || err}`)

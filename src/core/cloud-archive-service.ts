@@ -33,6 +33,7 @@ import {
   beginTransaction,
   buildSiblingPaths,
   completeTransaction,
+  discardUnswappedTransaction,
   listPendingTransactions,
   patchTransaction,
   readTransaction,
@@ -149,6 +150,8 @@ export interface CloudWalOps {
   patchTransaction(txId: string, patch: WalTransactionPatch): WalTransaction
   readTransaction(txId: string): WalTransaction | null
   completeTransaction(txId: string): Promise<void>
+  /** 仅清理可证明原目录未动的未交换事务；已交换/人工现场返回 false */
+  discardUnswappedTransaction(txId: string): Promise<boolean>
   atomicSwapModDir(tx: WalTransaction): Promise<WalTransaction>
   recoverPendingTransactions(hooks?: WalFsHooks): Promise<WalRecoverySummary>
   /** 同步读取全部在途 WAL 事务；用于刷新人工恢复锁定集 */
@@ -320,6 +323,7 @@ const defaultWalOps: CloudWalOps = {
   patchTransaction,
   readTransaction,
   completeTransaction,
+  discardUnswappedTransaction,
   atomicSwapModDir,
   recoverPendingTransactions,
   listPendingTransactions,
@@ -1390,15 +1394,27 @@ export class CloudArchiveService {
       }
       this.finishTask(task, 'completed')
     } catch (err: any) {
-      if (task.cancelled || err instanceof TaskCancelledError) {
+      const cancellationError = task.cancelled || err instanceof TaskCancelledError
+      const failure = cancellationError ? null : asServiceError(err)
+      // 失败/取消在发终态前立即清未交换现场；清理失败只告警并保留 WAL 给启动恢复，不能覆盖原始错误
+      await this.discardUnswappedWalQuietly(task)
+      // 清理耗时期间 cancelTask 仍可能返回已受理；终态须与它一致，不能确认取消后仍发 failed
+      if (cancellationError || task.cancelled) {
         this.finishTask(task, 'cancelled')
       } else {
-        const failure = asServiceError(err)
-        this.finishTask(task, 'failed', failure.code, failure.message, failure.details)
+        this.finishTask(task, 'failed', failure!.code, failure!.message, failure!.details)
       }
     } finally {
       await this.removeFileQuietly(task.tempArchivePath)
       task.tempArchivePath = undefined
+    }
+  }
+
+  private async discardUnswappedWalQuietly(task: InternalTask): Promise<void> {
+    try {
+      await this.wal.discardUnswappedTransaction(task.state.taskId)
+    } catch (err: any) {
+      this.warn(`任务终止后清理未交换 WAL 残留失败（保留现场等待恢复）: ${err?.code || err?.message || err}`)
     }
   }
 

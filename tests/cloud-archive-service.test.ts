@@ -2146,6 +2146,294 @@ describe('CloudArchiveService 游戏启动暂停的中断窗口', () => {
   })
 })
 
+describe('CloudArchiveService 终态即时清理未交换 WAL 残留', () => {
+  async function archivedFixture(onExtract: HarnessOptions['onExtract']): Promise<{
+    h: Harness
+    skeletonDir: string
+    archiveId: string
+  }> {
+    const h = setup({ onExtract })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    expect((await archive(h.service)).phase).toBe('completed')
+    const skeletonDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(readJson(path.join(skeletonDir, 'mod.json')).cloudArchive.status).toBe('archived')
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    return { h, skeletonDir, archiveId: entry.archiveId }
+  }
+
+  it('恢复解包失败：保留原骨架和远端包，立即清掉半成品 stage、临时包与未交换 WAL', async () => {
+    let stageDir = ''
+    let tempPath = ''
+    let sawSignal = false
+    const { h, skeletonDir, archiveId } = await archivedFixture(async (opts) => {
+      stageDir = opts.stageDir
+      tempPath = opts.archivePath
+      sawSignal = opts.signal instanceof AbortSignal
+      fs.mkdirSync(opts.stageDir, { recursive: true })
+      fs.writeFileSync(path.join(opts.stageDir, 'partial-from-failed-extract.dds'), 'partial', 'utf8')
+      throw Object.assign(new Error('unsupported archive method'), { code: 'CLOUD_7ZA_FAILED' })
+    })
+
+    const taskId = h.service.enqueueRestore({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const result = await h.service.waitForTask(taskId)
+
+    expect(result.phase).toBe('failed')
+    expect(result.errorCode).toBe('CLOUD_7ZA_FAILED')
+    expect(result.errorMessage).toBe('unsupported archive method')
+    expect(sawSignal).toBe(true)
+    expect(stageDir).not.toBe('')
+    expect(tempPath).toBe(path.join(h.roots.zzz, '.lz_cloud_tmp', `${taskId}.7z`))
+    expect(fs.existsSync(stageDir)).toBe(false)
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    // 恢复失败只清理本地半成品，云端 blob 仍被归档清单引用
+    expect(h.webdav.blobs.has(`zzz/blobs/${archiveId}.7z`)).toBe(true)
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBe(archiveId)
+    const meta = readJson(path.join(skeletonDir, 'mod.json'))
+    expect(meta.cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(skeletonDir, 'mod.ini'))).toBe(false)
+    expect(fs.existsSync(path.join(skeletonDir, 'texture.dds'))).toBe(false)
+    expect(h.service.isModLocked('zzz', skeletonDir)).toBe(false)
+    expect(h.service.isModBusy('角色A::ModA')).toBe(false)
+  })
+
+  it('解包途中取消：中止后终态为 cancelled，立即清掉半成品 stage、临时包与未交换 WAL', async () => {
+    const entered = deferredGate()
+    let stageDir = ''
+    const { h, skeletonDir } = await archivedFixture(async (opts) => {
+      stageDir = opts.stageDir
+      fs.mkdirSync(opts.stageDir, { recursive: true })
+      fs.writeFileSync(path.join(opts.stageDir, 'partial-from-cancelled-extract.dds'), 'partial', 'utf8')
+      entered.resolve()
+      await new Promise<void>((_resolve, reject) => {
+        const onAbort = () => reject(Object.assign(new Error('解包已中止'), { name: 'AbortError' }))
+        if (opts.signal.aborted) onAbort()
+        else opts.signal.addEventListener('abort', onAbort, { once: true })
+      })
+    })
+
+    const taskId = h.service.enqueueRestore({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const pending = h.service.waitForTask(taskId)
+    await entered.promise
+    expect(h.service.getTask(taskId)?.phase).toBe('extracting')
+    const tempPath = path.join(h.roots.zzz, '.lz_cloud_tmp', `${taskId}.7z`)
+    expect(fs.existsSync(stageDir)).toBe(true)
+    expect(fs.existsSync(tempPath)).toBe(true)
+    expect(cloudWal.readTransaction(taskId)?.phase).toBe('staging')
+
+    expect(h.service.cancelTask(taskId)).toBe(true)
+    const result = await pending
+
+    expect(result.phase).toBe('cancelled')
+    expect(result.errorCode).toBeUndefined()
+    expect(fs.existsSync(stageDir)).toBe(false)
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    const meta = readJson(path.join(skeletonDir, 'mod.json'))
+    expect(meta.cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(skeletonDir, 'mod.ini'))).toBe(false)
+    expect(fs.existsSync(path.join(skeletonDir, 'texture.dds'))).toBe(false)
+    expect(h.service.isModLocked('zzz', skeletonDir)).toBe(false)
+    expect(h.service.isModBusy('角色A::ModA')).toBe(false)
+  })
+
+  it('归档已写 WAL 后交换失败：原目录业务文件完好，立即清 stage/临时包/WAL 且不提交清单', async () => {
+    const h = setup({
+      wal: {
+        atomicSwapModDir: async () => {
+          throw Object.assign(new Error('simulated disk full'), { code: 'ENOSPC' })
+        }
+      }
+    })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+
+    const result = await archive(h.service)
+
+    expect(result.phase).toBe('failed')
+    expect(result.errorMessage).toBe('simulated disk full')
+    expect(h.packCalls).toHaveLength(1)
+    const original = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(fs.existsSync(modDir)).toBe(false)
+    expect(fs.readFileSync(path.join(original, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(original, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+    expect(readJson(path.join(original, 'mod.json')).cloudArchive).toBeUndefined()
+    expect((await h.webdav.getManifest('zzz')).entries).toEqual({})
+    expect(h.webdav.calls.some((call) => call === 'commit:zzz')).toBe(false)
+    // 远端上传包尚在但没有清单引用、没有本地 WAL；只验证本地现场，远端孤儿由清理通道兜底
+    expect(h.webdav.blobs.size).toBe(1)
+    const siblings = cloudWal.buildSiblingPaths(original, result.taskId)
+    const tempPath = path.join(h.roots.zzz, '.lz_cloud_tmp', `${result.taskId}.7z`)
+    expect(fs.existsSync(siblings.stageDir)).toBe(false)
+    expect(fs.existsSync(siblings.backupDir)).toBe(false)
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    expect(h.service.isModLocked('zzz', original)).toBe(false)
+    expect(h.service.isModBusy('角色A::ModA')).toBe(false)
+  })
+
+  it('即时清理抛错不覆盖原始失败原因、不悬挂终态；保留 WAL 供下次启动恢复', async () => {
+    const warnings: string[] = []
+    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    })
+    let stageDir = ''
+    const h = setup({
+      wal: {
+        discardUnswappedTransaction: async () => {
+          throw new Error('cleanup blocked')
+        }
+      },
+      onExtract: async (opts) => {
+        stageDir = opts.stageDir
+        fs.mkdirSync(opts.stageDir, { recursive: true })
+        fs.writeFileSync(path.join(opts.stageDir, 'partial.dds'), 'partial', 'utf8')
+        throw Object.assign(new Error('extract broke'), { code: 'CLOUD_7ZA_FAILED' })
+      }
+    })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    expect((await archive(h.service)).phase).toBe('completed')
+
+    const taskId = h.service.enqueueRestore({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const result = await h.service.waitForTask(taskId)
+
+    expect(result.phase).toBe('failed')
+    expect(result.errorCode).toBe('CLOUD_7ZA_FAILED')
+    expect(result.errorMessage).toBe('extract broke')
+    expect(warnings.some((line) => line.includes('[cloud-archive-service]') && line.includes('cleanup blocked'))).toBe(true)
+    expect(cloudWal.readTransaction(taskId)?.phase).toBe('staging')
+    expect(fs.existsSync(stageDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', path.join(h.roots.zzz, '角色A', 'DISABLED_ModA'))).toBe(false)
+  })
+
+  it('失败后的清理等待期间到达取消：cancelTask 已确认则终态为 cancelled，仍完成 WAL/stage/临时包清理', async () => {
+    const entered = deferredGate()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let stageDir = ''
+    const h = setup({
+      wal: {
+        discardUnswappedTransaction: async (txId) => {
+          entered.resolve()
+          await gate
+          return cloudWal.discardUnswappedTransaction(txId)
+        }
+      },
+      onExtract: async (opts) => {
+        stageDir = opts.stageDir
+        fs.mkdirSync(opts.stageDir, { recursive: true })
+        fs.writeFileSync(path.join(opts.stageDir, 'partial-before-failure.dds'), 'partial', 'utf8')
+        throw Object.assign(new Error('extract broke'), { code: 'CLOUD_7ZA_FAILED' })
+      }
+    })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    expect((await archive(h.service)).phase).toBe('completed')
+    const skeletonDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+
+    const taskId = h.service.enqueueRestore({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const pending = h.service.waitForTask(taskId)
+    await entered.promise
+    // 原解包已经失败，任务正停在终态清理的 await；API 此时仍接受取消
+    expect(h.service.getTask(taskId)?.finished).toBeFalsy()
+    const tempPath = path.join(h.roots.zzz, '.lz_cloud_tmp', `${taskId}.7z`)
+    expect(fs.existsSync(tempPath)).toBe(true)
+    expect(h.service.cancelTask(taskId)).toBe(true)
+    release()
+
+    const result = await pending
+    expect(result.phase).toBe('cancelled')
+    expect(result.errorCode).toBeUndefined()
+    expect(result.errorMessage).toBeUndefined()
+    expect(fs.existsSync(stageDir)).toBe(false)
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    expect(readJson(path.join(skeletonDir, 'mod.json')).cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(skeletonDir, 'mod.ini'))).toBe(false)
+    expect(h.service.isModLocked('zzz', skeletonDir)).toBe(false)
+    expect(h.service.isModBusy('角色A::ModA')).toBe(false)
+  })
+
+  it('真实目录已交换后清单提交失败：保留 swapped 未提交 WAL 与原备份并锁定，续传成功后才清理', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    h.webdav.failNextCommit = new Error('manifest temporarily unavailable')
+
+    const result = await archive(h.service)
+
+    expect(result.phase).toBe('failed')
+    expect(result.errorMessage).toBe('manifest temporarily unavailable')
+    expect((await h.webdav.getManifest('zzz')).entries).toEqual({})
+    const tx = cloudWal.readTransaction(result.taskId)
+    expect(tx).toMatchObject({ phase: 'swapped', manifestCommitted: false })
+    const archivedDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(tx!.modDir).toBe(archivedDir)
+    expect(fs.existsSync(modDir)).toBe(false)
+    // 新骨架已上线，原始业务文件只在 backupDir 中；绝不是可当废料丢弃的未交换现场
+    expect(readJson(path.join(archivedDir, 'mod.json')).cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(archivedDir, 'mod.ini'))).toBe(false)
+    expect(fs.readFileSync(path.join(tx!.backupDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(tx!.backupDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+    expect(h.service.isModLocked('zzz', archivedDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', tx!.backupDir)).toBe(true)
+    expect(h.service.isModBusy('角色A::ModA')).toBe(false)
+
+    const resumed = await h.service.resumeSwappedTransactions()
+
+    expect(resumed.completed).toContain(result.taskId)
+    expect(resumed.errors).toEqual([])
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBe(tx!.archiveId)
+    expect(fs.existsSync(tx!.backupDir)).toBe(false)
+    expect(cloudWal.readTransaction(result.taskId)).toBeNull()
+    expect(h.service.isModLocked('zzz', archivedDir)).toBe(false)
+    expect(h.service.isModLocked('zzz', tx!.backupDir)).toBe(false)
+  })
+
+  it('清单已提交但 WAL 收尾失败：保留已提交 swapped WAL 与原备份，核验远端后由人工恢复收尾入口完成', async () => {
+    let injectedFailures = 1
+    const h = setup({
+      wal: {
+        completeTransaction: async (txId) => {
+          if (injectedFailures > 0) {
+            injectedFailures -= 1
+            throw Object.assign(new Error('backup busy'), { code: 'EBUSY' })
+          }
+          await cloudWal.completeTransaction(txId)
+        }
+      }
+    })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+
+    const result = await archive(h.service)
+
+    expect(result.phase).toBe('failed')
+    expect(result.errorMessage).toBe('backup busy')
+    const tx = cloudWal.readTransaction(result.taskId)
+    expect(tx).toMatchObject({ phase: 'swapped', manifestCommitted: true })
+    const archivedDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBe(tx!.archiveId)
+    expect(fs.readFileSync(path.join(tx!.backupDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(readJson(path.join(archivedDir, 'mod.json')).cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(archivedDir, 'mod.ini'))).toBe(false)
+    expect(h.service.isModLocked('zzz', archivedDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', tx!.backupDir)).toBe(true)
+
+    expect(await h.service.completeCommittedRecovery(result.taskId)).toBe(true)
+
+    expect(fs.existsSync(tx!.backupDir)).toBe(false)
+    expect(cloudWal.readTransaction(result.taskId)).toBeNull()
+    h.service.refreshRecoveryLocks()
+    expect(h.service.isModLocked('zzz', archivedDir)).toBe(false)
+    expect(h.service.isModLocked('zzz', tx!.backupDir)).toBe(false)
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBe(tx!.archiveId)
+    expect(readJson(path.join(archivedDir, 'mod.json')).cloudArchive.status).toBe('archived')
+  })
+})
+
 describe('CloudArchiveService 边界竞态与监听器（minor）', () => {
   it('waitAtBoundary 之后、打包之前置暂停：不调用打包原语，任务停 paused_by_game', async () => {
     const h = setup()
