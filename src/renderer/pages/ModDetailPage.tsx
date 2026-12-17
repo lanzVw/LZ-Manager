@@ -48,7 +48,7 @@ import {
 import { parseIniHotkeys, ParsedHotkey } from '../overlay/iniParser'
 import { getHotkeyDescription, getHotkeyTypeLabel, isModifierKey, isNonKeyboardHotkey } from '../overlay/hotkeyPresentation'
 import { toFileUrl } from '../utils/fileUrl'
-import { createDetailLoadScope } from '../utils/detail-load-scope'
+import { createDetailLoadScope, createSingleFlight } from '../utils/detail-load-scope'
 import { ModDetailedInfo, ModConflictSummary, ModPersistInfo, ModPersistVariable, AppearanceSection, ToggleModResult } from '../../core/types'
 import { CropDialog } from '../components/CropDialog'
 import { MoveModModal } from '../components/MoveModModal'
@@ -183,6 +183,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
 }) => {
   const toast = useToast()
   const [detailScope] = useState(createDetailLoadScope)
+  const [runToggleOnce] = useState(createSingleFlight)
   useEffect(() => {
     detailScope.activate()
     return () => {
@@ -395,7 +396,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
       const res = await window.lz.setModAppearanceSection(details.fullPath, nextSecId)
       // 离开页面或新加载已开始时，旧分区操作的结果可能落后于新详情；若写盘成功且仍挂载，重读一次对齐真实状态。
       if (!isCurrent()) {
-        if (res?.success && detailScope.isActive()) void loadDetails()
+        if (res?.success && detailScope.isActive()) void loadDetailsRef.current()
         return
       }
       if (res?.success) {
@@ -785,26 +786,30 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   // 切换启用状态
   const handleToggle = async () => {
     if (!details) return
-    const isCurrent = detailScope.capture()
-    setToggling(true)
-    try {
-      // onToggleActive 的第三个参数是「目标状态」，不是当前状态；
-      // 传反了会让「停用模组」变成一次幂等的启用请求，基底 Mod 保护也不会触发
-      const res = await onToggleActive(details.characterName, details.name, !details.enabled)
-      // 等待期间卸载或被新加载取代时，旧结果不得覆盖新详情或启动过期的冲突检测；
-      // 若写盘已成功而详情曾被并发重读，旧闭包不能补回启用态，应由一次新加载读取真实状态。
-      if (!isCurrent()) {
-        if (res?.success && detailScope.isActive()) void loadDetails()
-        return
+    // 顶栏与损坏横幅共用此入口；loading 渲染前的连点和幂等重复成功都不能翻转两次 enabled。
+    await runToggleOnce(async () => {
+      const isCurrent = detailScope.capture()
+      const targetEnabled = !details.enabled
+      setToggling(true)
+      try {
+        // onToggleActive 的第三个参数是「目标状态」，不是当前状态；
+        // 传反了会让「停用模组」变成一次幂等的启用请求，基底 Mod 保护也不会触发
+        const res = await onToggleActive(details.characterName, details.name, targetEnabled)
+        // 等待期间卸载或被新加载取代时，旧结果不得覆盖新详情或启动过期的冲突检测；
+        // 若写盘已成功而详情曾被并发重读，旧闭包不能补回启用态，应由当前路径的新加载读取真实状态。
+        if (!isCurrent()) {
+          if (res?.success && detailScope.isActive()) void loadDetailsRef.current()
+          return
+        }
+        // 基底 Mod 停用会被二次确认拦截；只有真正成功才写入本次请求的目标态
+        if (res?.success) {
+          setDetails((prev) => (prev ? { ...prev, enabled: targetEnabled } : prev))
+          checkConflicts(details.characterName, details.name, () => !isCurrent())
+        }
+      } finally {
+        if (detailScope.isActive()) setToggling(false)
       }
-      // 基底 Mod 停用会被二次确认拦截；只有真正成功才翻转本地状态
-      if (res?.success) {
-        setDetails((prev) => (prev ? { ...prev, enabled: !prev.enabled } : prev))
-        checkConflicts(details.characterName, details.name, () => !isCurrent())
-      }
-    } finally {
-      if (detailScope.isActive()) setToggling(false)
-    }
+    })
   }
 
   // 保存元数据
@@ -1524,6 +1529,8 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
                   variant="danger"
                   size="sm"
                   onClick={handleToggle}
+                  loading={toggling}
+                  disabled={toggling}
                 >
                   立即停用
                 </Button>

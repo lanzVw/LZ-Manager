@@ -40,3 +40,20 @@ export function createDetailLoadScope(): DetailLoadScope {
     }
   }
 }
+
+/**
+ * 详情页写操作的同步单飞守卫。React 的 loading 状态要到下次渲染才禁用按钮，
+ * 同一帧内连点或在途时旧闭包被别处调用，都必须在这里立刻拒绝第二次执行。
+ */
+export function createSingleFlight(): <T>(task: () => Promise<T>) => Promise<T | undefined> {
+  let inFlight = false
+  return async <T>(task: () => Promise<T>): Promise<T | undefined> => {
+    if (inFlight) return undefined
+    inFlight = true
+    try {
+      return await task()
+    } finally {
+      inFlight = false
+    }
+  }
+}

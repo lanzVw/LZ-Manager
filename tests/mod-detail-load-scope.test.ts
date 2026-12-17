@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import fs from 'fs'
 import path from 'path'
-import { createDetailLoadScope } from '../src/renderer/utils/detail-load-scope'
+import { createDetailLoadScope, createSingleFlight } from '../src/renderer/utils/detail-load-scope'
 
 describe('详情异步加载的组件生命周期守卫 (R7)', () => {
   it('begin 返回的是当前有效性，卸载与重新激活不会复活旧请求', () => {
@@ -101,13 +101,49 @@ describe('详情异步加载的组件生命周期守卫 (R7)', () => {
       expect(handler.indexOf('setDetails(', staleGuard), '过期分支不得回写详情').toBeGreaterThan(
         handler.indexOf('return', staleGuard)
       )
-      expect(handler).toContain('if (res?.success && detailScope.isActive()) void loadDetails()')
+      expect(handler).toContain('if (res?.success && detailScope.isActive()) void loadDetailsRef.current()')
     }
     expect(toggle).toContain('checkConflicts(details.characterName, details.name, () => !isCurrent())')
+    expect(toggle).toContain('enabled: targetEnabled')
+    expect(toggle).not.toContain('enabled: !prev.enabled')
+    const bannerStart = source.indexOf('立即停用')
+    expect(bannerStart).toBeGreaterThan(0)
+    const bannerButton = source.slice(source.lastIndexOf('<Button', bannerStart), bannerStart)
+    expect(bannerButton).toContain('onClick={handleToggle}')
+    expect(bannerButton).toContain('loading={toggling}')
+    expect(bannerButton).toContain('disabled={toggling}')
     expect(toggle).toMatch(/finally \{\s*if \(detailScope\.isActive\(\)\) (?:\{\s*)?setToggling\(false\)/)
 
     expect(move).toContain('await loadSections(details.characterName, () => !isCurrent())')
     expect(move).toMatch(/finally \{\s*(?:\/\/[^\n]*\n\s*)?if \(detailScope\.isActive\(\)\) setChangingSection\(false\)/)
+  })
+
+  it('单飞守卫同步拒绝在途重复调用，成功或失败后释放，后续操作可再次执行', async () => {
+    const runOnce = createSingleFlight()
+    const firstGate = deferred()
+    let calls = 0
+    const first = runOnce(async () => {
+      calls += 1
+      return firstGate.promise
+    })
+    // 未等待首次调用返回就发起第二次，模拟 loading 状态尚未重渲染时的连点。
+    expect(await runOnce(async () => {
+      calls += 1
+      return 'duplicate'
+    })).toBeUndefined()
+    expect(calls).toBe(1)
+    firstGate.resolve('done')
+    expect(await first).toBe('done')
+
+    await expect(runOnce(async () => {
+      calls += 1
+      throw new Error('失败也应释放')
+    })).rejects.toThrow('失败也应释放')
+    expect(await runOnce(async () => {
+      calls += 1
+      return 'next'
+    })).toBe('next')
+    expect(calls).toBe(3)
   })
 
   it('ModDetailPage 将生命周期守卫接入所有 loadDetails 调用的异步回写点', () => {
@@ -115,7 +151,7 @@ describe('详情异步加载的组件生命周期守卫 (R7)', () => {
       path.join(process.cwd(), 'src/renderer/pages/ModDetailPage.tsx'),
       'utf8'
     )
-    expect(source).toContain("import { createDetailLoadScope } from '../utils/detail-load-scope'")
+    expect(source).toMatch(/import \{ createDetailLoadScope, createSingleFlight \} from '\.\.\/utils\/detail-load-scope'/)
     expect(source).toContain('const [detailScope] = useState(createDetailLoadScope)')
     expect(source).toMatch(/detailScope\.activate\(\)\s*return \(\) => \{?\s*detailScope\.deactivate\(\)/)
     const start = source.indexOf('const loadDetails = async')
@@ -135,3 +171,9 @@ describe('详情异步加载的组件生命周期守卫 (R7)', () => {
     expect(source).toContain('void loadDetailsRef.current()')
   })
 })
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => { resolve = r })
+  return { promise, resolve }
+}
