@@ -1071,6 +1071,28 @@ describe('CloudArchiveService swapped 事务续传', () => {
     expect(fs.existsSync(backupDir)).toBe(false)
   })
 
+  it.each([
+    ['零字节', 0],
+    ['截断', 11]
+  ])('远端 blob %s 与 WAL archiveSize 不符时拒绝补提交并保留备份', async (_label, remoteBytes) => {
+    const txId = `resume-bad-length-${remoteBytes}`
+    const { modDir, backupDir } = swappedArchiveTx(txId)
+    const h = setup()
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', Buffer.alloc(remoteBytes, 1))
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+
+    const result = await h.service.resumeSwappedTransactions()
+
+    expect(result.completed).toEqual([])
+    expect(result.errors).toHaveLength(1)
+    expect(result.errors[0]).toMatchObject({ txId, code: 'CLOUD_WEBDAV_HTTP_ERROR' })
+    expect(result.errors[0].message).toContain('长度不符')
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModR']).toBeUndefined()
+    expect(cloudWal.readTransaction(txId)).toMatchObject({ phase: 'swapped', manifestCommitted: false })
+    expect(fs.readFileSync(path.join(backupDir, 'old.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(path.join(modDir, 'mod.json'))).toBe(true)
+  })
+
   it('blob 缺失时汇总错误并保留 WAL 待下次续传', async () => {
     const txId = 'resume-missing'
     swappedArchiveTx(txId)

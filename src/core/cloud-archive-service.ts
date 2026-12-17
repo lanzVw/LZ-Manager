@@ -1057,6 +1057,16 @@ export class CloudArchiveService {
           })
           continue
         }
+        // 归档快照仍在本地 backupDir；恢复续传绝不能仅凭 HEAD 存在就把空 blob/半截上传写进清单并删备份。
+        const remoteSize = contentLengthOf(head)
+        if (remoteSize !== tx.archiveSize) {
+          result.errors.push({
+            txId,
+            code: 'CLOUD_WEBDAV_HTTP_ERROR',
+            message: `远端 blob 长度不符（期望 ${tx.archiveSize} 字节，实际 ${remoteSize ?? '未知'}），已保留 WAL 与本地备份待核对`
+          })
+          continue
+        }
         const manifest = await this.webdav.getManifest(tx.gameId)
         const existing = manifest.entries[tx.modKey]
         if (!existing || existing.archiveId !== tx.archiveId) {
