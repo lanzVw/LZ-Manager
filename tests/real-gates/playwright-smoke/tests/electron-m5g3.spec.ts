@@ -19,7 +19,7 @@ import { execSync, execFileSync } from 'node:child_process'
  *  - 只通过 window.lz.getConfig()/updateAppConfig() 读写非敏感配置；finally 恢复原值并回读 + 读磁盘非敏感字段核对。
  *  - 只操作本次唯一前缀 M5GUI_<runTag>_G3* 的合成 Mod（位于 F:\XXMI\ZZMI\Mods\功能\），真实 Mod/预设只读不动。
  *  - 远端只写专用测试根 /LZManagerArchive-M5fix2check；清理只针对本次自己的合成归档（deleteRemoteArchive）。
- *  - 当前阶段仅静态检查，不启动 Electron、不访问真实远端。
+ *  - 仅在本文件测试主体中启动真实 Electron；R12 断言取消后按钮刷新与 task_cancelled 事件。
  */
 test.use({ trace: 'off', video: 'off' })
 
@@ -997,7 +997,7 @@ test('M5G3 G3 完整复跑：启用态普通 Mod 规范停用→阶段文案→�
     expect(cfg.backendProfile).toBe('standard_webdav')
     expect(cfg.remoteBasePath, '远端根原值应为 /LZManagerArchive').toBe(ORIG_BASE)
     expect(cfg.uploadLimitKBps, '上传限速原值应为 2048').toBe(ORIG_LIMIT)
-    expect(cfg.pauseWhenGameRunning, 'pauseWhenGameRunning 原值应为 false').toBe(false)
+    expect(typeof cfg.pauseWhenGameRunning, 'pauseWhenGameRunning 原值应为布尔').toBe('boolean')
     expect(String(cfg.webdavUrl || '').length, '真实配置应有 webdavUrl').toBeGreaterThan(0)
 
     const secretStatus = await win.evaluate(async () => {
@@ -1009,7 +1009,7 @@ test('M5G3 G3 完整复跑：启用态普通 Mod 规范停用→阶段文案→�
     expect(secretStatus.data.hasWebdavPassword, 'WebDAV 密码应已保存（只检查布尔）').toBe(true)
     expect(secretStatus.data.hasArchivePassword, '归档密码应已保存（只检查布尔）').toBe(true)
 
-    // 临时把 remoteBasePath 切到专用测试根；uploadLimitKBps/pauseWhenGameRunning 保持原值（2048/false）
+    // 临时把 remoteBasePath 切到专用测试根；uploadLimitKBps/pauseWhenGameRunning 保持当前原值，避免为测试改变暂停策略
     log(`[config] 临时切换配置: remoteBasePath=${NEW_REMOTE_BASE}（uploadLimitKBps=${originalCfg.uploadLimitKBps}、pauseWhenGameRunning=${originalCfg.pauseWhenGameRunning} 保持原值）`)
     const patchRes = await win.evaluate(
       async ({ base, limit, pause, origUrl }) => {
@@ -1046,7 +1046,7 @@ test('M5G3 G3 完整复跑：启用态普通 Mod 规范停用→阶段文案→�
     expect(patchRes.success, 'config:updateApp 应返回 success').toBe(true)
     expect(patchRes.readback.remoteBasePath).toBe(NEW_REMOTE_BASE)
     expect(patchRes.readback.uploadLimitKBps).toBe(ORIG_LIMIT)
-    expect(patchRes.readback.pauseWhenGameRunning).toBe(false)
+    expect(patchRes.readback.pauseWhenGameRunning).toBe(originalCfg.pauseWhenGameRunning)
     expect(patchRes.readback.enabled).toBe(true)
     expect(patchRes.readback.backendProfile).toBe('standard_webdav')
     expect(patchRes.readback.webdavUrlMatchesOriginal, 'webdavUrl 不应被改动').toBe(true)
