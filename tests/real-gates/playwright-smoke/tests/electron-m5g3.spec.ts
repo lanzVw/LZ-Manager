@@ -1567,23 +1567,25 @@ test('M5G3 G3 完整复跑：启用态普通 Mod 规范停用→阶段文案→�
       `[G3CANCEL:normalize] 时序对照: 首次观测到 DISABLED_ 目录 t=${cancelRenameSeenAt}；packing 事件 t=${cancelFsAtPacking.eventT}；uploading 事件 t=${cancelFsAtUploading.eventT}；取消点击 t=${cancelClickAt}`
     )
 
-    // 等待取消后卡片进度区消失
+    // R12：取消不仅清掉进度区，还必须触发列表重扫，使卡片按钮与磁盘上的 DISABLED_ 一致
     await pollUntil(
       async () => readCardInfo(win, cancelName),
-      (ci) => ci.found && parseProgress(ci.text).length === 0 && !ci.buttons.includes('取消'),
+      (ci) =>
+        ci.found &&
+        parseProgress(ci.text).length === 0 &&
+        !ci.buttons.includes('取消') &&
+        ci.buttons.includes('启用模组') &&
+        !ci.buttons.includes('停用模组'),
       15_000,
-      '等待取消后卡片进度区消失',
+      '等待取消后卡片进度区消失且按钮刷新为启用模组',
       100
     )
     const cancelCardAfter = await readCardInfo(win, cancelName)
     log(
-      `[G3CANCEL:uiAfter] 卡片原文=${cancelCardAfter.text} buttons=${JSON.stringify(cancelCardAfter.buttons)}`
+      `[G3CANCEL:uiAfter] t=${Date.now()} 距点击取消 ${Date.now() - cancelClickAt}ms 卡片原文=${cancelCardAfter.text} buttons=${JSON.stringify(cancelCardAfter.buttons)}`
     )
-    if (cancelCardAfter.buttons.includes('停用模组')) {
-      observations.push(
-        '取消后 ModsPage 卡片仍显示「停用模组」：主进程仅在 completed 广播 cloud:stateChanged（src/main/index.ts handleCloudTaskUpdate），取消终态不触发列表 rescanMods；磁盘实际已为 DISABLED_ 停用目录（scanMods 投影 enabled=false）'
-      )
-    }
+    expect(cancelCardAfter.buttons, 'R12：取消后卡片按钮应立即与磁盘停用态一致').toContain('启用模组')
+    expect(cancelCardAfter.buttons, 'R12：取消后卡片不应残留旧的停用模组按钮').not.toContain('停用模组')
     expect(parseProgress(cancelCardAfter.text), '取消后卡片不应残留进度阶段/百分比').toEqual([])
     await screenshotTo(win, 'm5g3-cancel-cancelled.png')
 
@@ -1621,6 +1623,16 @@ test('M5G3 G3 完整复跑：启用态普通 Mod 规范停用→阶段文案→�
     )
     log(`[G3CANCEL:stateEvents] 取消后事件数=${stateEventsAfterCancel.length} 含本 Mod archived 事件=${Boolean(cancelArchivedEv)}`)
     expect(cancelArchivedEv, '取消不应广播 archived 状态事件').toBeUndefined()
+    const cancelStateEv = stateEventsAfterCancel.find(
+      (e) =>
+        e?.reason === 'task_cancelled' &&
+        Array.isArray(e?.affectedModIds) &&
+        e.affectedModIds.includes(cancelModId)
+    )
+    log(`[G3CANCEL:stateEvents] task_cancelled=${JSON.stringify(cancelStateEv || null)}`)
+    expect(cancelStateEv, 'R12：取消终态应广播 task_cancelled 驱动列表刷新').toBeTruthy()
+    expect(cancelStateEv.affectedModIds, 'task_cancelled 只应点名本次取消的 Mod').toEqual([cancelModId])
+    expect(cancelStateEv.gameId, 'task_cancelled 应绑定当前游戏').toBe(GAME_ID)
 
     // 取消后远端清单不应变化、不应有该 Mod 条目
     expect(fs.existsSync(MANIFEST_CACHE_PATH), 'manifest 缓存文件应仍存在').toBe(true)
