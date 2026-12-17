@@ -560,7 +560,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     setTranslatingConfig(true)
     try {
       await window.lz.translateConfig(details.fullPath)
-      await loadDetails()
+      await loadDetailsRef.current()
       setActiveDetailTab('config')
       toast.success('汉化完成', '已成功为模组的配置变量与快捷键生成中文说明并缓存至本地！')
     } catch (err: any) {
@@ -585,7 +585,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         setFixResult(res)
         setShowFixResultModal(true)
         if (res.success && res.stats?.modifiedFiles > 0) {
-          await loadDetails()
+          await loadDetailsRef.current()
         }
       }
     } catch (err: any) {
@@ -612,7 +612,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
             '重置完成',
             `已还原 ${res.restoredCount} 个 ini 文件为初始版本，请按 F10 刷新重载`
           )
-          await loadDetails()
+          await loadDetailsRef.current()
         } else {
           toast.info('无需重置', '当前 Mod 目录下没有找到旧版兼容备份 *.qaqm-persistbak')
         }
@@ -670,7 +670,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           `已恢复 ${res.restoredCount || 0} 个文件，请按 F10 重载生效`
         )
         setShowRollbackModal(false)
-        await loadDetails()
+        await loadDetailsRef.current()
       } else {
         toast.error('回滚失败', res?.error || '未能完成回滚')
       }
@@ -755,7 +755,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         // 停用当前 Mod：走带基底 Mod 确认的统一切换入口，不能绕过依赖保护
         await onToggleActive(details.characterName, details.name, false)
       }
-      await loadDetails()
+      await loadDetailsRef.current()
     } catch (err: any) {
       toast.error('解决冲突失败', err.message)
     } finally {
@@ -927,13 +927,13 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         if (res.moved) parts.push(`整理旧图 ${res.moved} 张`)
         if (res.skipped) parts.push(`跳过重复 ${res.skipped} 张`)
         toast.success('截图补全完成', parts.join('，'))
-        await loadDetails()
+        await loadDetailsRef.current()
       } else {
         // 图片都已存在时不算失败，只是没有新内容
         if (res?.skipped && !res?.failed) {
           const movedHint = res.moved ? `，并整理旧图 ${res.moved} 张` : ''
           toast.info('截图已是最新', `市场截图均已存在${movedHint}`)
-          await loadDetails()
+          await loadDetailsRef.current()
           return
         }
         toast.error('补全失败', res?.error || '未能下载截图')
@@ -993,7 +993,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   // 设为封面
   const handleSetCover = async (imagePath: string) => {
     await window.lz.setAsCoverImage(modFullPath, imagePath)
-    await loadDetails()
+    await loadDetailsRef.current()
   }
 
   // 取消自定义封面：删除 _cover.*，回落到按优先级自动选取
@@ -1002,7 +1002,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     if (ok) {
       toast.success('已取消自定义封面')
       setCurrentImageIndex(0)
-      await loadDetails()
+      await loadDetailsRef.current()
     } else {
       toast.error('取消封面失败')
     }
@@ -1013,7 +1013,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
     if (!deleteImageTarget) return
     try {
       await window.lz.deleteModImage(deleteImageTarget)
-      await loadDetails()
+      await loadDetailsRef.current()
       setCurrentImageIndex(0)
       toast.success('预览图已删除')
     } catch (err: any) {
@@ -1111,7 +1111,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
       if (result.ok) {
         toast.success('已删除云端归档，本地文件保留')
         setShowDeleteRemoteModal(false)
-        await loadDetails()
+        await loadDetailsRef.current()
       } else {
         toast.error('删除云端归档失败', result.message)
       }
@@ -1195,7 +1195,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         if (res.newPath) {
           await onRenamed?.(res.newPath)
         } else {
-          await loadDetails()
+          await loadDetailsRef.current()
         }
       } else {
         toast.error('重命名失败', res?.error || '未知错误')
@@ -1217,7 +1217,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         if (res.newPath) {
           await onRenamed?.(res.newPath)
         } else {
-          await loadDetails()
+          await loadDetailsRef.current()
         }
       } else {
         toast.error('还原失败', res?.error || '未知错误')
@@ -2022,7 +2022,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         <BaseModPanel
           modFullPath={details.fullPath}
           onToggleBaseMod={(enabled) => onToggleActive(details.characterName, details.name, enabled)}
-          onChanged={() => loadDetails()}
+          onChanged={() => loadDetailsRef.current()}
         />
       </div>
     )}
@@ -2377,7 +2377,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
           characterName={details.characterName}
           modName={details.name}
           onCoverSaved={async () => {
-            await loadDetails()
+            await loadDetailsRef.current()
           }}
         />
       )}
@@ -2683,7 +2683,7 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
         activeGame={activeGame}
         defaultCharacterName={details?.characterName}
         onInstallSuccess={async (installedPath) => {
-          await loadDetails()
+          await loadDetailsRef.current()
           onInstallSuccess?.(installedPath)
         }}
         onNavigateToMarketAuthor={(authorName) => {

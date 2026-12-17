@@ -169,6 +169,11 @@ describe('详情异步加载的组件生命周期守卫 (R7)', () => {
     expect(loader).toMatch(/if \(!stale\(\)\) \{\s*setLoading\(false\)/)
     // 广播触发的 ref 调用可以不带参数，守卫由 loadDetails 自身统一负责
     expect(source).toContain('void loadDetailsRef.current()')
+    // ref 声明之后的全部重载（含市场补全、元数据、备份、分区、冲突等异步续体）都必须走当前渲染的路径闭包；
+    // 仅首载 effect 直接调用带取消判定的 loadDetails(() => cancelled)。
+    expect(source).not.toMatch(/(?<![.\w])loadDetails\(\)/)
+    expect(source).toContain('loadDetails(() => cancelled)')
+    expect(source.match(/loadDetailsRef\.current\(\)/g)?.length).toBeGreaterThanOrEqual(19)
   })
 })
 
