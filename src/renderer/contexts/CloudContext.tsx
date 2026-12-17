@@ -15,6 +15,7 @@ import type {
   WalQuarantinedFile,
   WalRecoveryItem
 } from '../../core/types'
+import { createLatestRequestGuard } from '../utils/latest-request'
 
 interface CloudContextType {
   /** 按 taskId 索引，进度事件以 upsert 方式合并 */
@@ -57,6 +58,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
     (CloudStateChangedEvent & { at: number }) | null
   >(null)
   const [queueError, setQueueError] = useState<string | null>(null)
+  const [refreshGuard] = useState(createLatestRequestGuard)
 
   // 请求发出后游戏可能已经切换；用 ref 丢弃过期响应，避免把上一款游戏的任务写进当前面板
   const gameIdRef = useRef(gameId)
@@ -66,10 +68,15 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
 
   const refresh = useCallback(async () => {
     const target = gameIdRef.current
-    if (!target) return
+    if (!target) {
+      refreshGuard.invalidate()
+      return
+    }
+    // 同一游戏内多个事件/动作也会并发 refresh，仅 gameId 相同不足以识别乱序旧响应
+    const token = refreshGuard.begin()
     try {
       const res = await window.lz.cloud.getQueueState({ gameId: target })
-      if (gameIdRef.current !== target) return
+      if (gameIdRef.current !== target || !refreshGuard.isCurrent(token)) return
       if (res.ok) {
         const next: Record<string, CloudQueueTask> = {}
         for (const task of res.data.tasks) next[task.taskId] = task
@@ -83,14 +90,15 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
         setQueueError(cloudErrorOf(res))
       }
     } catch (err: any) {
-      if (gameIdRef.current !== target) return
+      if (gameIdRef.current !== target || !refreshGuard.isCurrent(token)) return
       setQueueError(err?.message || String(err))
     }
-  }, [])
+  }, [refreshGuard])
 
   useEffect(() => {
     // 未选游戏（含 overlay 未拿到 activeGame）时不请求、不订阅，保持空状态
     if (!gameId) {
+      refreshGuard.invalidate()
       setTasks(EMPTY_TASKS)
       setPausedByGame(false)
       setManualRecoveries([])
@@ -133,7 +141,7 @@ export const CloudProvider: React.FC<{ gameId: string; children: React.ReactNode
       offProgress()
       offStateChanged()
     }
-  }, [gameId, refresh])
+  }, [gameId, refresh, refreshGuard])
 
   // 发起动作成功后统一刷新一次队列：任务入队/取消/恢复都会改变 manualRecoveries 与任务态
   const archiveMod = useCallback(
