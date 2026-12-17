@@ -287,17 +287,48 @@ const HTTP_MONTHS: Readonly<Record<string, number>> = {
   Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
   Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11
 }
-const IMF_FIXDATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/
-const RFC850_DATE_RE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/
-const ASCTIME_DATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/
+const HTTP_WEEKDAYS: Readonly<Record<string, number>> = {
+  Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6
+}
+const HTTP_WEEKDAYS_LONG: Readonly<Record<string, number>> = {
+  Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6
+}
+const IMF_FIXDATE_RE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/
+const RFC850_DATE_RE = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/
+const ASCTIME_DATE_RE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/
 
-function utcDateMs(year: number, month: number, day: number, hour: number, minute: number, second: number): number | null {
-  if (hour > 23 || minute > 59 || second > 60) return null
+function utcDateMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  weekday: number
+): number | null {
+  // Date.UTC 会把 0..99 映射成 1900..1999，年份必须先显式卡在四位数范围
+  if (!Number.isInteger(year) || year < 100 || year > 9999) return null
+  if (!Number.isInteger(month) || month < 0 || month > 11) return null
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return null
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null
+  // RFC 9110 time-of-day 不接受闰秒（second == 60 不是合法 HTTP-date）
+  if (!Number.isInteger(second) || second < 0 || second > 59) return null
+  if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) return null
   const ms = Date.UTC(year, month, day, hour, minute, second)
   if (!Number.isFinite(ms)) return null
   const check = new Date(ms)
-  // Date.UTC 会把 2 月 31 日之类自动进位；必须回读确认年月日未被规范化改写
-  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month || check.getUTCDate() !== day) return null
+  // Date.UTC 会把 2 月 31 日之类自动进位；必须回读确认年月日时分秒未被规范化改写
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) return null
+  // weekday 是 HTTP-date 语法的一部分：与按 UTC 组装出的真实星期不一致即非法
+  if (check.getUTCDay() !== weekday) return null
   return ms
 }
 
@@ -309,19 +340,43 @@ function utcDateMs(year: number, month: number, day: number, hour: number, minut
 function parseHttpDateMs(value: string, nowMs: number): number | null {
   let m = IMF_FIXDATE_RE.exec(value)
   if (m) {
-    return utcDateMs(Number(m[3]), HTTP_MONTHS[m[2]], Number(m[1]), Number(m[4]), Number(m[5]), Number(m[6]))
+    return utcDateMs(
+      Number(m[4]),
+      HTTP_MONTHS[m[3]],
+      Number(m[2]),
+      Number(m[5]),
+      Number(m[6]),
+      Number(m[7]),
+      HTTP_WEEKDAYS[m[1]]
+    )
   }
   m = RFC850_DATE_RE.exec(value)
   if (m) {
     const currentYear = new Date(nowMs).getUTCFullYear()
-    let year = Math.floor(currentYear / 100) * 100 + Number(m[3])
+    let year = Math.floor(currentYear / 100) * 100 + Number(m[4])
     // RFC 9110：两位年份若超过当前年份 50 年以上，按最近一个过去世纪解释
     if (year - currentYear > 50) year -= 100
-    return utcDateMs(year, HTTP_MONTHS[m[2]], Number(m[1]), Number(m[4]), Number(m[5]), Number(m[6]))
+    return utcDateMs(
+      year,
+      HTTP_MONTHS[m[3]],
+      Number(m[2]),
+      Number(m[5]),
+      Number(m[6]),
+      Number(m[7]),
+      HTTP_WEEKDAYS_LONG[m[1]]
+    )
   }
   m = ASCTIME_DATE_RE.exec(value)
   if (m) {
-    return utcDateMs(Number(m[6]), HTTP_MONTHS[m[1]], Number(m[2].trim()), Number(m[3]), Number(m[4]), Number(m[5]))
+    return utcDateMs(
+      Number(m[7]),
+      HTTP_MONTHS[m[2]],
+      Number(m[3].trim()),
+      Number(m[4]),
+      Number(m[5]),
+      Number(m[6]),
+      HTTP_WEEKDAYS[m[1]]
+    )
   }
   return null
 }
@@ -357,9 +412,12 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647
  * 可被 AbortSignal 立即打断的等待：退避期间取消不能等到定时器自然到期。
  * 超过 32 位有符号上限的时长必须分段 await，否则 Node 只发 TimeoutOverflowWarning 并按 1ms 触发。
  */
-function sleepWithSignal(ms: number, signal?: AbortSignal, abortMessage?: string): Promise<void> {
+export function sleepWithSignal(ms: number, signal?: AbortSignal, abortMessage?: string): Promise<void> {
+  // 已取消的 signal 优先级最高，即使时长非法也必须抛 AbortError
   if (signal?.aborted) return Promise.reject(createAbortError(abortMessage))
-  if (!(ms > 0)) return Promise.resolve()
+  // NaN 会被 `ms > 0` 判为 false 静默当 0；±Infinity 会让分段减去 chunk 永不收敛或溢出，必须显式拒绝
+  if (!Number.isFinite(ms)) return Promise.reject(new RangeError('sleepWithSignal 时长必须为有限数字'))
+  if (ms <= 0) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     let timer: NodeJS.Timeout | null = null
     let remaining = ms
@@ -1209,8 +1267,14 @@ export class CloudWebDavClient {
       if (state.waitedMs + delayMs > policy.maxTotalDelayMs) {
         throw this.retryError(spec.method, status, `重试等待将超过总预算 ${policy.maxTotalDelayMs}ms，未继续重试`)
       }
+      // 预算按未缩放 delayMs 判断，但真正 sleep 的是缩放后的值：溢出成 Infinity/NaN 或负值时
+      // 不能交给定时器（可能永久挂起），按同一条安全错误路径立即失败且不回显任何原始输入
+      const scaledDelayMs = delayMs * policy.delayScale
+      if (!Number.isFinite(scaledDelayMs) || scaledDelayMs < 0) {
+        throw this.retryError(spec.method, status, '重试等待时长无效，未继续重试')
+      }
       await sleepWithSignal(
-        delayMs * policy.delayScale,
+        scaledDelayMs,
         spec.signal,
         spec.downloadPath ? '下载已取消' : '上传已取消'
       )

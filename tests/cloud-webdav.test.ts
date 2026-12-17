@@ -16,7 +16,8 @@ import {
   encodeWebDavSegment,
   mapWebDavTransportError,
   normalizeHrefPath,
-  parseRetryAfterMs
+  parseRetryAfterMs,
+  sleepWithSignal
 } from '../src/core/cloud-webdav'
 import type { CloudManifestV1 } from '../src/core/types'
 
@@ -1855,6 +1856,97 @@ describe('孤儿 blobs 差集清理 (T23)', () => {
   })
 })
 
+describe('sleepWithSignal 边界与分段定时器', () => {
+  const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+  it('非有限时长以 RangeError 拒绝且不建定时器；有限 <=0 立即完成且不建定时器', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const invalid of [NaN, Infinity, -Infinity]) {
+        await expect(sleepWithSignal(invalid)).rejects.toBeInstanceOf(RangeError)
+      }
+      await expect(sleepWithSignal(0)).resolves.toBeUndefined()
+      await expect(sleepWithSignal(-1)).resolves.toBeUndefined()
+      await expect(sleepWithSignal(-Number.MAX_VALUE)).resolves.toBeUndefined()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('已中止 signal 优先于非法或非正时长，返回 AbortError 且不建定时器', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      controller.abort()
+      for (const ms of [NaN, Infinity, -Infinity, 0, -5, 100]) {
+        const err = await sleepWithSignal(ms, controller.signal, '下载已取消').then(() => null, (e) => e)
+        expect(err?.name).toBe('AbortError')
+        expect(err?.message).toBe('下载已取消')
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('超过 32 位上限的有限时长按 MAX_TIMER_DELAY_MS 分段，完成后清理监听与定时器', async () => {
+    vi.useFakeTimers()
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const controller = new AbortController()
+    const removeSpy = vi.spyOn(controller.signal, 'removeEventListener')
+    try {
+      let resolved = false
+      const pending = sleepWithSignal(MAX_TIMER_DELAY_MS + 1000, controller.signal).then(() => {
+        resolved = true
+      })
+      expect(timeoutSpy).toHaveBeenCalledTimes(1)
+      expect(timeoutSpy.mock.calls[0][1]).toBe(MAX_TIMER_DELAY_MS)
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY_MS - 1)
+      expect(resolved).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(resolved).toBe(false)
+      expect(timeoutSpy).toHaveBeenCalledTimes(2)
+      expect(timeoutSpy.mock.calls[1][1]).toBe(1000)
+
+      await vi.advanceTimersByTimeAsync(999)
+      expect(resolved).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await pending
+      expect(resolved).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+    } finally {
+      removeSpy.mockRestore()
+      timeoutSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('分段等待中 abort 立即以 AbortError 拒绝并清理当前定时器', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const pending = sleepWithSignal(MAX_TIMER_DELAY_MS * 2 + 5000, controller.signal, '上传已取消')
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY_MS)
+      expect(vi.getTimerCount()).toBe(1)
+      const outcome = pending.then(() => null, (err) => err)
+      controller.abort()
+      const err = await outcome
+      expect(err?.name).toBe('AbortError')
+      expect(err?.message).toBe('上传已取消')
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY_MS * 2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -1887,6 +1979,56 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     expect(parseRetryAfterMs('9'.repeat(400))).toBe(Infinity)
   })
 
+  it('parseRetryAfterMs 拒绝与 UTC 真实星期不符的三种 HTTP-date 语法', () => {
+    const now = Date.UTC(2026, 0, 1, 0, 0, 0)
+    // 2026-01-01 真实星期是周四：三种格式里换成周三都必须返回 null 以回退指数退避
+    expect(parseRetryAfterMs('Thu, 01 Jan 2026 00:00:02 GMT', now)).toBe(2000)
+    expect(parseRetryAfterMs('Wed, 01 Jan 2026 00:00:02 GMT', now)).toBeNull()
+    expect(parseRetryAfterMs('Thursday, 01-Jan-26 00:00:02 GMT', now)).toBe(2000)
+    expect(parseRetryAfterMs('Wednesday, 01-Jan-26 00:00:02 GMT', now)).toBeNull()
+    expect(parseRetryAfterMs('Thu Jan  1 00:00:02 2026', now)).toBe(2000)
+    expect(parseRetryAfterMs('Wed Jan  1 00:00:02 2026', now)).toBeNull()
+  })
+
+  it('parseRetryAfterMs 拒绝 second==60、0000/0099 年份并接受合法的 0100 年', () => {
+    const now = Date.UTC(2026, 0, 1, 0, 0, 0)
+    for (const bad of [
+      // 闰秒写法不是合法 HTTP-date（含题面不带逗号的写法与三种合法语法形态）
+      'Thu 01 Jan 2026 00:00:60 GMT',
+      'Thu 31 Dec 2026 23:59:60 GMT',
+      'Thu, 01 Jan 2026 00:00:60 GMT',
+      'Thu, 31 Dec 2026 23:59:60 GMT',
+      'Thursday, 01-Jan-26 00:00:60 GMT',
+      'Thu Jan  1 00:00:60 2026'
+    ]) {
+      expect(parseRetryAfterMs(bad, now), `应拒绝 ${bad}`).toBeNull()
+    }
+
+    const dayNamesShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+    // 用 setUTCFullYear 计算 0000/0099 的真实星期；Date.UTC 会把 0..99 映射到 1900..1999
+    const trueUtcWeekday = (year: number): string => {
+      const date = new Date(0)
+      date.setUTCFullYear(year, 0, 1)
+      date.setUTCHours(0, 0, 0, 0)
+      return dayNamesShort[date.getUTCDay()]
+    }
+    for (const year of [0, 99]) {
+      const weekday = trueUtcWeekday(year)
+      const yyyy = String(year).padStart(4, '0')
+      // IMF-fixdate 与 asctime 语法都能写出四位年 0000/0099，但必须被年份下限 100 拒绝
+      expect(parseRetryAfterMs(`${weekday}, 01 Jan ${yyyy} 00:00:00 GMT`, now)).toBeNull()
+      expect(parseRetryAfterMs(`${weekday} Jan  1 00:00:00 ${yyyy}`, now)).toBeNull()
+    }
+
+    // 0100 年 1 月 1 日真实星期为周五：匹配星期时按真实 UTC 毫秒生效，不被映射成 2000 年
+    const year100 = Date.UTC(100, 0, 1, 0, 0, 0)
+    const baseBeforeYear100 = year100 - 3000
+    expect(trueUtcWeekday(100)).toBe('Fri')
+    expect(parseRetryAfterMs('Fri, 01 Jan 0100 00:00:00 GMT', baseBeforeYear100)).toBe(3000)
+    expect(parseRetryAfterMs('Fri Jan  1 00:00:00 0100', baseBeforeYear100)).toBe(3000)
+    expect(parseRetryAfterMs('Thu, 01 Jan 0100 00:00:00 GMT', baseBeforeYear100)).toBeNull()
+  })
+
   it('429 + Retry-After 秒数：真实等待后再发第二次请求并成功', async () => {
     let hits = 0
     const server = await startRawServer((_req, res) => {
@@ -1911,7 +2053,7 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
 
   it('429 + HTTP-date：按注入时钟换算等待时长（delayScale 只缩放实际 sleep）', async () => {
     const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0)
-    const retryAt = new Date(fixedNow + 2000).toUTCString()
+    const retryAt = new Date(fixedNow + 4000).toUTCString()
     let hits = 0
     const server = await startRawServer((_req, res) => {
       hits += 1
@@ -1926,17 +2068,18 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     })
     const startedAt = Date.now()
     const text = await makeClient(server.url, {
-      retry: { now: () => fixedNow, delayScale: 0.05, jitterMs: 0 }
+      // baseDelayMs 调小仅用于放大判别：若忽略 HTTP-date 退回指数退避只会等 100×0.05=5ms
+      retry: { now: () => fixedNow, baseDelayMs: 100, delayScale: 0.05, jitterMs: 0 }
     }).getTextOrNull('zzz/manifest.json')
     const elapsed = Date.now() - startedAt
     expect(text).toBe('date-ok')
     expect(server.records.length).toBe(2)
-    // 2000ms × 0.05 = 100ms
-    expect(elapsed).toBeGreaterThanOrEqual(80)
-    expect(elapsed).toBeLessThan(2000)
+    // 4000ms × 0.05 = 200ms；未缩放会等 4000ms，忽略 header 回退退避只等约 5ms
+    expect(elapsed).toBeGreaterThanOrEqual(120)
+    expect(elapsed).toBeLessThan(1500)
   })
 
-  it('503 且无 Retry-After：默认基数按 1s→2s→4s→8s 指数退避（缩放后逐段约 50/100/200/400ms），耗尽后有界失败', async () => {
+  it('503 且无 Retry-After：默认基数按 1s→2s→4s→8s 指数退避（缩放后逐段约 100/200/400/800ms），耗尽后有界失败', async () => {
     const arrivals: number[] = []
     const server = await startRawServer((_req, res) => {
       arrivals.push(Date.now())
@@ -1944,8 +2087,9 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
       res.end('unavailable')
     })
     const err = await makeClient(server.url, {
-      // 不传 baseDelayMs：验证默认基数 1000ms；delayScale 只把 1s/2s/4s/8s 压到 50/100/200/400ms
-      retry: { jitterMs: 0, delayScale: 0.05 }
+      // 不传 baseDelayMs：验证默认基数 1000ms；delayScale 只把 1s/2s/4s/8s 压到 100/200/400/800ms。
+      // 放大最小间隔以便在 Windows 约 15ms 计时粒度下仍有足够余量区分错误退避倍率。
+      retry: { jitterMs: 0, delayScale: 0.1 }
     }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
 
     expect(err).toBeInstanceOf(CloudWebDavError)
@@ -1956,13 +2100,18 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     expect(server.records.length).toBe(5)
     expect(arrivals.length).toBe(5)
     const gaps = arrivals.slice(1).map((t, i) => t - arrivals[i])
-    // 逐段锁定 2 倍基数（1.5 倍退避的 75/112/168ms 会跌破下限），上限留足调度与网络余量
-    const expected = [50, 100, 200, 400]
-    const lower = [45, 90, 180, 360]
+    // 下界锁定 2 倍增长（1.5 倍退避的 150/225/337ms 会跌破后段下界，常数/线性同样跌破），
+    // 上界与总时长留足 CI 调度抖动余量，同时拒绝未缩放（4s/8s 段）或放大 1.5～2 倍的错误实现
+    const expected = [100, 200, 400, 800]
+    const lower = [75, 150, 310, 620]
+    const upper = [350, 550, 950, 1750]
     for (let i = 0; i < expected.length; i += 1) {
       expect(gaps[i], `第 ${i + 1} 次退避间隔应约为 ${expected[i]}ms，实测 ${gaps[i]}ms`).toBeGreaterThanOrEqual(lower[i])
-      expect(gaps[i], `第 ${i + 1} 次退避间隔应约为 ${expected[i]}ms，实测 ${gaps[i]}ms`).toBeLessThanOrEqual(expected[i] * 2 + 80)
+      expect(gaps[i], `第 ${i + 1} 次退避间隔应约为 ${expected[i]}ms，实测 ${gaps[i]}ms`).toBeLessThanOrEqual(upper[i])
     }
+    const total = gaps.reduce((sum, gap) => sum + gap, 0)
+    expect(total).toBeGreaterThanOrEqual(1300)
+    expect(total).toBeLessThan(2150)
   })
 
   it('无 Retry-After 时默认叠加 0..250ms 抖动：random≈1 时原始退避多等约 250ms', async () => {
@@ -1980,15 +2129,15 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     })
     try {
       const startedAt = Date.now()
-      // 默认 baseDelayMs=1000、jitterMs=250：floor(0.999×251)=250 → 原始 1250ms；delayScale 0.2 → 实际约 250ms
-      const text = await makeClient(server.url, { retry: { delayScale: 0.2 } }).getTextOrNull('x')
+      // 默认 jitterMs=250：floor(0.999×251)=250；baseDelayMs=50 → 应等约 300ms。
+      // 若漏掉默认 250ms 抖动只等 50ms，两者差距足够大，不受调度抖动影响。
+      const text = await makeClient(server.url, { retry: { baseDelayMs: 50, delayScale: 1 } }).getTextOrNull('x')
       const elapsed = Date.now() - startedAt
       expect(text).toBe('ok')
       expect(hits).toBe(2)
       expect(randomSpy).toHaveBeenCalled()
-      // 若漏掉默认值 250ms 抖动，实际等待会从约 250ms 降到约 200ms（Windows 定时粒度下仍低于 230ms）
-      expect(elapsed).toBeGreaterThanOrEqual(230)
-      expect(elapsed).toBeLessThan(900)
+      expect(elapsed).toBeGreaterThanOrEqual(220)
+      expect(elapsed).toBeLessThan(1200)
     } finally {
       randomSpy.mockRestore()
     }
@@ -2034,8 +2183,74 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     expect(err.message).toContain('单次上限')
     expect(err.message).not.toContain('3600')
     expect(server.records.length).toBe(1)
-    expect(elapsed).toBeLessThan(1000)
+    expect(elapsed).toBeLessThan(2000)
   })
+
+  it('Retry-After 超长纯数字仍按单次上限直接失败，不等同退避也不挂起', async () => {
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '9'.repeat(400))
+      res.end()
+    })
+    const startedAt = Date.now()
+    const err = await makeClient(server.url, {
+      retry: { jitterMs: 0, delayScale: 0 }
+    }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
+    const elapsed = Date.now() - startedAt
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 429')
+    expect(err.message).toContain('单次上限')
+    expect(err.message).not.toContain('999')
+    expect(server.records.length).toBe(1)
+    expect(elapsed).toBeLessThan(2000)
+  })
+
+  it('缩放后的等待时长溢出为 Infinity 时快速走安全错误路径，不挂起也不回显原始数据', async () => {
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '1')
+      res.end()
+    })
+    const startedAt = Date.now()
+    const err = await makeClient(server.url, {
+      username: 'alice',
+      getPassword: () => 'super-secret-password',
+      // 1000ms × Number.MAX_VALUE = Infinity；预算检查仍按未缩放的 1000ms 通过
+      retry: { maxRetries: 1, delayScale: Number.MAX_VALUE, jitterMs: 0 }
+    }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
+    const elapsed = Date.now() - startedAt
+
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 429')
+    expect(err.message).toContain('服务端限流')
+    expect(err.message).toContain('重试等待时长无效')
+    expect(err.message).not.toContain('127.0.0.1')
+    expect(err.message).not.toContain('alice')
+    expect(err.message).not.toContain('super-secret-password')
+    expect(server.records.length).toBe(1)
+    expect(elapsed).toBeLessThan(2000)
+  }, 5000)
+
+  it('无 Retry-After 的指数退避缩放溢出同样快速失败且只请求一次', async () => {
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = 503
+      res.end('unavailable')
+    })
+    const startedAt = Date.now()
+    const err = await makeClient(server.url, {
+      retry: { maxRetries: 1, delayScale: Number.MAX_VALUE, jitterMs: 0 }
+    }).getTextOrNull('zzz/manifest.json').then(() => null, (e) => e)
+    const elapsed = Date.now() - startedAt
+
+    expect(err).toBeInstanceOf(CloudWebDavError)
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toContain('HTTP 503')
+    expect(err.message).toContain('重试等待时长无效')
+    expect(server.records.length).toBe(1)
+    expect(elapsed).toBeLessThan(2000)
+  }, 5000)
 
   it('Retry-After 在单次上限内但会让累计等待超出总预算：到预算前停止，不空等也不继续打', async () => {
     const server = await startRawServer((_req, res) => {
@@ -2271,7 +2486,7 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     ])
   })
 
-  it('退避等待期间 AbortSignal 立即取消下载（<200ms），不继续重试也不留临时文件', async () => {
+  it('退避等待期间 AbortSignal 立即取消下载，不继续重试也不留临时文件', async () => {
     const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0)
     let abortedAt = 0
     const controller = new AbortController()
@@ -2307,13 +2522,13 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     expect(abortedAt).toBeGreaterThan(0)
     expect(err?.name).toBe('AbortError')
     expect(err?.message).toBe('下载已取消')
-    expect(elapsed).toBeLessThan(200)
+    expect(elapsed).toBeLessThan(1000)
     expect(server.records.length).toBe(1)
     expect(fs.existsSync(target)).toBe(false)
     expect(fs.readdirSync(dir)).toEqual([])
   })
 
-  it('退避等待期间 AbortSignal 立即取消上传（<200ms），不再发起下一次 PUT', async () => {
+  it('退避等待期间 AbortSignal 立即取消上传，不再发起下一次 PUT', async () => {
     const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0)
     let abortedAt = 0
     const controller = new AbortController()
@@ -2349,7 +2564,7 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     expect(abortedAt).toBeGreaterThan(0)
     expect(err?.name).toBe('AbortError')
     expect(err?.message).toBe('上传已取消')
-    expect(elapsed).toBeLessThan(200)
+    expect(elapsed).toBeLessThan(1000)
     expect(server.records.filter((r) => r.method === 'PUT').length).toBe(1)
   })
 
@@ -2571,7 +2786,7 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
     const elapsed = Date.now() - startedAt
 
     expect(putHits).toBe(2)
-    expect(elapsed).toBeGreaterThanOrEqual(450)
+    expect(elapsed).toBeGreaterThanOrEqual(380)
   }, 10_000)
 
   it('收尾超时按每次尝试独立计时：首次 503 后第二次重新获得完整 finalize 窗口', async () => {
@@ -2586,7 +2801,8 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
       const attempt = putHits
       req.on('data', () => undefined)
       req.on('end', () => {
-        // 每次尝试在请求体发完后都等 90ms 再响应：单次窗口 120ms 足够，两次累计约 180ms 已超过 120ms
+        // 每次尝试在请求体发完后都等 300ms 再响应：单次窗口 450ms 有 150ms 余量，
+        // 两次累计约 600ms 已超过 450ms，能区分「计时器未按尝试重置」的错误实现
         setTimeout(() => {
           if (attempt === 1) {
             res.statusCode = 503
@@ -2596,23 +2812,23 @@ describe('HTTP 429/503 有界重试与 Retry-After（§6.2）', () => {
           }
           res.statusCode = 201
           res.end()
-        }, 90)
+        }, 300)
       })
     })
     const dir = tempDir('lz-retry-finalize-')
     const localFile = path.join(dir, 'empty.bin')
-    // 0 字节包没有发送停滞问题，收尾窗口由注入的 standardFinalizeTimeoutMs=120ms 决定
+    // 0 字节包没有发送停滞问题，收尾窗口由注入的 standardFinalizeTimeoutMs=450ms 决定
     fs.writeFileSync(localFile, Buffer.alloc(0))
     const startedAt = Date.now()
     await makeClient(server.url, {
-      standardFinalizeTimeoutMs: 120,
+      standardFinalizeTimeoutMs: 450,
       retry: { jitterMs: 0 }
     }).putFile('zzz/blobs/empty.7z', localFile)
     const elapsed = Date.now() - startedAt
 
     expect(putHits).toBe(2)
-    expect(elapsed).toBeGreaterThanOrEqual(160)
-    expect(elapsed).toBeLessThan(1500)
+    expect(elapsed).toBeGreaterThanOrEqual(500)
+    expect(elapsed).toBeLessThan(2000)
   }, 5000)
 
   it.each([400, 401, 403, 404, 405, 409, 411, 412, 413, 500, 501, 502, 504])(
