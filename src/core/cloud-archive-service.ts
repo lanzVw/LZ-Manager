@@ -39,6 +39,7 @@ import {
   updatePhase
 } from './cloud-wal'
 import type { BeginWalTransactionInput, WalRecoverySummary, WalTransactionPatch } from './cloud-wal'
+import { probeFreeDiskBytes } from './cloud-disk-space'
 import { resolveCloudTempRoot, resolvePathInsideRoot, toWinLongPath } from './user-paths'
 
 /**
@@ -336,6 +337,7 @@ const KNOWN_ERROR_CODES = new Set<string>([
   'CLOUD_GAME_RUNNING',
   'CLOUD_INVALID_PATH',
   'CLOUD_DISK_SPACE_INSUFFICIENT',
+  'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE',
   'CLOUD_NOTHING_TO_ARCHIVE',
   'CLOUD_TOCTOU_MODIFIED',
   'CLOUD_WRONG_PASSWORD',
@@ -2039,22 +2041,19 @@ export class CloudArchiveService {
   }
 
   private async assertFreeSpace(dir: string, requiredBytes: number): Promise<void> {
-    const statfs = (fs.promises as any).statfs
-    if (typeof statfs !== 'function') return
-    try {
-      const stats = await statfs(toWinLongPath(dir))
-      const freeBytes = Number(stats.bavail) * Number(stats.bsize)
-      if (!Number.isFinite(freeBytes)) return
-      if (freeBytes < requiredBytes) {
-        throw new CloudArchiveServiceError(
-          'CLOUD_DISK_SPACE_INSUFFICIENT',
-          `磁盘剩余空间不足：需要 ${Math.ceil(requiredBytes)} 字节，可用 ${Math.floor(freeBytes)} 字节`
-        )
-      }
-    } catch (err) {
-      if (err instanceof CloudArchiveServiceError) throw err
-      // statfs 在部分文件系统/旧 Node 上不可用；不能因此阻断用户操作
-      this.warn(`磁盘空间预检失败，已跳过: ${err?.message || err}`)
+    const freeBytes = await probeFreeDiskBytes(dir)
+    if (freeBytes === null) {
+      // 写满磁盘可能毁掉或半毁当前 Mod；无法确认可用空间时必须停在停用/下载之前
+      throw new CloudArchiveServiceError(
+        'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE',
+        '无法确认临时目录所在磁盘的剩余空间，已停止操作以免写满磁盘；请稍后重试或检查磁盘状态'
+      )
+    }
+    if (freeBytes < requiredBytes) {
+      throw new CloudArchiveServiceError(
+        'CLOUD_DISK_SPACE_INSUFFICIENT',
+        `磁盘剩余空间不足：需要 ${Math.ceil(requiredBytes)} 字节，可用 ${Math.floor(freeBytes)} 字节`
+      )
     }
   }
 

@@ -3,6 +3,7 @@ import path from 'path'
 import { spawn } from 'child_process'
 import type { ChildProcess } from 'child_process'
 import type { CloudErrorCode } from './types'
+import { isValidFreeDiskBytes } from './cloud-disk-space'
 import { toWinLongPath } from './user-paths'
 
 /**
@@ -532,6 +533,12 @@ export async function inspectArchiveSecurity(
     }
   }
 
+  if (options.freeDiskBytes !== undefined && !isValidFreeDiskBytes(options.freeDiskBytes)) {
+    throw new ArchiveSecurityError(
+      'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE',
+      '无法确认解压目标所在磁盘的剩余空间，已拒绝继续解压预检'
+    )
+  }
   if (options.freeDiskBytes !== undefined && allocatedBytes > options.freeDiskBytes * maxDiskUsageRatio) {
     throw new ArchiveSecurityError(
       'CLOUD_DISK_SPACE_INSUFFICIENT',

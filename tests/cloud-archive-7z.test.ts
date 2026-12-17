@@ -176,6 +176,48 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('extractModArchive 磁盘空间探测失败关闭', () => {
+  function makeProbeCase() {
+    const root = tempDir()
+    const archivePath = path.join(root, 'dummy.7z')
+    fs.writeFileSync(archivePath, 'not-reached-by-7za')
+    const stageDir = path.join(root, 'stage')
+    return { archivePath, stageDir }
+  }
+
+  it('异步与同步探测均不可用时明确拒绝，不启动解压也不写入归档内容', async () => {
+    const { archivePath, stageDir } = makeProbeCase()
+    vi.spyOn(fs.promises as any, 'statfs').mockRejectedValue(new Error('ENOSYS'))
+    const syncSpy = vi.spyOn(fs as any, 'statfsSync').mockImplementation(() => { throw new Error('ENOSYS') })
+    await expect(extractModArchive({
+      archivePath,
+      stageDir,
+      password: 'probe-archive-pass',
+      sevenZipPath: process.execPath
+    })).rejects.toMatchObject({
+      name: 'ArchiveSecurityError',
+      code: 'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE',
+      message: expect.stringContaining('无法确认')
+    })
+    expect(syncSpy).toHaveBeenCalledTimes(1)
+    expect(fs.readdirSync(stageDir)).toEqual([])
+  })
+
+  it('调用方注入非有限可用空间时同样拒绝，不能绕过占盘预检', async () => {
+    for (const invalid of [NaN, Infinity, -1]) {
+      const { archivePath, stageDir } = makeProbeCase()
+      await expect(extractModArchive({
+        archivePath,
+        stageDir,
+        password: 'probe-archive-pass',
+        sevenZipPath: process.execPath,
+        freeDiskBytes: invalid
+      })).rejects.toMatchObject({ code: 'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE' })
+      expect(fs.readdirSync(stageDir)).toEqual([])
+    }
+  })
+})
+
 describePosix('cloud-archive-7z 资产分类与指纹', () => {
   it('把轻资产列入保留白名单，业务文件才是业务重资产', async () => {
     const modDir = makeMod('classify')

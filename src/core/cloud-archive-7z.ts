@@ -11,6 +11,7 @@ import {
   redactSecretError,
   resolve7zaPath
 } from './archive-security'
+import { isValidFreeDiskBytes, probeFreeDiskBytes } from './cloud-disk-space'
 import { resolvePathInsideRoot, toWinLongPath } from './user-paths'
 
 /**
@@ -130,7 +131,7 @@ export interface ExtractModArchiveOptions {
   password: string
   sevenZipPath?: string | null
   signal?: AbortSignal
-  /** 所在卷剩余可用空间；缺省时尝试 fs.statfsSync，取不到则跳过磁盘预检 */
+  /** 所在卷剩余可用空间；缺省时先异步 statfs、失败回退 statfsSync，取不到则拒绝启动解压 */
   freeDiskBytes?: number
   maxEntries?: number
   maxDepth?: number
@@ -421,21 +422,6 @@ export async function computeContentFingerprint(
   return hashPayloadEntries(entries)
 }
 
-function readFreeDiskBytes(dir: string): number | undefined {
-  try {
-    const statfsSync = (fs as unknown as {
-      statfsSync?: (target: string) => { bavail: number; bsize: number }
-    }).statfsSync
-    if (typeof statfsSync !== 'function') return undefined
-    const stat = statfsSync(toWinLongPath(dir))
-    if (!stat || !Number.isFinite(stat.bavail) || !Number.isFinite(stat.bsize)) return undefined
-    return stat.bavail * stat.bsize
-  } catch (_) {
-    // 部分 Node 版本/文件系统不支持 statfsSync；取不到就不做磁盘预检，而不是误报空间不足
-    return undefined
-  }
-}
-
 function run7za(
   bin: string,
   args: string[],
@@ -713,7 +699,26 @@ export async function extractModArchive(
     await fs.promises.mkdir(toWinLongPath(stageDir), { recursive: true })
   }
 
-  const freeDiskBytes = options.freeDiskBytes ?? readFreeDiskBytes(stageDir)
+  let freeDiskBytes: number
+  if (options.freeDiskBytes !== undefined) {
+    if (!isValidFreeDiskBytes(options.freeDiskBytes)) {
+      throw new ArchiveSecurityError(
+        'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE',
+        '无法确认解压目标所在磁盘的剩余空间，已拒绝启动解压；请稍后重试或检查磁盘状态'
+      )
+    }
+    freeDiskBytes = options.freeDiskBytes
+  } else {
+    const probed = await probeFreeDiskBytes(stageDir)
+    if (probed === null) {
+      // 探测不到就不能放行 x：解压写满磁盘会破坏目标卷，事后再清临时目录也无法挽回
+      throw new ArchiveSecurityError(
+        'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE',
+        '无法确认解压目标所在磁盘的剩余空间，已拒绝启动解压；请稍后重试或检查磁盘状态'
+      )
+    }
+    freeDiskBytes = probed
+  }
   const workDir = getExtractWorkDir()
   const inspection = await inspectArchiveSecurity(archivePath, {
     sevenZipPath: sevenZip,

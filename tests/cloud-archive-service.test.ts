@@ -772,6 +772,83 @@ describe('CloudArchiveService 前置守卫', () => {
     expect(h.packCalls).toHaveLength(0)
   })
 
+  it('异步 statfs 拒绝时回退同步探测，空间充足则照常归档', async () => {
+    const h = setup()
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    vi.spyOn(fs.promises as any, 'statfs').mockRejectedValue(new Error('ENOSYS'))
+    const statfsSync = vi.spyOn(fs as any, 'statfsSync').mockReturnValue({ bavail: 1_000_000, bsize: 4096 })
+    const result = await archive(h.service)
+    expect(result.phase).toBe('completed')
+    expect(statfsSync).toHaveBeenCalled()
+    expect(h.packCalls).toHaveLength(1)
+  })
+
+  it('同步回退明确报空间不足时仍判 insufficient，任务 failed 且不打包、不停用', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    vi.spyOn(fs.promises as any, 'statfs').mockRejectedValue(new Error('ENOSYS'))
+    vi.spyOn(fs as any, 'statfsSync').mockReturnValue({ bavail: 0, bsize: 4096 })
+    const result = await archive(h.service)
+    expect(result.phase).toBe('failed')
+    expect(result.errorCode).toBe('CLOUD_DISK_SPACE_INSUFFICIENT')
+    expect(h.packCalls).toHaveLength(0)
+    expect(h.disabledCalls).toHaveLength(0)
+    expect(fs.existsSync(modDir)).toBe(true)
+  })
+
+  it('异步与同步探测都不可用时归档失败关闭，不打包也不留下半停用状态', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    const asyncSpy = vi.spyOn(fs.promises as any, 'statfs').mockRejectedValue(new Error('ENOSYS'))
+    vi.spyOn(fs as any, 'statfsSync').mockImplementation(() => { throw new Error('ENOSYS') })
+    const result = await archive(h.service)
+    expect(result.phase).toBe('failed')
+    expect(result.errorCode).toBe('CLOUD_DISK_SPACE_CHECK_UNAVAILABLE')
+    expect(result.errorMessage).toContain('无法确认')
+    expect(h.packCalls).toHaveLength(0)
+    expect(h.disabledCalls).toHaveLength(0)
+    expect(fs.existsSync(modDir)).toBe(true)
+    expect(asyncSpy).toHaveBeenCalled()
+  })
+
+  it('异步 statfs 拒绝但同步回退可用时恢复仍可完成', async () => {
+    const h = setup()
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    const archived = await archive(h.service)
+    expect(archived.phase).toBe('completed')
+    vi.spyOn(fs.promises as any, 'statfs').mockRejectedValue(new Error('ENOSYS'))
+    vi.spyOn(fs as any, 'statfsSync').mockReturnValue({ bavail: 1_000_000, bsize: 4096 })
+    const restored = await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    expect(restored.phase).toBe('completed')
+    expect(h.downloadCalls).toHaveLength(1)
+  })
+
+  it('恢复前无法确认磁盘空间时 fail-closed，不下载、不改本地骨架', async () => {
+    const h = setup()
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    const archived = await archive(h.service)
+    expect(archived.phase).toBe('completed')
+    const disabledDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    const metaBefore = fs.readFileSync(path.join(disabledDir, 'mod.json'), 'utf8')
+    const asyncSpy = vi.spyOn(fs.promises as any, 'statfs').mockRejectedValue(new Error('ENOSYS'))
+    const syncSpy = vi.spyOn(fs as any, 'statfsSync').mockImplementation(() => { throw new Error('ENOSYS') })
+    const result = await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    expect(result.phase).toBe('failed')
+    expect(result.errorCode).toBe('CLOUD_DISK_SPACE_CHECK_UNAVAILABLE')
+    expect(result.errorMessage).toContain('无法确认')
+    expect(asyncSpy).toHaveBeenCalled()
+    expect(syncSpy).toHaveBeenCalled()
+    expect(h.downloadCalls).toHaveLength(0)
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.json'), 'utf8')).toBe(metaBefore)
+    expect(fs.existsSync(path.join(disabledDir, 'mod.ini'))).toBe(false)
+  })
+
   it('凭据缺失时任务 failed，不打包', async () => {
     const h = setup({ creds: { getArchivePassword: async () => null } })
     writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
