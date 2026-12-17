@@ -1522,6 +1522,7 @@ export class CloudArchiveService {
           task.state.totalBytes = archiveSize
           task.state.bytesTransferred = archiveSize
           task.state.speedBps = 0
+          if (stage.signal.aborted) throw createStageAbortedError()
           this.updatePhase(task, 'finalizing', 78)
           break
         }
@@ -1556,6 +1557,7 @@ export class CloudArchiveService {
           signal: stage.signal,
           onProgress: (bytes, total) => this.reportTransferProgress(task, bytes, total, 42, 30)
         })
+        if (stage.signal.aborted) throw createStageAbortedError()
         task.state.bytesTransferred = archiveSize
         task.state.updatedAt = this.now().toISOString()
         this.emit(task, true)
@@ -1568,6 +1570,8 @@ export class CloudArchiveService {
             '上传后远端 blob 缺失或长度不符'
           )
         }
+        // upload/finalizing 仍在可中断窗口：确认完成前游戏已启动时不得开始交换/提交
+        if (stage.signal.aborted) throw createStageAbortedError()
         break
       } catch (err) {
         if (this.shouldRetryAfterPause(task)) {
@@ -1789,22 +1793,47 @@ export class CloudArchiveService {
     })
     this.wal.updatePhase(txId, 'staging')
 
-    this.updatePhase(task, 'extracting', 76)
-    await fs.promises.rm(toWinLongPath(siblings.stageDir), { recursive: true, force: true })
-    const extractOptions: ExtractModArchiveOptions = {
-      archivePath: task.tempArchivePath!,
-      stageDir: siblings.stageDir,
-      password: archivePassword,
-      signal: task.abort.signal
+    // 解包可能持续数分钟，必须响应游戏启动暂停；半成品只在 stage，重跑前整目录清掉，
+    // 已下载并校验过的归档包保留在原临时路径，恢复后无需重下。
+    // 扫描/保留元数据回填也在同一可中断窗口内，交换前复查 abort 后才允许 phaseLocked 生效。
+    for (;;) {
+      await this.waitAtBoundary(task)
+      const stage = this.beginInterruptibleStage(task)
+      try {
+        if (stage.signal.aborted) throw createStageAbortedError()
+        this.updatePhase(task, 'extracting', 76)
+        await fs.promises.rm(toWinLongPath(siblings.stageDir), { recursive: true, force: true })
+        const extractOptions: ExtractModArchiveOptions = {
+          archivePath: task.tempArchivePath!,
+          stageDir: siblings.stageDir,
+          password: archivePassword,
+          signal: stage.signal
+        }
+        await this.primitives.extractModArchive(extractOptions)
+        if (stage.signal.aborted) throw createStageAbortedError()
+
+        // 本地骨架优先：归档包里的历史元数据不得覆盖本地最新修改
+        const localScan = await this.primitives.scanModAssets(modDir)
+        if (stage.signal.aborted) throw createStageAbortedError()
+        await this.copyPreservedFiles(modDir, siblings.stageDir, localScan.preserveRelPaths)
+        if (stage.signal.aborted) throw createStageAbortedError()
+        this.writeRestoredCloudMeta(siblings.stageDir, modDir, cloud)
+        if (stage.signal.aborted) throw createStageAbortedError()
+
+        // 复查与加锁之间没有 await，watcher 回调不可能在二者之间插入暂停
+        this.updatePhase(task, 'swapping', 88)
+        break
+      } catch (err) {
+        if (this.shouldRetryAfterPause(task)) {
+          await this.waitForGameResume(task)
+          task.pauseRequested = false
+          continue
+        }
+        throw err
+      } finally {
+        this.endInterruptibleStage(task)
+      }
     }
-    await this.primitives.extractModArchive(extractOptions)
-
-    // 本地骨架优先：归档包里的历史元数据不得覆盖本地最新修改
-    const localScan = await this.primitives.scanModAssets(modDir)
-    await this.copyPreservedFiles(modDir, siblings.stageDir, localScan.preserveRelPaths)
-    this.writeRestoredCloudMeta(siblings.stageDir, modDir, cloud)
-
-    this.updatePhase(task, 'swapping', 88)
     await this.wal.atomicSwapModDir(tx)
 
     this.updatePhase(task, 'committing_manifest', 94)

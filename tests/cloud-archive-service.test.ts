@@ -245,6 +245,7 @@ interface HarnessOptions {
   isFixRunning?: () => boolean
   watcherPaused?: boolean
   now?: () => Date
+  onExtract?: (opts: any, runDefault: () => Promise<any>) => Promise<any>
 }
 
 interface FakeWatcher {
@@ -372,7 +373,10 @@ function setup(options: HarnessOptions = {}): Harness {
 
   const primitives: Partial<CloudArchivePrimitives> = {
     packModArchive: packModArchive as any,
-    extractModArchive: extractModArchive as any
+    extractModArchive: (async (opts: any) => {
+      if (options.onExtract) return options.onExtract(opts, () => extractModArchive(opts))
+      return extractModArchive(opts)
+    }) as any
   }
 
   const downloader: CloudBlobDownloader = {
@@ -1538,6 +1542,129 @@ describe('CloudArchiveService 进度、速度与发射节流（F6/F7）', () => 
     expect(uploading.length).toBeGreaterThan(0)
     // 20 次传输回调只允许约每 200ms 发射一次；另有进入上传与上传完成的两次强制发射
     expect(uploading.length).toBeLessThanOrEqual(7)
+  })
+})
+
+describe('CloudArchiveService 游戏启动暂停的中断窗口', () => {
+  async function prepareArchivedMod(onExtract: HarnessOptions['onExtract']) {
+    let h!: Harness
+    h = setup({ onExtract })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    expect((await archive(h.service)).phase).toBe('completed')
+    const skeletonDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(readJson(path.join(skeletonDir, 'mod.json')).cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(skeletonDir, 'mod.ini'))).toBe(false)
+    const taskId = h.service.enqueueRestore({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    return { h, modDir, skeletonDir, taskId }
+  }
+
+  it('解包途中游戏启动会中止 7za 信号并停在 paused_by_game，运行结束后清理半成品重新解包并恢复', async () => {
+    let extractCalls = 0
+    let firstSignalAborted = false
+    let secondSignalAborted = true
+    let stageDir = ''
+    let h!: Harness
+    const prepared = await prepareArchivedMod(async (opts, runDefault) => {
+      extractCalls += 1
+      if (extractCalls === 1) {
+        stageDir = opts.stageDir
+        // 模拟 7za 已写出部分文件后响应 abort 退出，留下半成品 stage
+        fs.mkdirSync(opts.stageDir, { recursive: true })
+        fs.writeFileSync(path.join(opts.stageDir, 'partial-from-aborted-extract.dds'), 'partial', 'utf8')
+        await new Promise<void>((_resolve, reject) => {
+          const onAbort = () => {
+            firstSignalAborted = opts.signal.aborted
+            reject(Object.assign(new Error('解包已中止'), { name: 'AbortError' }))
+          }
+          if (opts.signal.aborted) onAbort()
+          else opts.signal.addEventListener('abort', onAbort, { once: true })
+        })
+      }
+      secondSignalAborted = opts.signal.aborted
+      return runDefault()
+    })
+    h = prepared.h
+    await vi.waitFor(() => expect(h.service.getTask(prepared.taskId)?.phase).toBe('extracting'))
+    const taskPromise = h.service.waitForTask(prepared.taskId)
+
+    h.watcher.setPaused(true)
+    await vi.waitFor(() => expect(h.service.getTask(prepared.taskId)?.phase).toBe('paused_by_game'))
+    expect(firstSignalAborted).toBe(true)
+    expect(h.service.getTask(prepared.taskId)?.finished).toBeFalsy()
+    expect(fs.existsSync(path.join(prepared.skeletonDir, 'mod.ini'))).toBe(false)
+    // 半成品只允许停留在同级 stage，绝不能污染原骨架或已交换目录
+    expect(fs.existsSync(path.join(stageDir, 'partial-from-aborted-extract.dds'))).toBe(true)
+    expect(fs.existsSync(path.join(prepared.skeletonDir, 'partial-from-aborted-extract.dds'))).toBe(false)
+
+    h.watcher.setPaused(false)
+    const result = await taskPromise
+    expect(result.phase).toBe('completed')
+    expect(extractCalls).toBe(2)
+    expect(secondSignalAborted).toBe(false)
+    expect(fs.readFileSync(path.join(prepared.skeletonDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.existsSync(path.join(prepared.skeletonDir, 'partial-from-aborted-extract.dds'))).toBe(false)
+    expect(fs.existsSync(stageDir)).toBe(false)
+    expect(readJson(path.join(prepared.skeletonDir, 'mod.json')).cloudArchive.status).toBe('local_synced')
+  })
+
+  it('解包返回的同一刻游戏启动：交换前复查 abort，不进入已锁定的 swapping，恢复后重新解包', async () => {
+    let extractCalls = 0
+    let h!: Harness
+    const prepared = await prepareArchivedMod(async (opts, runDefault) => {
+      extractCalls += 1
+      const extracted = await runDefault()
+      if (extractCalls === 1) h.watcher.setPaused(true)
+      return extracted
+    })
+    h = prepared.h
+    const taskPromise = h.service.waitForTask(prepared.taskId)
+    await vi.waitFor(() => expect(extractCalls).toBe(1))
+    await vi.waitFor(() => expect(h.service.getTask(prepared.taskId)?.phase).toBe('paused_by_game'))
+
+    expect(h.service.getTask(prepared.taskId)?.finished).toBeFalsy()
+    expect(fs.existsSync(path.join(prepared.skeletonDir, 'mod.ini'))).toBe(false)
+    expect(fs.readFileSync(path.join(prepared.skeletonDir, 'mod.json'), 'utf8')).toContain('"archived"')
+    expect(cloudWal.listPendingTransactions().map((tx) => tx.txId)).toContain(prepared.taskId)
+
+    h.watcher.setPaused(false)
+    const result = await taskPromise
+    expect(result.phase).toBe('completed')
+    expect(extractCalls).toBe(2)
+    expect(fs.readFileSync(path.join(prepared.skeletonDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+  })
+
+  it('上传收尾进入 finalizing 的同一刻游戏启动：不开始交换或写 WAL，恢复后重新打包上传并完成', async () => {
+    let h!: Harness
+    let pausedOnce = false
+    h = setup({
+      onTaskUpdate: (task) => {
+        if (task.phase === 'finalizing' && !pausedOnce) {
+          pausedOnce = true
+          h.watcher.setPaused(true)
+        }
+      }
+    })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    const taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    await vi.waitFor(() => expect(h.service.getTask(taskId)?.phase).toBe('paused_by_game'))
+
+    expect(h.service.getTask(taskId)?.finished).toBeFalsy()
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA']).toBeUndefined()
+    // 归档预检已规范停用原目录；暂停时它仍是完整业务文件，不是骨架、也没有备份/临时交换目录
+    const disabledDir = path.join(path.dirname(modDir), 'DISABLED_ModA')
+    expect(fs.existsSync(modDir)).toBe(false)
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readdirSync(path.dirname(modDir))).toEqual(['DISABLED_ModA'])
+
+    h.watcher.setPaused(false)
+    const result = await h.service.waitForTask(taskId)
+    expect(result.phase).toBe('completed')
+    expect(h.packCalls).toHaveLength(2)
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBeTruthy()
+    expect(cloudWal.listPendingTransactions()).toEqual([])
   })
 })
 
