@@ -287,13 +287,15 @@ function makeCloudWebDavClient(
   config: CloudArchiveConfig = getEffectiveCloudConfig(),
   passwordOverride?: string
 ): CloudWebDavClient {
+  const endpointKey = cloudEndpointKey(config)
   return new CloudWebDavClient({
     webdavUrl: config.webdavUrl,
     backendProfile: config.backendProfile,
     remoteBasePath: config.remoteBasePath,
     username: config.username,
     deviceId: config.deviceId,
-    supportsMove: cloudSupportsMoveCache.get(cloudEndpointKey(config)) === true,
+    supportsMove: cloudSupportsMoveCache.get(endpointKey) === true,
+    onMoveUnsupported: () => cloudSupportsMoveCache.set(endpointKey, false),
     getPassword: () => (
       passwordOverride !== undefined ? passwordOverride : cloudSecretStore.getWebdavPassword()
     ),

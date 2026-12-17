@@ -64,6 +64,8 @@ export interface CloudWebDavClientOptions {
   supportsMove?: boolean
   /** HTTP 429/503 的有界退避重试策略；不传用默认值，仅为测试注入更短/加速参数 */
   retry?: CloudWebDavRetryOptions
+  /** 运行期实测 MOVE 不可用时通知调用方持久化能力，main 每次操作新建客户端，不能只改本实例 */
+  onMoveUnsupported?: () => void
 }
 
 export interface WebDavResponse {
@@ -1105,7 +1107,15 @@ export class CloudWebDavClient {
     } catch (err: any) {
       const status = err instanceof CloudWebDavError ? err.details?.httpStatus : undefined
       if (status === 405 || status === 501) {
+        const wasSupported = this.supportsMove
         this.supportsMove = false
+        if (wasSupported) {
+          try {
+            this.options.onMoveUnsupported?.()
+          } catch {
+            // 能力缓存写失败只影响后续性能，不把已成功降级写入的本次提交误报为失败
+          }
+        }
         try {
           await this.putText(mainPath, payload, 'application/json; charset=utf-8')
         } finally {

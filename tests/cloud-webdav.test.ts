@@ -1910,7 +1910,7 @@ describe('MOVE 提交的清单备份耐久性 (§6.3)', () => {
     expect(server.records.some((r) => r.method === 'MOVE')).toBe(false)
   })
 
-  it.each([405, 501])('运行时 MOVE 返回 %s 时降级为直写主清单、清理临时文件，后续提交不再尝试 MOVE', async (moveStatus) => {
+  it.each([405, 501])('运行时 MOVE 返回 %s 时降级为直写主清单、清理临时文件，新建客户端提交也不再尝试 MOVE', async (moveStatus) => {
     const initial = seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 3)
     const initialRaw = JSON.stringify(initial, null, 2)
     const store = createMemoryStore()
@@ -1923,20 +1923,26 @@ describe('MOVE 提交的清单备份耐久性 (§6.3)', () => {
       }
       store.handler(req, res)
     })
-    const client = makeClient(server.url, { supportsMove: true })
+    // 与 main 相同：每次操作新建客户端，只共享按端点缓存的能力；回调必须把运行期降级写回共享缓存。
+    const supportsMoveCache = new Map<string, boolean>([['endpoint', true]])
+    const makeCachedClient = () => makeClient(server.url, {
+      supportsMove: supportsMoveCache.get('endpoint') === true,
+      onMoveUnsupported: () => supportsMoveCache.set('endpoint', false)
+    })
 
-    const merged = await client.commitManifestAtomic('zzz', (draft) => {
+    const merged = await makeCachedClient().commitManifestAtomic('zzz', (draft) => {
       draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
     })
 
     expect(merged.revision).toBe(4)
+    expect(supportsMoveCache.get('endpoint')).toBe(false)
     expect(store.files.get(prevPath)).toBe(initialRaw)
     expect(Object.keys(JSON.parse(store.files.get(mainPath)!).entries).sort()).toEqual(['妮可::B', '安比::A'])
     expect([...store.files.keys()].filter((key) => key.includes('manifest.tmp.'))).toEqual([])
     expect(server.records.filter((r) => r.method === 'MOVE')).toHaveLength(1)
     expect(server.records.some((r) => r.method === 'PUT' && r.url === mainPath)).toBe(true)
 
-    await client.commitManifestAtomic('zzz', (draft) => {
+    await makeCachedClient().commitManifestAtomic('zzz', (draft) => {
       draft.entries['妮可::C'] = entry('妮可::C', 'arch-c')
     })
     // 这次提交直接走 PUT：既不重复撞 runtime 的 MOVE 失败，也不留下新临时文件
