@@ -36,6 +36,8 @@ export interface InspectArchiveSecurityOptions {
   maxDiskUsageRatio?: number
   /** 7za/UnRAR 预检输出缓冲上限，默认 32MiB；仅为测试可注入更小值 */
   maxPreflightOutputBytes?: number
+  /** 仅作为 7za 子进程工作目录；缺省继承主进程 cwd，RAR 分支忽略 */
+  cwd?: string
 }
 
 export interface InspectArchiveSecurityResult {
@@ -171,12 +173,16 @@ function runChild(
   bin: string,
   args: string[],
   signal?: AbortSignal,
-  maxOutputBytes: number = PRE_INSPECT_MAX_BUFFER
+  maxOutputBytes: number = PRE_INSPECT_MAX_BUFFER,
+  cwd?: string
 ): Promise<RunChildResult> {
   return new Promise((resolve, reject) => {
     let child: ChildProcess
     try {
-      child = spawn(bin, args, {
+      // 切换 cwd 后相对可执行路径会按新目录解析，先按调用方 cwd 固化为绝对路径
+      const spawnBin = cwd ? path.resolve(bin) : bin
+      child = spawn(spawnBin, args, {
+        ...(cwd ? { cwd: toWinLongPath(cwd) } : {}),
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true
@@ -387,7 +393,13 @@ export async function inspectArchiveSecurity(
     }
     args.push(toWinLongPath(archivePath))
 
-    const result = await runChild(bin, args, options.signal, options.maxPreflightOutputBytes)
+    const result = await runChild(
+      bin,
+      args,
+      options.signal,
+      options.maxPreflightOutputBytes,
+      options.cwd
+    )
     if (result.code !== 0) {
       throw map7zaFailure(result, options.password)
     }

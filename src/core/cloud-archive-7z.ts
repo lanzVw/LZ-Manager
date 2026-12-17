@@ -1,4 +1,5 @@
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import crypto from 'crypto'
 import { spawn } from 'child_process'
@@ -29,6 +30,39 @@ const DEFAULT_MAX_ENTRIES = 15_000
 const DEFAULT_MAX_DEPTH = 12
 const DEFAULT_CLUSTER_SIZE = 4096
 const MAX_7ZA_OUTPUT_BYTES = 32 * 1024 * 1024
+const EXTRACT_WORK_DIR_PREFIX = 'lz7z-'
+
+let extractWorkDir: string | null = null
+
+/**
+ * 预检与解压共用的进程级短工作目录：主进程 cwd、modDir、stageDir 与 cloud_tmp 都可能很长或非空，
+ * 不能作为 7za 的 cwd。取消/输出超限时包装器会立即 reject，Windows 上被杀子进程可能短暂占用
+ * cwd 导致 EBUSY，所以不在单次 extract 的 finally 里删除，只在进程退出时 best-effort 清理。
+ */
+function getExtractWorkDir(): string {
+  if (extractWorkDir) return extractWorkDir
+  let created: string
+  try {
+    created = fs.mkdtempSync(toWinLongPath(path.join(os.tmpdir(), EXTRACT_WORK_DIR_PREFIX)))
+  } catch (err: any) {
+    throw new Error(
+      `无法创建 7za 专用临时工作目录（不会回退继承主进程 cwd）: ${err?.message ?? String(err)}`,
+      { cause: err }
+    )
+  }
+  extractWorkDir = created
+  process.once('exit', () => {
+    const dir = extractWorkDir
+    extractWorkDir = null
+    if (!dir) return
+    try {
+      fs.rmSync(toWinLongPath(dir), { recursive: true, force: true })
+    } catch (_) {
+      // 进程退出阶段子进程句柄可能尚未释放，清理失败不得影响退出
+    }
+  })
+  return created
+}
 
 /**
  * 封面候选顺序与 mod-engine 的 inspectModFolder 保持一致。
@@ -411,7 +445,9 @@ function run7za(
   return new Promise((resolve, reject) => {
     let child: ChildProcess
     try {
-      child = spawn(bin, args, {
+      // 切换 cwd 后相对可执行路径会按新目录解析，先按调用方 cwd 固化为绝对路径
+      const spawnBin = cwd ? path.resolve(bin) : bin
+      child = spawn(spawnBin, args, {
         cwd: cwd ? toWinLongPath(cwd) : undefined,
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
@@ -678,11 +714,13 @@ export async function extractModArchive(
   }
 
   const freeDiskBytes = options.freeDiskBytes ?? readFreeDiskBytes(stageDir)
+  const workDir = getExtractWorkDir()
   const inspection = await inspectArchiveSecurity(archivePath, {
     sevenZipPath: sevenZip,
     format: '7z',
     password,
     sccUtf8: true,
+    cwd: workDir,
     maxEntries: options.maxEntries ?? DEFAULT_MAX_ENTRIES,
     maxDepth: options.maxDepth ?? DEFAULT_MAX_DEPTH,
     freeDiskBytes,
@@ -699,7 +737,7 @@ export async function extractModArchive(
     toWinLongPath(archivePath)
   ]
 
-  const result = await run7za(sevenZip, args, undefined, options.signal)
+  const result = await run7za(sevenZip, args, workDir, options.signal)
   if (result.code !== 0) {
     throw mapExtractFailure(result, password)
   }

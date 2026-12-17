@@ -569,3 +569,53 @@ describeWin32('cloud-archive-7z 随包 7za 真实打包（win32）', () => {
     expect(fs.readFileSync(path.join(stageDir, 'main.ini'), 'utf8')).toBe('ini-payload')
   })
 })
+
+describeWin32('cloud-archive-7z 随包 7za 解压专用工作目录（win32）', () => {
+  const bundled7za = path.resolve('resources', 'binaries', '7za.exe')
+
+  it('相对 sevenZipPath 在专用 cwd 下仍可预检与解压，密码错误后仍能再次解压', async () => {
+    const modDir = makeMod('win32-cwd')
+    writeFileAt(modDir, 'main.ini', 'ini-payload')
+    const archivePath = archivePathFor('win32-cwd.7z')
+    await packModArchive({
+      modDir, archivePath, password: SECRET, compressionLevel: 1, sevenZipPath: bundled7za
+    })
+
+    const relativeSevenZip = path.relative(process.cwd(), bundled7za)
+    expect(path.isAbsolute(relativeSevenZip)).toBe(false)
+
+    const stageDir = path.join(workRoot, 'stage-win32-cwd')
+    await expectCloudError(
+      () => extractModArchive({
+        archivePath, stageDir, password: WRONG_SECRET, sevenZipPath: relativeSevenZip
+      }),
+      'CLOUD_WRONG_PASSWORD'
+    )
+    expect(fs.readdirSync(stageDir)).toEqual([])
+
+    const extracted = await extractModArchive({
+      archivePath, stageDir, password: SECRET, sevenZipPath: relativeSevenZip
+    })
+    expect(extracted.entriesCount).toBeGreaterThanOrEqual(1)
+    expect(fs.readFileSync(path.join(stageDir, 'main.ini'), 'utf8')).toBe('ini-payload')
+  })
+
+  it('并发解压两个归档共享专用 cwd 均成功', async () => {
+    const modDir = makeMod('win32-cwd-concurrent')
+    writeFileAt(modDir, 'main.ini', 'concurrent-payload')
+    const archivePath = archivePathFor('win32-cwd-concurrent.7z')
+    await packModArchive({
+      modDir, archivePath, password: SECRET, compressionLevel: 1, sevenZipPath: bundled7za
+    })
+    const stageA = path.join(workRoot, 'stage-win32-cwd-a')
+    const stageB = path.join(workRoot, 'stage-win32-cwd-b')
+    const [a, b] = await Promise.all([
+      extractModArchive({ archivePath, stageDir: stageA, password: SECRET, sevenZipPath: bundled7za }),
+      extractModArchive({ archivePath, stageDir: stageB, password: SECRET, sevenZipPath: bundled7za })
+    ])
+    expect(a.entriesCount).toBeGreaterThanOrEqual(1)
+    expect(b.entriesCount).toBeGreaterThanOrEqual(1)
+    expect(fs.readFileSync(path.join(stageA, 'main.ini'), 'utf8')).toBe('concurrent-payload')
+    expect(fs.readFileSync(path.join(stageB, 'main.ini'), 'utf8')).toBe('concurrent-payload')
+  })
+})
