@@ -389,20 +389,28 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   // 切换外观分区
   const handleMoveSection = async (nextSecId: string) => {
     if (!details) return
+    const isCurrent = detailScope.capture()
     setChangingSection(true)
     try {
       const res = await window.lz.setModAppearanceSection(details.fullPath, nextSecId)
+      // 离开页面或新加载已开始时，旧分区操作的结果可能落后于新详情；若写盘成功且仍挂载，重读一次对齐真实状态。
+      if (!isCurrent()) {
+        if (res?.success && detailScope.isActive()) void loadDetails()
+        return
+      }
       if (res?.success) {
-        setDetails({ ...details, appearanceSectionId: nextSecId })
-        await loadSections(details.characterName)
+        setDetails((prev) => (prev ? { ...prev, appearanceSectionId: nextSecId } : prev))
+        await loadSections(details.characterName, () => !isCurrent())
+        if (!isCurrent()) return
         toast.success('外观分区更新成功')
       } else {
         toast.error('切换外观分区失败', res?.error || '操作未成功')
       }
     } catch (err: any) {
-      toast.error('切换外观分区失败', err.message)
+      if (isCurrent()) toast.error('切换外观分区失败', err.message)
     } finally {
-      setChangingSection(false)
+      // 忙碌态属于本组件；即使新加载取代了旧操作，只要仍挂载就要复位，避免按钮永久禁用。
+      if (detailScope.isActive()) setChangingSection(false)
     }
   }
 
@@ -777,18 +785,25 @@ export const ModDetailPage: React.FC<ModDetailPageProps> = ({
   // 切换启用状态
   const handleToggle = async () => {
     if (!details) return
+    const isCurrent = detailScope.capture()
     setToggling(true)
     try {
       // onToggleActive 的第三个参数是「目标状态」，不是当前状态；
       // 传反了会让「停用模组」变成一次幂等的启用请求，基底 Mod 保护也不会触发
       const res = await onToggleActive(details.characterName, details.name, !details.enabled)
+      // 等待期间卸载或被新加载取代时，旧结果不得覆盖新详情或启动过期的冲突检测；
+      // 若写盘已成功而详情曾被并发重读，旧闭包不能补回启用态，应由一次新加载读取真实状态。
+      if (!isCurrent()) {
+        if (res?.success && detailScope.isActive()) void loadDetails()
+        return
+      }
       // 基底 Mod 停用会被二次确认拦截；只有真正成功才翻转本地状态
       if (res?.success) {
         setDetails((prev) => (prev ? { ...prev, enabled: !prev.enabled } : prev))
-        checkConflicts(details.characterName, details.name)
+        checkConflicts(details.characterName, details.name, () => !isCurrent())
       }
     } finally {
-      setToggling(false)
+      if (detailScope.isActive()) setToggling(false)
     }
   }
 
