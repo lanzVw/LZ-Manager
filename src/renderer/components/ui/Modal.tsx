@@ -20,6 +20,8 @@ export interface ModalProps {
   cancelText?: string
   onConfirm?: () => void
   loading?: boolean
+  /** 确认动作的前置条件尚未满足（例如正在重扫）；与 loading 分开，取消与关闭仍可用 */
+  confirmDisabled?: boolean
   maxWidth?: string
   className?: string
   /* 页脚左侧的次要动作插槽；不传时页脚布局与原先完全一致 */
@@ -38,6 +40,7 @@ export const Modal: React.FC<ModalProps> = ({
   cancelText = '取消',
   onConfirm,
   loading = false,
+  confirmDisabled = false,
   maxWidth = 'max-w-md',
   className,
   footerStart
@@ -189,6 +192,7 @@ export const Modal: React.FC<ModalProps> = ({
                   size="sm"
                   onClick={onConfirm}
                   loading={loading}
+                  disabled={confirmDisabled}
                 >
                   {confirmText || '确定'}
                 </Button>

@@ -40,6 +40,7 @@ import {
 } from './cloud-wal'
 import type { BeginWalTransactionInput, WalRecoverySummary, WalTransactionPatch } from './cloud-wal'
 import { probeFreeDiskBytes } from './cloud-disk-space'
+import type { CleanupOrphanBlobsOptions, CleanupOrphanBlobsResult } from './cloud-webdav'
 import { resolveCloudTempRoot, resolvePathInsideRoot, toWinLongPath } from './user-paths'
 
 /**
@@ -116,6 +117,7 @@ export interface CloudWebDavApi {
   ): Promise<CloudManifestV1>
   putFile(relPath: string, localFile: string, options?: CloudPutFileOptions): Promise<void>
   delete(relPath: string): Promise<boolean>
+  cleanupOrphanBlobs(options: CleanupOrphanBlobsOptions): Promise<CleanupOrphanBlobsResult>
 }
 
 /**
@@ -338,6 +340,7 @@ const KNOWN_ERROR_CODES = new Set<string>([
   'CLOUD_INVALID_PATH',
   'CLOUD_DISK_SPACE_INSUFFICIENT',
   'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE',
+  'CLOUD_CLEANUP_PLAN_STALE',
   'CLOUD_NOTHING_TO_ARCHIVE',
   'CLOUD_TOCTOU_MODIFIED',
   'CLOUD_WRONG_PASSWORD',
@@ -451,6 +454,8 @@ export class CloudArchiveService {
   private manualLocks = new Set<string>()
   private watcherUnsubscribe: (() => void) | null = null
   private pumping = false
+  /** 孤儿清理/人工恢复与云任务入队互斥：确认的候选可能在清理期间被本机秒归档重新引用或恢复读取 */
+  private maintenanceRunning = false
 
   public constructor(deps: CloudArchiveServiceDeps) {
     this.getGameContext = deps.getGameContext
@@ -479,6 +484,59 @@ export class CloudArchiveService {
   public dispose(): void {
     this.watcherUnsubscribe?.()
     this.watcherUnsubscribe = null
+  }
+
+  /**
+   * 孤儿扫描与清理在本机独占云任务队列：整段网络操作期间禁止新任务入队，
+   * 并把实时 WAL 与本机骨架引用交给 WebDAV 客户端在每次 DELETE 前复核。
+   * 这不能锁住其它设备；跨端提交之间仍由客户端逐次重读尽量发现。
+   */
+  public async cleanupOrphanBlobs(options: CleanupOrphanBlobsOptions): Promise<CleanupOrphanBlobsResult> {
+    const ctx = this.requireContext(options.gameId)
+    if (this.hasRunningCloudTasks()) {
+      throw new CloudArchiveServiceError('CLOUD_MOD_BUSY', '云任务进行中，暂不能清理孤儿包')
+    }
+    return this.runMaintenanceExclusive('清理孤儿包', () => this.webdav.cleanupOrphanBlobs({
+      ...options,
+      // 保护集合只能来自服务层实时读取，忽略调用方自带的静态清单或旧回调
+      walArchiveIds: [],
+      getProtectedArchiveIds: () => this.collectOrphanProtectedArchiveIds(ctx)
+    }))
+  }
+
+  /**
+   * 人工恢复会 rename 备份目录，可能把本机骨架重新放回 Mod 根。
+   * 主进程的恢复 IPC 也经此独占段，保证清理的候选复核到 DELETE 之间不会有本地目录被恢复。
+   */
+  public runRecoveryExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    return this.runMaintenanceExclusive('执行人工恢复', operation)
+  }
+
+  private async runMaintenanceExclusive<T>(action: string, operation: () => Promise<T>): Promise<T> {
+    if (this.maintenanceRunning) {
+      throw new CloudArchiveServiceError('CLOUD_MOD_BUSY', `云端维护操作进行中，暂不能${action}，请稍后再试`)
+    }
+    this.maintenanceRunning = true
+    try {
+      return await operation()
+    } finally {
+      this.maintenanceRunning = false
+    }
+  }
+
+  /** WAL 在途包与仍被本机 Mod 骨架引用的包都不能当孤儿删除；每次删除前重新读取 */
+  private collectOrphanProtectedArchiveIds(ctx: CloudGameContext): string[] {
+    const ids = new Set<string>()
+    for (const tx of this.wal.listPendingTransactions()) {
+      if (tx.gameId === ctx.game.id && typeof tx.archiveId === 'string' && tx.archiveId.length > 0) {
+        ids.add(tx.archiveId)
+      }
+    }
+    for (const modDir of this.listLocalModDirs(ctx.game.modFolderPath)) {
+      const archiveId = this.readModJson(modDir)?.cloudArchive?.archiveId
+      if (typeof archiveId === 'string' && archiveId.length > 0) ids.add(archiveId)
+    }
+    return [...ids]
   }
 
   public enqueueArchive(input: CloudArchiveModInput): string {
@@ -1068,6 +1126,9 @@ export class CloudArchiveService {
     confirmBaseModDisable: boolean
     forceReupload: boolean
   }): string {
+    if (this.maintenanceRunning) {
+      throw new CloudArchiveServiceError('CLOUD_MOD_BUSY', '云端维护操作进行中，暂不能启动云任务')
+    }
     const taskId = `c-${this.newId()}`.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 120)
     const now = this.now().toISOString()
     const state: CloudTaskState = {

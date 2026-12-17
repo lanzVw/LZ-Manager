@@ -3,7 +3,7 @@ import https from 'https'
 import tls from 'tls'
 import fs from 'fs'
 import path from 'path'
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { Transform } from 'stream'
 import type { TransformCallback } from 'stream'
 import type { CloudBackendProfile, CloudErrorCode, CloudManifestEntry, CloudManifestV1 } from './types'
@@ -100,8 +100,12 @@ export interface CleanupOrphanBlobsOptions {
   gameId: string
   dryRun?: boolean
   ignoreGraceWindow?: boolean
-  /** WAL 在途 archiveId，由服务层注入；本模块不读写 WAL */
+  /** 破坏性清理必填：用户确认的 dryRun planId；只允许删除该快照内的候选 */
+  expectedPlanId?: string
+  /** WAL 在途 archiveId 的初始快照；服务层另通过 getProtectedArchiveIds 提供实时保护集合 */
   walArchiveIds?: Iterable<string>
+  /** 每次破坏性 DELETE 前重新读取；服务注入实时 WAL 与本机骨架引用，本模块不直接读写磁盘 */
+  getProtectedArchiveIds?: () => Iterable<string> | Promise<Iterable<string>>
   now?: number
 }
 
@@ -112,15 +116,20 @@ export interface CleanupOrphanBlobsResult {
   skippedRecentCount: number
   freedBytes: number
   errors: string[]
+  /** dryRun 得到的确认快照标识；破坏性清理必须原样带回 expectedPlanId */
+  planId: string
 }
 
 export class CloudWebDavError extends Error {
   public readonly code: CloudErrorCode
+  /** 仅用于结构化进度（如清理中途失效时已删除的数量），不得放入凭据或请求参数 */
+  public readonly details?: Record<string, unknown>
 
-  constructor(code: CloudErrorCode, message: string) {
+  constructor(code: CloudErrorCode, message: string, details?: Record<string, unknown>) {
     super(message)
     this.name = 'CloudWebDavError'
     this.code = code
+    this.details = details
   }
 }
 
@@ -1124,29 +1133,47 @@ export class CloudWebDavClient {
   // -------------------------------------------------------------------------
 
   public async cleanupOrphanBlobs(options: CleanupOrphanBlobsOptions): Promise<CleanupOrphanBlobsResult> {
+    const staleMessage = '孤儿包清理清单已变化或确认已失效，已取消本次清理且未删除任何归档包，请重新扫描并核对后确认'
+    // 破坏性清理必须先有用户看过的 dryRun 快照；缺失 token 时连只读探测都不必做
+    if (!options.dryRun && (typeof options.expectedPlanId !== 'string' || options.expectedPlanId.length === 0)) {
+      throw new CloudWebDavError('CLOUD_CLEANUP_PLAN_STALE', staleMessage)
+    }
+    const digestManifest = (rawText: string | null): string =>
+      createHash('sha256').update(rawText ?? '').digest('hex')
+    const readProtectedIds = async (): Promise<Set<string>> => {
+      const ids = new Set<string>(options.walArchiveIds || [])
+      if (typeof options.getProtectedArchiveIds === 'function') {
+        // 读取失败必须上抛并停止删除，不能把未知的保护状态当成空集合
+        for (const id of await options.getProtectedArchiveIds()) {
+          if (typeof id === 'string' && id.length > 0) ids.add(id)
+        }
+      }
+      return ids
+    }
+    const isReferenced = (manifest: CloudManifestV1, archiveId: string): boolean => {
+      for (const entry of Object.values(manifest.entries || {})) {
+        if (entry && entry.deleted !== true && entry.archiveId === archiveId) return true
+      }
+      return false
+    }
+
     return MANIFEST_MUTEX.runExclusive(manifestLockKey(this.options, options.gameId), async () => {
       // 读取失败（损坏/网络）必须中止，绝不能把空清单当成"全部未引用"
-      const { manifest } = await this.readManifestWithFallback(options.gameId)
-      const activeIds = new Set<string>()
-      for (const entry of Object.values(manifest.entries || {})) {
-        if (entry && entry.deleted !== true && entry.archiveId) activeIds.add(entry.archiveId)
-      }
-      const walIds = new Set<string>(options.walArchiveIds || [])
+      const { manifest, rawText } = await this.readManifestWithFallback(options.gameId)
+      const manifestDigest = digestManifest(rawText)
+      const protectedIds = await readProtectedIds()
       const now = options.now ?? Date.now()
       const blobs = await this.propfind(`${options.gameId}/blobs`, '1')
 
-      let orphanCount = 0
-      let deletedCount = 0
       let skippedRecentCount = 0
-      let freedBytes = 0
-      const errors: string[] = []
+      const candidates: Array<{ archiveId: string; contentLength: number }> = []
 
       for (const blob of blobs) {
         if (blob.isCollection) continue
         const match = /^(.+)\.7z$/.exec(blob.name)
         if (!match) continue
         const archiveId = match[1]
-        if (activeIds.has(archiveId) || walIds.has(archiveId)) continue
+        if (isReferenced(manifest, archiveId) || protectedIds.has(archiveId)) continue
 
         const lastModified = blob.lastModified ?? 0
         // 没有可解析的修改时间时无法证明它已超过保护期，按“最近”处理，宁可少删
@@ -1154,30 +1181,88 @@ export class CloudWebDavClient {
           skippedRecentCount += 1
           continue
         }
+        candidates.push({ archiveId, contentLength: blob.contentLength || 0 })
+      }
+      candidates.sort((a, b) => (a.archiveId < b.archiveId ? -1 : a.archiveId > b.archiveId ? 1 : 0))
 
-        orphanCount += 1
+      // 计划标识绑定游戏、完整清单内容、候选 ID 与展示的字节数。清单变化会改变候选集合或摘要，
+      // 旧确认即作废；后续只遍历这份内存快照，确认后新到的上传不会进入删除列表。
+      const planId = createHash('sha256')
+        .update('lz-orphan-cleanup-plan-v2\0')
+        .update(options.gameId)
+        .update('\0')
+        .update(manifestDigest)
+      for (const candidate of candidates) {
+        planId.update('\0').update(candidate.archiveId).update('\0').update(String(candidate.contentLength))
+      }
+      const digest = planId.digest('hex')
+      if (!options.dryRun && options.expectedPlanId !== digest) {
+        throw new CloudWebDavError('CLOUD_CLEANUP_PLAN_STALE', staleMessage)
+      }
+
+      let deletedCount = 0
+      let freedBytes = 0
+      const errors: string[] = []
+      const failStale = (): never => {
+        // 一旦已有 DELETE 成功，不能再向用户声称“未删除任何归档包”；只透出计数，不携带远端内容
+        if (deletedCount === 0) throw new CloudWebDavError('CLOUD_CLEANUP_PLAN_STALE', staleMessage)
+        throw new CloudWebDavError(
+          'CLOUD_CLEANUP_PLAN_STALE',
+          `孤儿清理期间清单或保护状态发生变化，已停止后续删除：本次已删除 ${deletedCount} 个归档包（释放 ${freedBytes} 字节），请重新扫描并核对剩余项`,
+          { deletedCount, freedBytes }
+        )
+      }
+      for (const candidate of candidates) {
         if (options.dryRun) {
-          freedBytes += blob.contentLength || 0
+          freedBytes += candidate.contentLength
           continue
         }
+        // 本机云任务由服务层独占守卫阻止入队，本机清单提交共用 MANIFEST_MUTEX；
+        // 但 WebDAV 没有“读清单 + 删 blob”的原子事务，其它设备仍可能在两次请求之间提交。
+        // 每次 DELETE 前重读清单并刷新保护集，把跨设备竞态限制在单次请求窗口内，而不是整轮清理。
+        let current: { manifest: CloudManifestV1; rawText: string | null }
+        let currentProtectedIds: Set<string>
         try {
-          const deleted = await this.delete(`${options.gameId}/blobs/${archiveId}.7z`)
+          current = await this.readManifestWithFallback(options.gameId)
+          currentProtectedIds = await readProtectedIds()
+        } catch (err: any) {
+          if (deletedCount === 0) throw err
+          // 已经删掉一部分后，任何复核异常都必须保留进度：通用失败若被用户重试，
+          // 新计划已不含被删的包，届时再说“未删除任何归档包”就是错误陈述
+          const code: CloudErrorCode = err instanceof CloudWebDavError ? err.code : 'CLOUD_WEBDAV_HTTP_ERROR'
+          const reason = err instanceof CloudWebDavError ? err.message : '无法读取远端清单或本机保护状态'
+          throw new CloudWebDavError(
+            code,
+            `孤儿清理已删除 ${deletedCount} 个归档包（释放 ${freedBytes} 字节），但后续复核失败，已停止删除剩余项：${reason}`,
+            { deletedCount, freedBytes }
+          )
+        }
+        if (
+          digestManifest(current.rawText) !== manifestDigest ||
+          isReferenced(current.manifest, candidate.archiveId) ||
+          currentProtectedIds.has(candidate.archiveId)
+        ) {
+          failStale()
+        }
+        try {
+          const deleted = await this.delete(`${options.gameId}/blobs/${candidate.archiveId}.7z`)
           if (deleted) {
             deletedCount += 1
-            freedBytes += blob.contentLength || 0
+            freedBytes += candidate.contentLength
           }
         } catch (err: any) {
-          errors.push(`删除 ${archiveId}.7z 失败：${err?.code || 'CLOUD_WEBDAV_HTTP_ERROR'}`)
+          errors.push(`删除 ${candidate.archiveId}.7z 失败：${err?.code || 'CLOUD_WEBDAV_HTTP_ERROR'}`)
         }
       }
 
       return {
         scannedCount: blobs.filter((blob) => !blob.isCollection).length,
-        orphanCount,
+        orphanCount: candidates.length,
         deletedCount,
         skippedRecentCount,
         freedBytes,
-        errors
+        errors,
+        planId: digest
       }
     })
   }

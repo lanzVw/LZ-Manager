@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   Settings,
   Folder,
@@ -39,6 +39,7 @@ import type {
 } from '../../core/types'
 import { useTheme } from '../contexts/ThemeContext'
 import { useCloud, cloudErrorOf } from '../contexts/CloudContext'
+import { createLatestRequestGuard } from '../utils/latest-request'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { HoverHint } from '../components/ui/HoverHint'
@@ -84,6 +85,18 @@ interface SettingsPageProps {
 
 // 启动模式派生默认值：与显示兜底逻辑保持同一份三元，保证「显示值 = 保存值」
 const getDerivedLaunchMode = (game: any) => (game?.id === 'zzz' ? 'ZZMI' : 'VANILLA')
+
+// 弹窗里的确认只能绑定这一份重扫结果；顶栏展示的旧扫描快照不能直接用于删除
+interface OrphanCleanupConfirmation {
+  gameId: string
+  ignoreGraceWindow: boolean
+  result: CloudCleanupResult
+}
+
+interface OrphanPlanNotice {
+  tone: 'info' | 'warning' | 'error'
+  text: string
+}
 
 // 孤儿包清理结果里的字节数直接给用户看，统一按 1024 进制换算
 const formatBytes = (bytes: number): string => {
@@ -346,6 +359,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [orphanResult, setOrphanResult] = useState<string | null>(null)
   const [showCleanupModal, setShowCleanupModal] = useState(false)
   const [ignoreGraceWindow, setIgnoreGraceWindow] = useState(false)
+  const [refreshingOrphanPlan, setRefreshingOrphanPlan] = useState(false)
+  const [cleanupConfirmation, setCleanupConfirmation] =
+    useState<OrphanCleanupConfirmation | null>(null)
+  const [orphanPlanNotice, setOrphanPlanNotice] = useState<OrphanPlanNotice | null>(null)
+  const [orphanScanGuard] = useState(createLatestRequestGuard)
+  const [orphanPlanGuard] = useState(createLatestRequestGuard)
+  const orphanCleanupLockRef = useRef(false)
+  // 扫描/重扫是异步的，响应回来时 activeGame 可能已切换；以本次渲染的游戏为准丢弃旧结果
+  const activeGameIdRef = useRef<string | undefined>(activeGame?.id)
+  activeGameIdRef.current = activeGame?.id
+
+  useEffect(() => {
+    orphanScanGuard.invalidate()
+    orphanPlanGuard.invalidate()
+    setScanningOrphans(false)
+    setRefreshingOrphanPlan(false)
+    setOrphanScan(null)
+    setOrphanResult(null)
+    setCleanupConfirmation(null)
+    setOrphanPlanNotice(null)
+    setShowCleanupModal(false)
+    setIgnoreGraceWindow(false)
+  }, [activeGame?.id, orphanScanGuard, orphanPlanGuard])
 
   const loadFixStatus = async () => {
     setLoadingFixStatus(true)
@@ -750,15 +786,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }
 
   const handleScanOrphanBlobs = async () => {
-    if (!activeGame?.id) {
+    const gameId = activeGame?.id as string | undefined
+    if (!gameId) {
       toast.warning('无法扫描孤儿包', '请先选择游戏')
       return
     }
+    const token = orphanScanGuard.begin()
     setScanningOrphans(true)
     setOrphanScan(null)
     setOrphanResult(null)
     try {
-      const res = await window.lz.cloud.cleanupOrphanBlobs({ gameId: activeGame.id, dryRun: true })
+      const res = await window.lz.cloud.cleanupOrphanBlobs({ gameId, dryRun: true })
+      if (activeGameIdRef.current !== gameId || !orphanScanGuard.isCurrent(token)) return
       if (!res.ok) {
         toast.error('扫描孤儿包失败', cloudErrorOf(res))
         return
@@ -769,46 +808,180 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         `发现 ${res.data.orphanCount} 个孤儿包，约 ${formatBytes(res.data.freedBytes)}`
       )
     } catch (err: any) {
+      if (activeGameIdRef.current !== gameId || !orphanScanGuard.isCurrent(token)) return
       toast.error('扫描孤儿包异常', err?.message || String(err))
     } finally {
-      setScanningOrphans(false)
+      if (activeGameIdRef.current === gameId && orphanScanGuard.isCurrent(token)) {
+        setScanningOrphans(false)
+      }
     }
   }
 
-  const handleCleanOrphanBlobs = async () => {
-    if (!activeGame?.id) return
-    setShowCleanupModal(false)
-    setCleaningOrphans(true)
+  // 弹窗每次打开、切换保护期都重扫；确认按钮只使用这份最新 planId，不复用顶栏旧快照
+  const refreshOrphanPlan = async (
+    gameId: string,
+    graceBypass: boolean,
+    notice: OrphanPlanNotice | null = null
+  ) => {
+    const token = orphanPlanGuard.begin()
+    setRefreshingOrphanPlan(true)
+    setCleanupConfirmation(null)
+    setOrphanPlanNotice(notice)
     try {
       const res = await window.lz.cloud.cleanupOrphanBlobs({
-        gameId: activeGame.id,
+        gameId,
+        dryRun: true,
+        ignoreGraceWindow: graceBypass
+      })
+      if (activeGameIdRef.current !== gameId || !orphanPlanGuard.isCurrent(token)) return
+      if (!res.ok) {
+        setOrphanPlanNotice({
+          tone: 'error',
+          text: `重新扫描失败：${cloudErrorOf(res)}。请重新选择清理条件后再试。`
+        })
+        return
+      }
+      setCleanupConfirmation({ gameId, ignoreGraceWindow: graceBypass, result: res.data })
+    } catch (err: any) {
+      if (activeGameIdRef.current !== gameId || !orphanPlanGuard.isCurrent(token)) return
+      setOrphanPlanNotice({
+        tone: 'error',
+        text: `重新扫描异常：${err?.message || String(err)}`
+      })
+    } finally {
+      if (activeGameIdRef.current === gameId && orphanPlanGuard.isCurrent(token)) {
+        setRefreshingOrphanPlan(false)
+      }
+    }
+  }
+
+  const handleOpenCleanupModal = () => {
+    const gameId = activeGame?.id as string | undefined
+    if (!gameId || cleaningOrphans || refreshingOrphanPlan) return
+    setIgnoreGraceWindow(false)
+    setShowCleanupModal(true)
+    void refreshOrphanPlan(gameId, false)
+  }
+
+  const handleCloseCleanupModal = () => {
+    if (cleaningOrphans) return
+    orphanPlanGuard.invalidate()
+    setRefreshingOrphanPlan(false)
+    setShowCleanupModal(false)
+    setCleanupConfirmation(null)
+    setOrphanPlanNotice(null)
+    setIgnoreGraceWindow(false)
+  }
+
+  const handleIgnoreGraceWindowChange = (checked: boolean) => {
+    const gameId = activeGame?.id as string | undefined
+    if (!gameId || cleaningOrphans || refreshingOrphanPlan) return
+    setIgnoreGraceWindow(checked)
+    void refreshOrphanPlan(gameId, checked)
+  }
+
+  const handleCleanOrphanBlobs = async () => {
+    const gameId = activeGame?.id as string | undefined
+    const confirmation = cleanupConfirmation
+    if (
+      !gameId ||
+      !confirmation ||
+      confirmation.gameId !== gameId ||
+      confirmation.ignoreGraceWindow !== ignoreGraceWindow ||
+      refreshingOrphanPlan ||
+      cleaningOrphans ||
+      orphanCleanupLockRef.current
+    ) {
+      return
+    }
+    orphanCleanupLockRef.current = true
+    setCleaningOrphans(true)
+    setOrphanPlanNotice(null)
+    try {
+      const res = await window.lz.cloud.cleanupOrphanBlobs({
+        gameId,
         dryRun: false,
-        ignoreGraceWindow
+        // 删除条件必须与用户刚看到的确认快照一致，不能读取之后又被切换的开关
+        ignoreGraceWindow: confirmation.ignoreGraceWindow,
+        expectedPlanId: confirmation.result.planId
       })
       if (!res.ok) {
+        const stalePlan = 'code' in res && res.code === 'CLOUD_CLEANUP_PLAN_STALE'
+        // 只有核心确认零删除时才显示“未删除任何”；已成功删掉的数量来自结构化进度，
+        // 无论后续是计划失效还是网络/复核失败都必须如实告知，不能建议用户当作零删除重试
+        const progress = res.data && typeof res.data === 'object'
+          ? (res.data as { deletedCount?: unknown; freedBytes?: unknown })
+          : null
+        const removedBeforeStop =
+          typeof progress?.deletedCount === 'number' &&
+          Number.isFinite(progress.deletedCount) &&
+          progress.deletedCount > 0
+            ? progress.deletedCount
+            : 0
+        if (removedBeforeStop > 0) {
+          if (activeGameIdRef.current !== gameId) return
+          const freedBeforeStop =
+            typeof progress?.freedBytes === 'number' &&
+            Number.isFinite(progress.freedBytes) &&
+            progress.freedBytes >= 0
+              ? progress.freedBytes
+              : 0
+          const reason = stalePlan ? '清理期间远端清单或保护状态发生变化，已停止后续删除' : `后续复核失败：${cloudErrorOf(res)}`
+          toast.warning(
+            stalePlan ? '清理已部分中止' : '清理中断，已部分删除',
+            `已删除 ${removedBeforeStop} 个归档包，其余未继续删除；请核对重新扫描的数量`
+          )
+          await refreshOrphanPlan(gameId, confirmation.ignoreGraceWindow, {
+            tone: 'warning',
+            text: `${reason}。本次已删除 ${removedBeforeStop} 个归档包（释放 ${formatBytes(freedBeforeStop)}），其余候选未继续处理；已按当前条件重新扫描，请核对最新列表后再决定是否继续。`
+          })
+          return
+        }
+        if (stalePlan) {
+          if (activeGameIdRef.current !== gameId) return
+          toast.warning('清理清单已变化', '已取消本次删除，请核对重新扫描的数量后再确认')
+          await refreshOrphanPlan(gameId, confirmation.ignoreGraceWindow, {
+            tone: 'warning',
+            text: '远端孤儿包列表在清理前发生变化，本次未删除任何归档包；已按当前条件重新扫描，请核对最新数量后再次确认。'
+          })
+          return
+        }
         toast.error('清理孤儿包失败', cloudErrorOf(res))
         return
       }
       const data = res.data
       const failed = data.errors.length > 0 ? `，${data.errors.length} 项失败` : ''
-      setOrphanResult(
-        `已删除 ${data.deletedCount} 个孤儿包，释放 ${formatBytes(data.freedBytes)}${failed}` +
-          (data.errors.length > 0 ? `\n${data.errors.join('\n')}` : '')
-      )
+      if (activeGameIdRef.current === gameId) {
+        setOrphanResult(
+          `已删除 ${data.deletedCount} 个孤儿包，释放 ${formatBytes(data.freedBytes)}${failed}` +
+            (data.errors.length > 0 ? `\n${data.errors.join('\n')}` : '')
+        )
+        setOrphanScan(data)
+        setCleanupConfirmation(null)
+        setOrphanPlanNotice(null)
+        setIgnoreGraceWindow(false)
+        setShowCleanupModal(false)
+      }
       toast.success(
         '孤儿包清理完成',
         `删除 ${data.deletedCount} 个 · 释放 ${formatBytes(data.freedBytes)}${failed}`
       )
-      setOrphanScan(data)
     } catch (err: any) {
       toast.error('清理孤儿包异常', err?.message || String(err))
     } finally {
+      orphanCleanupLockRef.current = false
       setCleaningOrphans(false)
     }
   }
 
   const allGames = appConfig?.games || config?.games || []
   const activeMeta = TAB_METADATA[settingsTab]
+  const cleanupConfirmationReady = Boolean(
+    cleanupConfirmation &&
+      activeGame?.id &&
+      cleanupConfirmation.gameId === activeGame.id &&
+      cleanupConfirmation.ignoreGraceWindow === ignoreGraceWindow
+  )
 
   return (
     <div className="flex-1 flex flex-col overflow-y-auto p-6 space-y-6 select-none bg-surface/40">
@@ -2066,10 +2239,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     variant="danger"
                     size="sm"
                     loading={cleaningOrphans}
-                    onClick={() => {
-                      setIgnoreGraceWindow(false)
-                      setShowCleanupModal(true)
-                    }}
+                    onClick={handleOpenCleanupModal}
                   >
                     清理孤儿包
                   </Button>
@@ -2194,30 +2364,53 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       <Modal
         isOpen={showCleanupModal}
-        onClose={() => setShowCleanupModal(false)}
+        onClose={handleCloseCleanupModal}
         onConfirm={handleCleanOrphanBlobs}
         title="清理远端孤儿包"
         variant={ignoreGraceWindow ? 'danger' : 'warning'}
         confirmText="确认清理"
         cancelText="取消"
         loading={cleaningOrphans}
+        confirmDisabled={!cleanupConfirmationReady || refreshingOrphanPlan}
       >
         <div className="space-y-3">
-          <p className="text-sm text-text-muted leading-relaxed text-pretty-native">
-            将删除远端没有清单引用的归档包（{orphanScan?.orphanCount ?? 0} 个，约{' '}
-            {formatBytes(orphanScan?.freedBytes ?? 0)}）。删除后无法恢复。
-          </p>
+          {cleanupConfirmationReady && cleanupConfirmation ? (
+            <p className="text-sm text-text-muted leading-relaxed text-pretty-native">
+              将删除远端没有清单引用的归档包（{cleanupConfirmation.result.orphanCount} 个，约{' '}
+              {formatBytes(cleanupConfirmation.result.freedBytes)}）。删除后无法恢复。
+            </p>
+          ) : (
+            <p className="text-sm text-text-muted leading-relaxed text-pretty-native">
+              {refreshingOrphanPlan
+                ? '正在按当前条件重新扫描远端归档包；确认数量前不会允许清理。'
+                : '确认清单尚未就绪；请关闭后重新扫描，或重新切换保护期选项以再次扫描。'}
+            </p>
+          )}
+          {orphanPlanNotice && (
+            <p
+              className={`text-xs leading-relaxed ${
+                orphanPlanNotice.tone === 'error'
+                  ? 'text-danger'
+                  : orphanPlanNotice.tone === 'warning'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-text-muted'
+              }`}
+            >
+              {orphanPlanNotice.text}
+            </p>
+          )}
           <div className="flex items-start gap-2 text-xs text-text">
             <Switch
               checked={ignoreGraceWindow}
-              onChange={setIgnoreGraceWindow}
+              onChange={handleIgnoreGraceWindowChange}
+              disabled={cleaningOrphans || refreshingOrphanPlan}
               className="mt-0.5"
             />
-            <span>忽略 24 小时保护期（可能删除刚上传、尚未写入清单的包）</span>
+            <span>忽略 24 小时保护期（可能把刚上传、尚未写入清单的包列为候选）</span>
           </div>
           {ignoreGraceWindow && (
             <p className="text-xs font-medium text-danger">
-              已关闭保护期：请确认当前没有其它设备正在上传归档。
+              已关闭保护期：清理期间本机会暂缓启动新的云任务，但无法锁住其它设备。请确认没有其它设备正在上传或归档；若发现远端清单或保护状态已变化，会停止继续删除，但此前已成功删除的归档包无法撤回。
             </p>
           )}
         </div>

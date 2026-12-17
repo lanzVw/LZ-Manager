@@ -1814,12 +1814,32 @@ describe('孤儿 blobs 差集清理 (T23)', () => {
       res.end()
     })
 
-    const result = await makeClient(server.url).cleanupOrphanBlobs({
+    const client = makeClient(server.url)
+    const plan = await client.cleanupOrphanBlobs({
       gameId: 'zzz',
+      dryRun: true,
       walArchiveIds: ['wal-id'],
       now
     })
 
+    expect(plan.planId).toMatch(/^[0-9a-f]{64}$/)
+    expect(plan.scannedCount).toBe(5)
+    expect(plan.orphanCount).toBe(2)
+    expect(plan.deletedCount).toBe(0)
+    expect(plan.skippedRecentCount).toBe(1)
+    expect(plan.freedBytes).toBe(50)
+    expect(plan.errors).toEqual([])
+    expect(deletedPaths).toEqual([])
+
+    const result = await client.cleanupOrphanBlobs({
+      gameId: 'zzz',
+      dryRun: false,
+      expectedPlanId: plan.planId,
+      walArchiveIds: ['wal-id'],
+      now
+    })
+
+    expect(result.planId).toBe(plan.planId)
     expect(result.scannedCount).toBe(5)
     expect(result.orphanCount).toBe(2)
     expect(result.deletedCount).toBe(2)
@@ -1830,6 +1850,317 @@ describe('孤儿 blobs 差集清理 (T23)', () => {
       '/LZManagerArchive/zzz/blobs/deleted-id.7z',
       '/LZManagerArchive/zzz/blobs/orphan-old.7z'
     ])
+  })
+
+  function mutableOrphanServer(options: {
+    manifest: CloudManifestV1
+    blobs: Array<{ name: string; length: number; mtime: number }>
+    onDelete?: (name: string, blobs: Array<{ name: string; length: number; mtime: number }>) => void
+    onGetManifest?: (getCount: number, manifest: CloudManifestV1) => void
+  }) {
+    const deleted: string[] = []
+    const getCounts = { manifest: 0 }
+    let serverUrl = ''
+    return startServer(async (req, res) => {
+      if (req.method === 'GET' && req.url?.endsWith('/manifest.json')) {
+        getCounts.manifest += 1
+        options.onGetManifest?.(getCounts.manifest, options.manifest)
+        res.statusCode = 200
+        res.end(JSON.stringify(options.manifest))
+        return
+      }
+      if (req.method === 'PROPFIND') {
+        res.statusCode = 207
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8')
+        res.end(propfindXml([
+          { href: `${serverUrl}/LZManagerArchive/zzz/blobs`, collection: true },
+          ...options.blobs.map((blob) => ({
+            href: `${serverUrl}/LZManagerArchive/zzz/blobs/${blob.name}`,
+            length: blob.length,
+            mtime: blob.mtime
+          }))
+        ]))
+        return
+      }
+      if (req.method === 'DELETE') {
+        const name = (req.url || '').split('/').pop() || ''
+        deleted.push(name)
+        res.statusCode = 204
+        res.end()
+        options.onDelete?.(name, options.blobs)
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    }).then((server) => {
+      serverUrl = server.url
+      return { server, deleted, getCounts }
+    })
+  }
+
+  async function caughtCloudError(fn: () => Promise<unknown>): Promise<any> {
+    try {
+      await fn()
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(CloudWebDavError)
+      return err
+    }
+    throw new Error('预期抛出 CloudWebDavError，但调用成功')
+  }
+
+  it('未携带确认快照的破坏性清理一律拒绝，不发送 DELETE', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const { server, deleted } = await mutableOrphanServer({
+      manifest: seedManifest({}),
+      blobs: [{ name: 'old-unreferenced.7z', length: 30, mtime: now - 48 * 3600 * 1000 }]
+    })
+    try {
+      await expectCloudErrorAsync(
+        () => makeClient(server.url).cleanupOrphanBlobs({ gameId: 'zzz', now }),
+        'CLOUD_CLEANUP_PLAN_STALE'
+      )
+      expect(deleted).toEqual([])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('忽略保护期扫描后新增未引用上传，确认过的旧计划失效且一个都不删', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const blobs = [{ name: 'planned-old.7z', length: 30, mtime: now - 48 * 3600 * 1000 }]
+    const { server, deleted } = await mutableOrphanServer({ manifest: seedManifest({}), blobs })
+    try {
+      const client = makeClient(server.url)
+      const plan = await client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: true, ignoreGraceWindow: true, now
+      })
+      expect(plan.orphanCount).toBe(1)
+      expect(plan.freedBytes).toBe(30)
+      // 模拟确认期间另一台设备刚开始上传：blob 已出现但尚未写入清单
+      blobs.push({ name: 'just-uploaded.7z', length: 77, mtime: now - 1000 })
+      await expectCloudErrorAsync(
+        () => client.cleanupOrphanBlobs({
+          gameId: 'zzz', dryRun: false, ignoreGraceWindow: true, expectedPlanId: plan.planId, now
+        }),
+        'CLOUD_CLEANUP_PLAN_STALE'
+      )
+      expect(deleted).toEqual([])
+      expect(blobs.map((blob) => blob.name)).toEqual(['planned-old.7z', 'just-uploaded.7z'])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('确认后删除期间才出现的新上传不在计划内，只删除已确认候选', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const blobs = [{ name: 'planned-old-1.7z', length: 30, mtime: now - 48 * 3600 * 1000 }]
+    const { server, deleted } = await mutableOrphanServer({
+      manifest: seedManifest({}),
+      blobs,
+      onDelete: (name, current) => {
+        if (name === 'planned-old-1.7z') {
+          current.push({ name: 'arriving-during-delete.7z', length: 99, mtime: now - 500 })
+        }
+      }
+    })
+    try {
+      const client = makeClient(server.url)
+      const plan = await client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: true, ignoreGraceWindow: true, now
+      })
+      expect(plan.orphanCount).toBe(1)
+      const result = await client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: false, ignoreGraceWindow: true, expectedPlanId: plan.planId, now
+      })
+      expect(result.deletedCount).toBe(1)
+      expect(result.errors).toEqual([])
+      expect(deleted).toEqual(['planned-old-1.7z'])
+      expect(blobs.map((blob) => blob.name)).toEqual(['planned-old-1.7z', 'arriving-during-delete.7z'])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('确认后候选被 WAL 保护时计划失效，不删除已受保护的归档包', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const { server, deleted } = await mutableOrphanServer({
+      manifest: seedManifest({}),
+      blobs: [{ name: 'planned-id.7z', length: 30, mtime: now - 48 * 3600 * 1000 }]
+    })
+    try {
+      const client = makeClient(server.url)
+      const plan = await client.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true, now })
+      expect(plan.orphanCount).toBe(1)
+      await expectCloudErrorAsync(
+        () => client.cleanupOrphanBlobs({
+          gameId: 'zzz', dryRun: false, expectedPlanId: plan.planId, walArchiveIds: ['planned-id'], now
+        }),
+        'CLOUD_CLEANUP_PLAN_STALE'
+      )
+      expect(deleted).toEqual([])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('dryRun 后远端清单被其它设备更新，即使候选集合相同，旧确认也失效且不发送 DELETE', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const { server, deleted } = await mutableOrphanServer({
+      manifest: seedManifest({}, 1),
+      blobs: [{ name: 'planned-id.7z', length: 30, mtime: now - 48 * 3600 * 1000 }],
+      onGetManifest: (getCount, manifest) => {
+        // 第 1 次是用户确认的 dryRun，第 2 次是破坏性清理的初始快照：另一设备已提交无关条目
+        if (getCount === 2) {
+          manifest.entries['安比::Other'] = entry('安比::Other', 'other-id')
+          manifest.revision += 1
+        }
+      }
+    })
+    try {
+      const client = makeClient(server.url)
+      const plan = await client.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true, now })
+      expect(plan.orphanCount).toBe(1)
+      const err = await caughtCloudError(() => client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: false, expectedPlanId: plan.planId, now
+      }))
+      expect(err.code).toBe('CLOUD_CLEANUP_PLAN_STALE')
+      expect(err.details).toBeUndefined()
+      expect(deleted).toEqual([])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('破坏性初始快照读完后候选被其它设备秒归档引用，首个 DELETE 前发现并零删除', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const { server, deleted } = await mutableOrphanServer({
+      manifest: seedManifest({}, 1),
+      blobs: [{ name: 'reused-head.7z', length: 30, mtime: now - 48 * 3600 * 1000 }],
+      onGetManifest: (getCount, manifest) => {
+        // dryRun、破坏性初始读取时清单仍无引用；初始读取之后另一设备复用该 blob 提交秒归档
+        if (getCount === 3) {
+          manifest.entries['安比::Reused'] = entry('安比::Reused', 'reused-head')
+          manifest.revision += 1
+          manifest.updatedAt = '2026-02-01T00:00:01.000Z'
+        }
+      }
+    })
+    try {
+      const client = makeClient(server.url)
+      const plan = await client.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true, now })
+      expect(plan.orphanCount).toBe(1)
+      const err = await caughtCloudError(() => client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: false, expectedPlanId: plan.planId, now
+      }))
+      expect(err.code).toBe('CLOUD_CLEANUP_PLAN_STALE')
+      expect(err.details).toBeUndefined()
+      expect(deleted).toEqual([])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('删除首个候选后清单被另一设备引用下一个候选：立即停止，只报告已成功删除的数量', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const manifest = seedManifest({}, 1)
+    const { server, deleted } = await mutableOrphanServer({
+      manifest,
+      blobs: [
+        { name: 'planned-a.7z', length: 30, mtime: now - 48 * 3600 * 1000 },
+        { name: 'planned-b.7z', length: 70, mtime: now - 48 * 3600 * 1000 }
+      ],
+      onDelete: (name) => {
+        if (name === 'planned-a.7z') {
+          // 服务器刚完成 A 的 DELETE，另一设备随即提交引用 B 的清单
+          manifest.entries['安比::BecameLive'] = entry('安比::BecameLive', 'planned-b')
+          manifest.revision += 1
+          manifest.updatedAt = '2026-02-01T00:00:02.000Z'
+        }
+      }
+    })
+    try {
+      const client = makeClient(server.url)
+      const plan = await client.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true, now })
+      expect(plan.orphanCount).toBe(2)
+      const err = await caughtCloudError(() => client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: false, expectedPlanId: plan.planId, now
+      }))
+      expect(err.code).toBe('CLOUD_CLEANUP_PLAN_STALE')
+      expect(err.details).toEqual({ deletedCount: 1, freedBytes: 30 })
+      expect(err.message).toContain('已删除 1 个')
+      expect(err.message).not.toContain('未删除任何')
+      expect(deleted).toEqual(['planned-a.7z'])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('首个 DELETE 后动态 WAL/骨架保护集合新增下一个候选：停止后续删除并报告已删除数', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    const protectedIds = new Set<string>()
+    const { server, deleted } = await mutableOrphanServer({
+      manifest: seedManifest({}, 1),
+      blobs: [
+        { name: 'planned-a.7z', length: 30, mtime: now - 48 * 3600 * 1000 },
+        { name: 'planned-b.7z', length: 70, mtime: now - 48 * 3600 * 1000 }
+      ],
+      onDelete: (name) => {
+        if (name === 'planned-a.7z') protectedIds.add('planned-b')
+      }
+    })
+    try {
+      const client = makeClient(server.url)
+      const getProtectedArchiveIds = () => [...protectedIds]
+      const plan = await client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: true, now, getProtectedArchiveIds
+      })
+      expect(plan.orphanCount).toBe(2)
+      const err = await caughtCloudError(() => client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: false, expectedPlanId: plan.planId, now, getProtectedArchiveIds
+      }))
+      expect(err.code).toBe('CLOUD_CLEANUP_PLAN_STALE')
+      expect(err.details).toEqual({ deletedCount: 1, freedBytes: 30 })
+      expect(deleted).toEqual(['planned-a.7z'])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('首个 DELETE 后动态保护扫描抛错：停止并保留部分删除进度，供界面如实提示', async () => {
+    const now = Date.parse('2026-02-01T00:00:00.000Z')
+    let failProtectionRead = false
+    const { server, deleted } = await mutableOrphanServer({
+      manifest: seedManifest({}, 1),
+      blobs: [
+        { name: 'planned-a.7z', length: 30, mtime: now - 48 * 3600 * 1000 },
+        { name: 'planned-b.7z', length: 70, mtime: now - 48 * 3600 * 1000 }
+      ],
+      onDelete: (name) => {
+        if (name === 'planned-a.7z') failProtectionRead = true
+      }
+    })
+    try {
+      const client = makeClient(server.url)
+      const getProtectedArchiveIds = () => {
+        if (failProtectionRead) throw new Error('local protection state unreadable')
+        return []
+      }
+      const plan = await client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: true, now, getProtectedArchiveIds
+      })
+      expect(plan.orphanCount).toBe(2)
+      const err = await caughtCloudError(() => client.cleanupOrphanBlobs({
+        gameId: 'zzz', dryRun: false, expectedPlanId: plan.planId, now, getProtectedArchiveIds
+      }))
+      expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+      expect(err.details).toEqual({ deletedCount: 1, freedBytes: 30 })
+      expect(err.message).toContain('已删除 1 个归档包')
+      expect(err.message).toContain('后续复核失败')
+      expect(err.message).not.toContain('local protection state unreadable')
+      expect(deleted).toEqual(['planned-a.7z'])
+    } finally {
+      await server.close()
+    }
   })
 
   it('aborts without touching blobs when the manifest is corrupt', async () => {
@@ -1849,7 +2180,10 @@ describe('孤儿 blobs 差集清理 (T23)', () => {
     })
 
     await expectCloudErrorAsync(
-      () => makeClient(server.url).cleanupOrphanBlobs({ gameId: 'zzz' }),
+      () => makeClient(server.url).cleanupOrphanBlobs({
+        gameId: 'zzz',
+        expectedPlanId: 'a'.repeat(64)
+      }),
       'CLOUD_MANIFEST_CORRUPTED'
     )
     expect(server.records.some((record) => record.method === 'DELETE')).toBe(false)

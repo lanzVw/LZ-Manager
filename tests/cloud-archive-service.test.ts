@@ -18,6 +18,7 @@ import {
   type CloudWebDavApi
 } from '../src/core/cloud-archive-service'
 import * as cloudWal from '../src/core/cloud-wal'
+import type { CleanupOrphanBlobsOptions, CleanupOrphanBlobsResult } from '../src/core/cloud-webdav'
 import type {
   BaseModDisableGuard,
   CloudArchiveConfig,
@@ -130,6 +131,11 @@ class FakeWebDav implements CloudWebDavApi {
   public onPut: ((relPath: string, localFile: string, options: FakePutFileOptions) => Promise<void> | void) | null = null
   /** 模拟“同步进行中任务启动”：在首次 commit 的 mutator 之后触发一次 */
   public onCommit: ((gameId: string) => void) | null = null
+  public onCleanup:
+    | ((options: CleanupOrphanBlobsOptions) => Promise<CleanupOrphanBlobsResult> | CleanupOrphanBlobsResult)
+    | null = null
+  public readonly cleanupCalls: CleanupOrphanBlobsOptions[] = []
+  public readonly cleanupProtectedIds: string[][] = []
 
   public ensure(gameId: string): CloudManifestV1 {
     let manifest = this.manifests.get(gameId)
@@ -200,6 +206,26 @@ class FakeWebDav implements CloudWebDavApi {
     const bytes = this.blobs.get(relPath)
     if (bytes) this.deletedBlobs.set(relPath, bytes)
     return this.blobs.delete(relPath)
+  }
+
+  public async cleanupOrphanBlobs(options: CleanupOrphanBlobsOptions): Promise<CleanupOrphanBlobsResult> {
+    this.calls.push(`cleanup:${options.gameId}:${options.dryRun === true ? 'dry' : 'delete'}`)
+    this.cleanupCalls.push(options)
+    const protectedIds = new Set<string>(options.walArchiveIds || [])
+    if (options.getProtectedArchiveIds) {
+      for (const id of await options.getProtectedArchiveIds()) protectedIds.add(id)
+    }
+    this.cleanupProtectedIds.push([...protectedIds])
+    if (this.onCleanup) return this.onCleanup(options)
+    return {
+      scannedCount: 0,
+      orphanCount: 0,
+      deletedCount: 0,
+      skippedRecentCount: 0,
+      freedBytes: 0,
+      errors: [],
+      planId: 'a'.repeat(64)
+    }
   }
 }
 
@@ -1699,5 +1725,175 @@ describe('CloudArchiveService 任务列表与元数据补同步（M3-4b）', () 
     const missing = await h.service.syncDirtyMeta('missing')
     expect(missing.syncedCount).toBe(0)
     expect(missing.errors[0]).toEqual({ modKey: 'missing', error: '找不到游戏配置: missing' })
+  })
+})
+
+
+describe('CloudArchiveService 孤儿清理独占守卫与实时保护集合（R4）', () => {
+  function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => { resolve = done })
+    return { promise, resolve }
+  }
+
+  async function caughtCode(fn: () => unknown): Promise<string | undefined> {
+    try {
+      await fn()
+      return undefined
+    } catch (err: any) {
+      return err?.code
+    }
+  }
+
+  it('清理期间拒绝本机归档/恢复入队，结束后释放守卫可正常运行', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    const entered = deferred()
+    const release = deferred()
+    h.webdav.onCleanup = async () => {
+      entered.resolve()
+      await release.promise
+      return {
+        scannedCount: 1,
+        orphanCount: 0,
+        deletedCount: 0,
+        skippedRecentCount: 0,
+        freedBytes: 0,
+        errors: [],
+        planId: 'a'.repeat(64)
+      }
+    }
+
+    const cleaning = h.service.cleanupOrphanBlobs({
+      gameId: 'zzz',
+      dryRun: false,
+      expectedPlanId: 'a'.repeat(64)
+    })
+    await entered.promise
+
+    expect(await caughtCode(() => h.service.archive({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(await caughtCode(() => h.service.restore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(await caughtCode(() => h.service.enqueueArchive({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(await caughtCode(() => h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))).toBe('CLOUD_MOD_BUSY')
+    let recoveryRanDuringCleanup = false
+    expect(await caughtCode(() => h.service.runRecoveryExclusive(async () => {
+      recoveryRanDuringCleanup = true
+      return true
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(recoveryRanDuringCleanup).toBe(false)
+    // 被拒绝的请求不得留下任务或改动骨架
+    expect(h.service.listTasks()).toEqual([])
+    expect(h.packCalls).toEqual([])
+    expect(fs.existsSync(path.join(modDir, 'mod.json'))).toBe(true)
+    expect(h.webdav.manifests.get('zzz')).toBeUndefined()
+
+    release.resolve()
+    await expect(cleaning).resolves.toMatchObject({ deletedCount: 0 })
+    const done = await archive(h.service)
+    expect(done.phase).toBe('completed')
+    expect(done.errorCode).toBeUndefined()
+  })
+
+  it('人工恢复独占期间拒绝清理与入队，结束后释放，避免恢复出的骨架被当作孤儿删除', async () => {
+    const h = setup()
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    const entered = deferred()
+    const release = deferred()
+    const recovering = h.service.runRecoveryExclusive(async () => {
+      entered.resolve()
+      await release.promise
+      return true
+    })
+    await entered.promise
+
+    expect(await caughtCode(() => h.service.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true }))).toBe('CLOUD_MOD_BUSY')
+    expect(h.webdav.cleanupCalls).toEqual([])
+    expect(await caughtCode(() => h.service.enqueueArchive({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(h.service.listTasks()).toEqual([])
+    expect(h.packCalls).toEqual([])
+
+    release.resolve()
+    await expect(recovering).resolves.toBe(true)
+    await expect(h.service.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true })).resolves.toMatchObject({ scannedCount: 0 })
+    expect(h.webdav.cleanupCalls).toHaveLength(1)
+    expect((await archive(h.service)).phase).toBe('completed')
+  })
+
+  it('已有排队或运行中云任务时拒绝清理，不调用 WebDAV 清理', async () => {
+    const packStarted = deferred()
+    const packRelease = deferred()
+    const h = setup({ packGate: packRelease.promise, onPack: () => packStarted.resolve() })
+    writeModFiles(path.join(h.roots.zzz, '角色A', 'ModA'))
+    const taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    await packStarted.promise
+
+    expect(await caughtCode(() => h.service.cleanupOrphanBlobs({
+      gameId: 'zzz',
+      dryRun: true
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(h.webdav.cleanupCalls).toEqual([])
+
+    packRelease.resolve()
+    expect((await h.service.waitForTask(taskId)).phase).toBe('completed')
+    const scan = await h.service.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true })
+    expect(scan.scannedCount).toBe(0)
+    expect(h.webdav.cleanupCalls).toHaveLength(1)
+  })
+
+  it('每次清理调用都由服务注入实时 WAL 与本机骨架 archiveId，不信任调用方旧保护参数', async () => {
+    const h = setup()
+    const root = h.roots.zzz
+    const skeletonDir = path.join(root, '角色A', 'ModSkeleton')
+    fs.mkdirSync(skeletonDir, { recursive: true })
+    fs.writeFileSync(path.join(skeletonDir, 'mod.json'), JSON.stringify({
+      name: '本地骨架',
+      cloudArchive: { schemaVersion: 1, status: 'local_synced', archiveId: 'local-skeleton-id' }
+    }), 'utf8')
+
+    const modDir = path.join(root, '角色A', 'ModWal')
+    const siblings = cloudWal.buildSiblingPaths(modDir, 'cleanup-live-wal')
+    cloudWal.beginTransaction({
+      txId: 'cleanup-live-wal',
+      type: 'restore',
+      gameId: 'zzz',
+      modKey: '角色A::ModWal',
+      modDir,
+      stageDir: siblings.stageDir,
+      backupDir: siblings.backupDir,
+      archiveId: 'pending-wal-id',
+      archiveSha256: 'b'.repeat(64),
+      archiveSize: 10,
+      unpackedSize: 10,
+      unpackedFileCount: 1,
+      contentFingerprint: 'fp-wal',
+      manifestCommitted: false
+    })
+
+    await h.service.cleanupOrphanBlobs({
+      gameId: 'zzz',
+      dryRun: true,
+      walArchiveIds: ['caller-stale-id'],
+      getProtectedArchiveIds: () => ['caller-override-id']
+    })
+
+    expect(h.webdav.cleanupCalls).toHaveLength(1)
+    expect(h.webdav.cleanupCalls[0].walArchiveIds).toEqual([])
+    expect(h.webdav.cleanupProtectedIds[0]).toEqual(expect.arrayContaining([
+      'local-skeleton-id',
+      'pending-wal-id'
+    ]))
+    expect(h.webdav.cleanupProtectedIds[0]).not.toContain('caller-stale-id')
+    expect(h.webdav.cleanupProtectedIds[0]).not.toContain('caller-override-id')
   })
 })

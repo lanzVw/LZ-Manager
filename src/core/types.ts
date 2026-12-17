@@ -877,6 +877,7 @@ export type CloudErrorCode =
   | 'CLOUD_INVALID_PATH'
   | 'CLOUD_DISK_SPACE_INSUFFICIENT'
   | 'CLOUD_DISK_SPACE_CHECK_UNAVAILABLE'
+  | 'CLOUD_CLEANUP_PLAN_STALE'
   | 'CLOUD_NOTHING_TO_ARCHIVE'
   | 'CLOUD_TOCTOU_MODIFIED'
   | 'CLOUD_WRONG_PASSWORD'
@@ -991,6 +992,8 @@ export interface CloudCleanupOrphanPayload {
   gameId: string
   dryRun?: boolean
   ignoreGraceWindow?: boolean
+  /** 仅破坏性清理需要：dryRun 返回的 planId，列表变化时主进程拒绝删除 */
+  expectedPlanId?: string
 }
 
 /** 与 cloud-webdav.ts 的 CleanupOrphanBlobsResult 逐字段一致 */
@@ -1001,6 +1004,7 @@ export interface CloudCleanupResult {
   skippedRecentCount: number
   freedBytes: number
   errors: string[]
+  planId: string
 }
 
 export interface CloudRetryManualRecoveryPayload {

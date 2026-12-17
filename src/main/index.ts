@@ -311,7 +311,8 @@ const cloudWebDavApi: CloudWebDavApi = {
   readManifestWithFallback: (gameId) => makeCloudWebDavClient().readManifestWithFallback(gameId),
   commitManifestAtomic: (gameId, mutator) => makeCloudWebDavClient().commitManifestAtomic(gameId, mutator),
   putFile: (relPath, localFile, options) => makeCloudWebDavClient().putFile(relPath, localFile, options),
-  delete: (relPath) => makeCloudWebDavClient().delete(relPath)
+  delete: (relPath) => makeCloudWebDavClient().delete(relPath),
+  cleanupOrphanBlobs: (options) => makeCloudWebDavClient().cleanupOrphanBlobs(options)
 }
 
 const cloudBlobDownloader: CloudBlobDownloader = {
@@ -1009,6 +1010,7 @@ function setupIpc() {
     CLOUD_INVALID_PATH: true,
     CLOUD_DISK_SPACE_INSUFFICIENT: true,
     CLOUD_DISK_SPACE_CHECK_UNAVAILABLE: true,
+    CLOUD_CLEANUP_PLAN_STALE: true,
     CLOUD_NOTHING_TO_ARCHIVE: true,
     CLOUD_TOCTOU_MODIFIED: true,
     CLOUD_WRONG_PASSWORD: true,
@@ -1363,19 +1365,13 @@ function setupIpc() {
       if (!getEffectiveCloudConfig().enabled) {
         return cloudFailure({ code: 'CLOUD_NOT_CONFIGURED', message: '云归档未启用' })
       }
-      // 有活跃任务时直接拒绝：上传中的 blob 还没写进清单、WAL 也可能尚未落盘，
-      // 此刻扫描会把它当孤儿删掉。ignoreGraceWindow 只放宽时间窗，不能绕过本守卫。
-      if (cloudArchiveService.hasRunningCloudTasks()) {
-        return cloudFailure({ code: 'CLOUD_MOD_BUSY', message: '云任务进行中，暂不能清理孤儿包' })
-      }
-      const walArchiveIds = listPendingTransactions()
-        .map((tx) => tx.archiveId)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
-      const result = await makeCloudWebDavClient().cleanupOrphanBlobs({
+      // 服务层独占守卫覆盖整个异步清理：期间拒绝新任务入队，并在每次 DELETE 前
+      // 实时重读 WAL/本机骨架引用；主进程不再使用会在网络等待期间过期的静态快照。
+      const result = await cloudArchiveService.cleanupOrphanBlobs({
         gameId: payload.gameId,
         dryRun: payload.dryRun === true,
         ignoreGraceWindow: payload.ignoreGraceWindow === true,
-        walArchiveIds
+        expectedPlanId: typeof payload.expectedPlanId === 'string' ? payload.expectedPlanId : undefined
       })
       return cloudOk(result)
     } catch (err: any) {
@@ -1389,22 +1385,27 @@ function setupIpc() {
       if (typeof payload?.txId !== 'string') {
         return cloudFailure({ code: 'CLOUD_INVALID_PATH', message: '无效的 WAL 事务 ID' })
       }
-      const tx = readTransaction(payload.txId)
-      if (!tx || tx.phase !== 'needs_manual_recovery') return cloudOk({ recovered: false })
-      const modExists = fs.existsSync(toWinLongPath(tx.modDir))
-      const backupExists = fs.existsSync(toWinLongPath(tx.backupDir))
-      // 只有“原目录缺失、备份仍在”才是可自动恢复的现场；其它形态交给人工处理，
-      // 绝不在备份状态不明时动 modDir/backupDir（§4.3.3 绝不删除 backupDir）
-      if (modExists || !backupExists) return cloudOk({ recovered: false })
-      // 复用 WAL 的兄弟路径约束：即使 tx 文件被外部改坏，也不允许 rename/rm 指向任意目录
-      assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
-      await renameWithRetry(tx.backupDir, tx.modDir)
-      await fs.promises.rm(toWinLongPath(tx.stageDir), { recursive: true, force: true }).catch(() => {})
-      patchTransaction(tx.txId, { phase: 'swapped', lastError: undefined })
-      await completeTransaction(tx.txId)
-      cloudArchiveService.refreshManualLocks()
-      broadcastCloudStateChanged({ gameId: tx.gameId, reason: 'wal_recovered', affectedModIds: [tx.modKey] })
-      return cloudOk({ recovered: true })
+      // 恢复 rename 会重新放回带 archiveId 的本地骨架；与孤儿清理共用服务独占段，
+      // 防止逐包复核后、DELETE 前本地恢复出一个正在被当作孤儿清理的包。
+      const recovered = await cloudArchiveService.runRecoveryExclusive(async () => {
+        const tx = readTransaction(payload.txId)
+        if (!tx || tx.phase !== 'needs_manual_recovery') return false
+        const modExists = fs.existsSync(toWinLongPath(tx.modDir))
+        const backupExists = fs.existsSync(toWinLongPath(tx.backupDir))
+        // 只有“原目录缺失、备份仍在”才是可自动恢复的现场；其它形态交给人工处理，
+        // 绝不在备份状态不明时动 modDir/backupDir（§4.3.3 绝不删除 backupDir）
+        if (modExists || !backupExists) return false
+        // 复用 WAL 的兄弟路径约束：即使 tx 文件被外部改坏，也不允许 rename/rm 指向任意目录
+        assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
+        await renameWithRetry(tx.backupDir, tx.modDir)
+        await fs.promises.rm(toWinLongPath(tx.stageDir), { recursive: true, force: true }).catch(() => {})
+        patchTransaction(tx.txId, { phase: 'swapped', lastError: undefined })
+        await completeTransaction(tx.txId)
+        cloudArchiveService.refreshManualLocks()
+        broadcastCloudStateChanged({ gameId: tx.gameId, reason: 'wal_recovered', affectedModIds: [tx.modKey] })
+        return true
+      })
+      return cloudOk({ recovered })
     } catch (err: any) {
       logCloudFailure('cloud:retryManualRecovery', err)
       return cloudFailure(err)
