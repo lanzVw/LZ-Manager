@@ -838,6 +838,40 @@ describe('上传错误原因保留与令牌桶吞吐 (U1)', () => {
     expect(new Set([stall.message, finalize.message, responseStall.message]).size).toBe(3)
   })
 
+  it('rejects a silent finalize even after an inherited agent timeout already fired during a throttled upload', async () => {
+    const server = await startRawServer((req, res) => {
+      if (req.method === 'MKCOL') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      // 读完请求体但不响应收尾；限速上传让 socket 先空闲，足以触发继承自 agent 的一次性超时
+      req.on('data', () => undefined)
+      req.on('end', () => undefined)
+    })
+    const dir = tempDir('lz-cloud-finalize-after-idle-')
+    const localFile = path.join(dir, 'blob.bin')
+    fs.writeFileSync(localFile, Buffer.alloc(256 * 1024, 0x61))
+    const idleAgent = new http.Agent({ timeout: 50, keepAlive: false })
+    const client = makeClient(server.url, {
+      transport: { httpAgent: idleAgent },
+      uploadLimitKBps: 256,
+      stallTimeoutMs: 5_000,
+      standardFinalizeTimeoutMs: 100,
+      responseStallTimeoutMs: 5_000
+    })
+    const outcome = await Promise.race([
+      client.putFile('zzz/blobs/a.7z', localFile).then(
+        () => 'resolved',
+        (err: any) => `${err?.code || ''}:${err?.message || ''}`
+      ),
+      new Promise<string>((resolve) => setTimeout(() => resolve('hung'), 4_000))
+    ])
+    idleAgent.destroy()
+    expect(outcome).toContain('finalize timeout')
+    expect(outcome).not.toBe('hung')
+  })
+
   it('surfaces the finalize timeout reason from a real silent finalize response', async () => {
     const server = await startServer(() => {
       // 故意不响应，等待客户端 finalize 超时

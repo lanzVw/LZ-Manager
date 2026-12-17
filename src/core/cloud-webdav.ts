@@ -1391,6 +1391,7 @@ export class CloudWebDavClient {
     return new Promise<WebDavResponse>((resolve, reject) => {
       let settled = false
       let stallTimer: NodeJS.Timeout | null = null
+      let finalizeTimer: NodeJS.Timeout | null = null
       let responseStallTimer: NodeJS.Timeout | null = null
       let source: fs.ReadStream | null = null
       let throttle: ThrottleTransform | null = null
@@ -1400,8 +1401,10 @@ export class CloudWebDavClient {
 
       const clearTimers = () => {
         if (stallTimer) clearTimeout(stallTimer)
+        if (finalizeTimer) clearTimeout(finalizeTimer)
         if (responseStallTimer) clearTimeout(responseStallTimer)
         stallTimer = null
+        finalizeTimer = null
         responseStallTimer = null
       }
 
@@ -1425,9 +1428,13 @@ export class CloudWebDavClient {
       const armFinalize = () => {
         if (stallTimer) clearTimeout(stallTimer)
         stallTimer = null
-        req.setTimeout(finalizeTimeoutMs, () => {
+        // 不能用 req.setTimeout：Node 24 的全局 agent 自带 5s socket timeout，上传背压时若已触发过
+        // 那次一次性超时，收尾阶段再设 req.setTimeout 不会重新挂上 'timeout' 监听，静默服务端会让任务永久挂起。
+        // 独立墙钟定时器只覆盖「请求体已写完 → 收到响应」区间；upload 末段的 drain 也不能把它续成 stall。
+        if (finalizeTimer) clearTimeout(finalizeTimer)
+        finalizeTimer = setTimeout(() => {
           finish(createTimeoutError('ERR_LZ_FINALIZE_TIMEOUT', 'finalize timeout'))
-        })
+        }, finalizeTimeoutMs)
       }
 
       const armStall = () => {
