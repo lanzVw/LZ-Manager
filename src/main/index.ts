@@ -38,6 +38,7 @@ import { createDefaultCloudArchiveConfig } from '../core/types'
 import type {
   CloudArchiveConfig,
   CloudErrorCode,
+  CloudStateChangedEvent,
   CloudTaskState,
   GameConfig as CloudGameConfig,
   PresetApplyMode,
@@ -68,6 +69,7 @@ import { CloudSecretStore } from './cloud-secret-store'
 import { CloudGameWatcher } from './cloud-game-watcher'
 import { createCloudModOps } from './cloud-mod-ops'
 import { sanitizeCloudArchivePatch } from './cloud-config-sanitize'
+import { resolveCloudTaskStateTransition } from './cloud-task-state-event'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -332,11 +334,7 @@ function broadcastCloudProgress(task: CloudTaskState): void {
   } catch (_) {}
 }
 
-function broadcastCloudStateChanged(payload: {
-  gameId: string
-  reason: 'archived' | 'restored' | 'manifest_pulled' | 'wal_recovered' | 'manual_recovery_needed' | 'remote_deleted'
-  affectedModIds: string[]
-}): void {
+function broadcastCloudStateChanged(payload: CloudStateChangedEvent): void {
   try {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cloud:stateChanged', payload)
   } catch (_) {}
@@ -348,11 +346,11 @@ function broadcastCloudStateChanged(payload: {
 
 function handleCloudTaskUpdate(task: CloudTaskState): void {
   broadcastCloudProgress(task)
-  if (task.phase !== 'completed') return
-  const reason = task.type === 'archive' ? 'archived' : task.type === 'restore' ? 'restored' : 'remote_deleted'
-  broadcastCloudStateChanged({ gameId: task.gameId, reason, affectedModIds: [task.modId] })
+  const transition = resolveCloudTaskStateTransition(task)
+  if (!transition) return
+  broadcastCloudStateChanged(transition.event)
   // 跨游戏任务不触发当前游戏的 F10；切回目标游戏时列表会由 stateChanged 重扫
-  if (configStore.getActiveGame()?.id === task.gameId) {
+  if (transition.reloadF10 && configStore.getActiveGame()?.id === task.gameId) {
     dispatchReloadF10({ applyEchoGuard: false }).catch(() => {})
   }
 }

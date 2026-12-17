@@ -1032,6 +1032,7 @@ export type CloudStateChangedReason =
   | 'wal_recovered'
   | 'manual_recovery_needed'
   | 'remote_deleted'
+  | 'task_cancelled'
 
 export interface CloudStateChangedEvent {
   gameId: string
