@@ -41,6 +41,7 @@ import { useTheme } from '../contexts/ThemeContext'
 import { useCloud, cloudErrorOf } from '../contexts/CloudContext'
 import { createLatestRequestGuard } from '../utils/latest-request'
 import { settleUploadLimitInput } from '../utils/upload-limit-input'
+import { canSaveCloudSecrets } from '../utils/cloud-secret-save'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { HoverHint } from '../components/ui/HoverHint'
@@ -345,6 +346,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   // 上传限速在输入期间只改字符串草稿，失焦/保存/测试时才归一为数值，避免清空或中间态被写成 0
   const [uploadLimitInput, setUploadLimitInput] = useState(() => String(cloudForm.uploadLimitKBps))
   const [cloudSecrets, setCloudSecrets] = useState<CloudSecretStatus | null>(null)
+  // 状态尚未回读或回读失败时不能沿用旧值/默认放行「保存密码」
+  const cloudSecretsWritable = canSaveCloudSecrets(cloudSecrets)
   const [webdavPasswordInput, setWebdavPasswordInput] = useState('')
   const [archivePasswordInput, setArchivePasswordInput] = useState('')
   const [savingCloud, setSavingCloud] = useState(false)
@@ -640,8 +643,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     try {
       const res = await window.lz.cloud.getSecretStatus()
       if (res.ok) setCloudSecrets(res.data)
-      else toast.error('读取云密码状态失败', cloudErrorOf(res))
+      else {
+        // 失败时清空旧状态：上一次的 safeStorageAvailable:true 可能已过期
+        setCloudSecrets(null)
+        toast.error('读取云密码状态失败', cloudErrorOf(res))
+      }
     } catch (err: any) {
+      setCloudSecrets(null)
       toast.error('读取云密码状态异常', err?.message || String(err))
     }
   }
@@ -708,6 +716,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }
 
   const handleSaveCloudSecrets = async () => {
+    // 按钮已按可用性禁用；这里再拦一次，防止加载中/状态失效或非点击调用把口令送进必然失败的 IPC
+    if (!cloudSecretsWritable) {
+      toast.error('保存密码失败', '当前无法确认系统安全存储可用，未保存任何密码')
+      return
+    }
     const payload: { webdavPassword?: string; archivePassword?: string } = {}
     if (webdavPasswordInput) payload.webdavPassword = webdavPasswordInput
     if (archivePasswordInput) payload.archivePassword = archivePasswordInput
@@ -2077,17 +2090,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <span className="text-xs font-semibold text-text">访问密码</span>
                 <div className="flex items-center gap-2">
                   <Badge variant={cloudSecrets?.hasWebdavPassword ? 'primary' : 'default'}>
-                    WebDAV 密码 {cloudSecrets?.hasWebdavPassword ? '已设置' : '未设置'}
+                    WebDAV 密码 {cloudSecrets ? (cloudSecrets.hasWebdavPassword ? '已设置' : '未设置') : '状态未知'}
                   </Badge>
                   <Badge variant={cloudSecrets?.hasArchivePassword ? 'primary' : 'default'}>
-                    归档密码 {cloudSecrets?.hasArchivePassword ? '已设置' : '未设置'}
+                    归档密码 {cloudSecrets ? (cloudSecrets.hasArchivePassword ? '已设置' : '未设置') : '状态未知'}
                   </Badge>
                 </div>
               </div>
 
-              {cloudSecrets && !cloudSecrets.safeStorageAvailable && (
+              {!cloudSecretsWritable && (
                 <p className="text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
-                  系统安全存储不可用，密码无法以加密形式落盘；请检查系统凭据服务后再保存。
+                  {cloudSecrets
+                    ? '系统安全存储不可用，密码无法以加密形式落盘；请检查系统凭据服务后再保存。'
+                    : '尚未读取到系统安全存储状态，暂时无法保存密码；请检查系统凭据服务后重新打开设置页。'}
                 </p>
               )}
 
@@ -2102,7 +2117,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       value={webdavPasswordInput}
                       onChange={(e) => setWebdavPasswordInput(e.target.value)}
                       placeholder={
-                        cloudSecrets?.hasWebdavPassword ? '已设置，留空保持不变' : '未设置'
+                        cloudSecrets
+                          ? cloudSecrets.hasWebdavPassword ? '已设置，留空保持不变' : '未设置'
+                          : '状态未知'
                       }
                       className="font-mono text-xs"
                       autoComplete="new-password"
@@ -2128,7 +2145,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       value={archivePasswordInput}
                       onChange={(e) => setArchivePasswordInput(e.target.value)}
                       placeholder={
-                        cloudSecrets?.hasArchivePassword ? '已设置，留空保持不变' : '未设置'
+                        cloudSecrets
+                          ? cloudSecrets.hasArchivePassword ? '已设置，留空保持不变' : '未设置'
+                          : '状态未知'
                       }
                       className="font-mono text-xs"
                       autoComplete="new-password"
@@ -2156,6 +2175,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   size="sm"
                   variant="secondary"
                   loading={savingSecrets}
+                  disabled={!cloudSecretsWritable}
                   onClick={handleSaveCloudSecrets}
                 >
                   保存密码
