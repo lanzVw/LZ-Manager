@@ -83,7 +83,9 @@ describe('孤儿清理确认快照与保护期开关（R4 源码接线，非组�
     expect(handler).not.toContain('listPendingTransactions')
     const retry = slice(main, "ipcMain.handle('cloud:retryManualRecovery'", "ipcMain.handle('cloud:getQueueState'")
     expect(retry).toContain('cloudArchiveService.runRecoveryExclusive(async () => {')
-    expect(retry).toContain('await renameWithRetry(tx.backupDir, tx.modDir)')
+    // 还原备份、兄弟路径复验与放弃事务统一收口到 WAL 的幂等回滚，主进程不再自行改相为 swapped
+    expect(retry).toContain('const rolledBack = await rollbackManualTransaction(tx.txId)')
+    expect(retry).not.toContain('renameWithRetry(tx.backupDir, tx.modDir)')
     const reset = slice(settings, 'orphanScanGuard.invalidate()', '}, [activeGame?.id, orphanScanGuard, orphanPlanGuard])')
     expect(reset).toContain('orphanPlanGuard.invalidate()')
     expect(reset).toContain('setCleanupConfirmation(null)')

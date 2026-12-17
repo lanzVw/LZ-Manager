@@ -58,14 +58,13 @@ import {
 } from '../core/cloud-archive-service'
 import { CloudWebDavClient } from '../core/cloud-webdav'
 import {
-  assertSiblingPair,
   completeTransaction,
   listPendingTransactions,
   listQuarantinedWalFiles,
   patchTransaction,
   readTransaction,
   recoverPendingTransactions,
-  renameWithRetry
+  rollbackManualTransaction
 } from '../core/cloud-wal'
 import { CloudSecretStore } from './cloud-secret-store'
 import { CloudGameWatcher } from './cloud-game-watcher'
@@ -1401,17 +1400,26 @@ function setupIpc() {
       const recovered = await cloudArchiveService.runRecoveryExclusive(async () => {
         const tx = readTransaction(payload.txId)
         if (!tx || tx.phase !== 'needs_manual_recovery') return false
-        const modExists = fs.existsSync(toWinLongPath(tx.modDir))
-        const backupExists = fs.existsSync(toWinLongPath(tx.backupDir))
-        // 只有“原目录缺失、备份仍在”才是可自动恢复的现场；其它形态交给人工处理，
-        // 绝不在备份状态不明时动 modDir/backupDir（§4.3.3 绝不删除 backupDir）
-        if (modExists || !backupExists) return false
-        // 复用 WAL 的兄弟路径约束：即使 tx 文件被外部改坏，也不允许 rename/rm 指向任意目录
-        assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
-        await renameWithRetry(tx.backupDir, tx.modDir)
-        await fs.promises.rm(toWinLongPath(tx.stageDir), { recursive: true, force: true }).catch(() => {})
-        patchTransaction(tx.txId, { phase: 'swapped', lastError: undefined })
-        await completeTransaction(tx.txId)
+        if (tx.manifestCommitted) {
+          // 清单已提交，只是此前删除 backup/temp 时遇到占用等瞬时错误：恢复成 swapped 后重试幂等收尾。
+          // 失败时退回 manual 留在界面可重试；若其间崩溃，启动自愈会按 swapped + committed 继续清理。
+          patchTransaction(tx.txId, { phase: 'swapped', lastError: undefined })
+          try {
+            await completeTransaction(tx.txId)
+          } catch (cleanupErr: any) {
+            try {
+              patchTransaction(tx.txId, {
+                phase: 'needs_manual_recovery',
+                lastError: `WAL 收尾清理失败：${cleanupErr?.code || cleanupErr?.message || cleanupErr}`
+              })
+            } catch (_) { /* 保留 swapped + committed，至少下次启动还能重试清理 */ }
+            throw cleanupErr
+          }
+        } else {
+          // 未提交清单的 manual 表示交换未完成、原目录应还原；走 WAL 的幂等回滚并直接放弃事务，绝不伪装成 swapped 触发归档补提交。
+          const rolledBack = await rollbackManualTransaction(tx.txId)
+          if (!rolledBack) return false
+        }
         cloudArchiveService.refreshManualLocks()
         broadcastCloudStateChanged({ gameId: tx.gameId, reason: 'wal_recovered', affectedModIds: [tx.modKey] })
         return true

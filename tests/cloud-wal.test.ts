@@ -17,6 +17,7 @@ import {
   readTransaction,
   recoverPendingTransactions,
   renameWithRetry,
+  rollbackManualTransaction,
   updatePhase
 } from '../src/core/cloud-wal'
 
@@ -217,6 +218,50 @@ describe('cloud-wal 持久化', () => {
 function savePhase(txId: string, phase: Parameters<typeof updatePhase>[1]): void {
   updatePhase(txId, phase)
 }
+
+describe('人工恢复的幂等回滚（绝不把已还原原目录伪装成 swapped）', () => {
+  it('重命名回滚后崩溃留下的 manual WAL 再次重试只清理废料，不进入已交换状态', async () => {
+    const target = makeMod('manual-restored')
+    const tx = beginFor(target, { txId: 'manual-restored', tempArchivePath: path.join(modParent, '.lz_cloud_tmp', 'manual-restored.7z') })
+    fs.mkdirSync(path.dirname(tx.tempArchivePath!), { recursive: true })
+    fs.writeFileSync(tx.tempArchivePath!, 'zip')
+    writeAt(tx.stageDir, 'partial.ini', 'new')
+    savePhase(tx.txId, 'needs_manual_recovery')
+
+    expect(await rollbackManualTransaction(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(walExists(tx.txId)).toBe(false)
+    expect(fs.existsSync(tx.stageDir)).toBe(false)
+    expect(fs.existsSync(tx.tempArchivePath!)).toBe(false)
+    expect(await rollbackManualTransaction(tx.txId)).toBe(false)
+  })
+
+  it('原目录缺失且备份仍在时还原原 Mod，再清理 stage/temp 与 WAL', async () => {
+    const target = makeMod('manual-pending')
+    const tx = beginFor(target, { txId: 'manual-pending', tempArchivePath: path.join(modParent, '.lz_cloud_tmp', 'manual-pending.7z') })
+    fs.mkdirSync(path.dirname(tx.tempArchivePath!), { recursive: true })
+    fs.writeFileSync(tx.tempArchivePath!, 'zip')
+    writeAt(tx.stageDir, 'partial.ini', 'new')
+    fs.renameSync(target, tx.backupDir)
+    savePhase(tx.txId, 'needs_manual_recovery')
+
+    expect(await rollbackManualTransaction(tx.txId)).toBe(true)
+    expect(fs.readFileSync(path.join(target, 'a.ini'), 'utf8')).toBe('old')
+    expect(fs.existsSync(tx.backupDir)).toBe(false)
+    expect(walExists(tx.txId)).toBe(false)
+  })
+
+  it('已提交清单的 manual 清理失败不允许按回滚删除 WAL', async () => {
+    const target = makeMod('manual-committed')
+    const tx = beginFor(target, { txId: 'manual-committed', manifestCommitted: true })
+    fs.mkdirSync(tx.backupDir, { recursive: true })
+    savePhase(tx.txId, 'needs_manual_recovery')
+
+    expect(await rollbackManualTransaction(tx.txId)).toBe(false)
+    expect(walExists(tx.txId)).toBe(true)
+    expect(fs.existsSync(tx.backupDir)).toBe(true)
+  })
+})
 
 describe('T13 崩溃自愈（4 种崩溃态）', () => {
   it.each(['preparing', 'uploading', 'staging'] as const)(

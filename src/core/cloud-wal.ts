@@ -611,6 +611,39 @@ async function recoverOne(
 }
 
 /**
+ * 人工恢复按钮的归档型回滚：只把原目录还原到 modDir，然后放弃该事务。
+ * 还原后的 modDir 是归档前/恢复前的原态，绝不能标成 swapped 交给清单续传，否则会把未归档的 Mod 错误登记为已归档。
+ * 幂等：若 rename(backupDir → modDir) 后、删 WAL 前崩溃，再次调用只清理废料并删除 WAL。
+ */
+export async function rollbackManualTransaction(txId: string, hooks: WalFsHooks = {}): Promise<boolean> {
+  const tx = readTransaction(txId)
+  if (!tx || tx.phase !== 'needs_manual_recovery' || tx.manifestCommitted) return false
+  assertSiblingPair(tx.modDir, tx.stageDir, tx.backupDir)
+  const modExists = dirExists(tx.modDir)
+  const backupExists = dirExists(tx.backupDir)
+  // 两份同时存在或同时缺失都无法证明哪边是原目录；已提交清单的 manual 属于收尾重试，不能走回滚
+  if (modExists === backupExists) return false
+  if (!modExists) {
+    await renameWithRetry(tx.backupDir, tx.modDir, hooks)
+  }
+  // 原始目录已经复位。残余 stage/temp 只是废料；清理失败不能让 WAL 永远停在无法重试的 manual。
+  try {
+    await removePath(tx.stageDir, hooks)
+  } catch (err: any) {
+    console.warn(`[cloud-wal] 人工回滚后清理 stage 失败（WAL 仍可关闭）: ${err?.code || err?.message || err}`)
+  }
+  if (tx.tempArchivePath) {
+    try {
+      await removeTempArchiveFile(tx.tempArchivePath, hooks)
+    } catch (err: any) {
+      console.warn(`[cloud-wal] 人工回滚后清理临时包失败（WAL 仍可关闭）: ${err?.code || err?.message || err}`)
+    }
+  }
+  deleteWal(txId)
+  return true
+}
+
+/**
  * 启动自愈入口：纯 WAL 驱动，返回已恢复、待清单补提交与人工恢复清单。
  * 单个事务的意外异常会转成人工项并保留 WAL，不会中断其它事务。
  */
