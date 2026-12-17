@@ -1363,51 +1363,7 @@ test('M5G3 G3 完整复跑：启用态普通 Mod 规范停用→阶段文案→�
 
     // 详情页云端面板投影
     log('[G3OK:detail] 打开详情页核对云端面板')
-    // 真实上游完成归档后，先只读测量详情加载涉及的 IPC 耗时并采集渲染层错误，不改变待测 UI 流程。
-    const detailConsole: string[] = []
-    win.on('console', (m) => detailConsole.push(`[${m.type()}] ${m.text()}`.slice(0, 500)))
-    win.on('pageerror', (e) => detailConsole.push(`[pageerror] ${String(e?.message || e)}`.slice(0, 500)))
-    const detailProbe = await win.evaluate(async ({ fullPath, char }) => {
-      const lz = (window as any).lz
-      const timed = async (fn: () => Promise<any>) => {
-        const t0 = performance.now()
-        let timer: any
-        try {
-          const winner: any = await Promise.race([
-            Promise.resolve().then(fn).then((v) => ({ state: 'resolved', v })),
-            new Promise((resolve) => { timer = setTimeout(() => resolve({ state: 'timeout' }), 35_000) })
-          ])
-          clearTimeout(timer)
-          const elapsedMs = Math.round(performance.now() - t0)
-          if (winner.state !== 'resolved') return { state: winner.state, elapsedMs }
-          const v = winner.v
-          if (Array.isArray(v)) return { state: 'resolved', elapsedMs, arrayLen: v.length }
-          if (v && typeof v === 'object') {
-            const out: any = { state: 'resolved', elapsedMs, keys: Object.keys(v).slice(0, 12) }
-            for (const k of ['ok', 'success', 'enabled', 'name', 'characterName', 'cloudStatus', 'error', 'code', 'message']) if (k in v) out[k] = typeof v[k] === 'string' ? String(v[k]).slice(0, 160) : v[k]
-            if (v.data && typeof v.data === 'object') for (const k of ['ok', 'error', 'code', 'message']) if (k in v.data) out['data.' + k] = typeof v.data[k] === 'string' ? String(v.data[k]).slice(0, 160) : v.data[k]
-            return out
-          }
-          return { state: 'resolved', elapsedMs, value: typeof v === 'string' ? v.slice(0, 120) : v }
-        } catch (e: any) {
-          clearTimeout(timer)
-          return { state: 'rejected', elapsedMs: Math.round(performance.now() - t0), error: String(e?.message || e).slice(0, 240) }
-        }
-      }
-      const probes: Record<string, any> = {}
-      await Promise.all([
-        timed(() => lz.getModDetails(fullPath)).then((r) => { probes.getModDetails = r }),
-        timed(() => lz.getAppearanceSections(char)).then((r) => { probes.getAppearanceSections = r }),
-        timed(() => lz.detectConflicts(char)).then((r) => { probes.detectConflicts = r })
-      ])
-      return probes
-    }, { fullPath: okDisabledDir, char: CHAR })
-    log(`[G3OK:detailProbe] ${JSON.stringify(detailProbe)}`)
-    try {
-      await openModDetailFromList(win, okName)
-    } finally {
-      log(`[G3OK:detailConsole] ${JSON.stringify(detailConsole)}`)
-    }
+    // 排查阶段曾直接探测 IPC 并常驻 console 监听；会预热共享引擎并收集日志，正式门禁不保留。
     await expect(win.getByText('已归档', { exact: true }).first()).toBeVisible({ timeout: 15_000 })
     const okPanel = normalize(
       await win
