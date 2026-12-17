@@ -701,7 +701,7 @@ export class CloudArchiveService {
     this.manualLocks = next
     const pendingIds = new Set(pending.map((tx) => tx.txId))
     for (const [txId, notice] of this.manualNotices) {
-      const tx = readTransaction(txId)
+      const tx = this.wal.readTransaction(txId)
       // WAL 已删除、已成功改写为 manual 或仅剩活动任务自己的旧快照时，不再把内存告警当作孤立人工项展示。
       if (!pendingIds.has(txId) || !tx || tx.phase === 'needs_manual_recovery' || activeTaskIds.has(txId)) {
         this.manualNotices.delete(txId)
@@ -714,7 +714,7 @@ export class CloudArchiveService {
   /** 启动自愈中无法把 manual 状态写回 WAL 的项只能暂存内存，必须与落盘项一起提供给界面。 */
   private rememberManualNotices(items: WalRecoveryItem[]): void {
     for (const item of items) {
-      const tx = readTransaction(item.txId)
+      const tx = this.wal.readTransaction(item.txId)
       if (!tx || tx.phase === 'needs_manual_recovery') {
         this.manualNotices.delete(item.txId)
       } else {
@@ -727,7 +727,7 @@ export class CloudArchiveService {
   public persistManualNotice(txId: string): boolean {
     const notice = this.manualNotices.get(txId)
     if (!notice) return false
-    patchTransaction(txId, { phase: 'needs_manual_recovery', lastError: notice.lastError })
+    this.wal.patchTransaction(txId, { phase: 'needs_manual_recovery', lastError: notice.lastError })
     return true
   }
 
@@ -748,7 +748,7 @@ export class CloudArchiveService {
     const seen = new Set(items.map((item) => item.txId))
     for (const notice of this.manualNotices.values()) {
       if (seen.has(notice.txId)) continue
-      const tx = readTransaction(notice.txId)
+      const tx = this.wal.readTransaction(notice.txId)
       if (!tx || tx.phase === 'needs_manual_recovery') continue
       if (tx.modDir !== notice.modDir || tx.backupDir !== notice.backupDir) continue
       items.push({ ...notice })
