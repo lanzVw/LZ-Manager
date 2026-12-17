@@ -347,6 +347,422 @@ async function scanOrphans(win: Page): Promise<any> {
   }
 }
 
+function readDiskGamesHidden(): {
+  ok: boolean
+  hidden: Record<string, boolean | null>
+  error?: string
+} {
+  try {
+    const c = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'))
+    const games: any[] = Array.isArray(c?.games) ? c.games : []
+    const hidden: Record<string, boolean | null> = {}
+    for (const g of games) {
+      if (!g || typeof g.id !== 'string') continue
+      // null 明确表示字段缺失/非布尔，不能用默认 false 冒充原值
+      hidden[g.id] = typeof g.hidden === 'boolean' ? g.hidden : null
+    }
+    return { ok: true, hidden }
+  } catch (err) {
+    return { ok: false, hidden: {}, error: String(err) }
+  }
+}
+
+function hiddenMapKey(map: Record<string, boolean | null>): string {
+  return JSON.stringify(
+    Object.keys(map)
+      .sort()
+      .map((k) => [k, map[k]])
+  )
+}
+
+// 退出确认后按初始磁盘原值精确恢复字段形态：原缺失(null)则删除 hidden 字段，
+// 原布尔则写回；只改 games[].hidden，不触碰其它已恢复字段/秘密，原子替换并回读。
+function restoreDiskGamesHiddenExact(original: Record<string, boolean | null>): {
+  ok: boolean
+  hidden?: Record<string, boolean | null>
+  error?: string
+} {
+  const tmpPath = `${CONFIG_PATH}.m5gui2-hidden-restore.tmp`
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'))
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.games)) {
+      return { ok: false, error: 'config.json games 非数组' }
+    }
+    for (const g of raw.games) {
+      if (!g || typeof g.id !== 'string' || !(g.id in original)) continue
+      const value = original[g.id]
+      if (value === null) delete g.hidden
+      else g.hidden = value
+    }
+    fs.writeFileSync(tmpPath, JSON.stringify(raw, null, 2), 'utf8')
+    fs.renameSync(tmpPath, CONFIG_PATH)
+    const afterRaw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'))
+    if (JSON.stringify(afterRaw) !== JSON.stringify(raw)) {
+      return { ok: false, error: '原子写回读内容与写入不一致' }
+    }
+    const hiddenAfter = readDiskGamesHidden()
+    if (!hiddenAfter.ok) return { ok: false, error: hiddenAfter.error }
+    if (hiddenMapKey(hiddenAfter.hidden) !== hiddenMapKey(original)) {
+      return {
+        ok: false,
+        hidden: hiddenAfter.hidden,
+        error: 'hidden 回读与初始磁盘原值不一致'
+      }
+    }
+    return { ok: true, hidden: hiddenAfter.hidden }
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true })
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: String(err) }
+  }
+}
+
+function sha256Text(text: string): string {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex').toUpperCase()
+}
+
+function hashManifestEntries(
+  entries: Record<string, { archiveId: string; deleted: boolean }>
+): string {
+  const rows = Object.keys(entries)
+    .sort()
+    .map((k) => [k, entries[k].archiveId, entries[k].deleted])
+  return sha256Text(JSON.stringify(rows))
+}
+
+function hashIdSet(ids: Iterable<string>): string {
+  return sha256Text(JSON.stringify([...new Set(ids)].sort()))
+}
+
+function isValidArchiveId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
+}
+
+interface BaselineManifestSnapshot {
+  entries: Record<string, { archiveId: string; deleted: boolean }>
+  allArchiveIds: Set<string>
+  activeArchiveIds: Set<string>
+  hash: string
+  activeHash: string
+  revision: number | null
+}
+
+// 专用测试根在首次归档提交前没有只读 IPC 可拿远端 manifest（本地缓存还是原始根快照）。
+// commitManifestAtomic 会把合并后的完整测试根 manifest 写入本地缓存，因此首次提交后用
+// “完整缓存扣除本轮唯一 M5GUI_<runTag>_ 前缀”还原初始测试根基线；不打印基线真实键名。
+function captureBaselineManifestFromCache(
+  ownPrefix: string,
+  triggerModName: string,
+  triggerArchiveId: string
+): BaselineManifestSnapshot | null {
+  const triggerEntry = manifestEntryOf(triggerModName)
+  if (!triggerEntry || triggerEntry.archiveId !== triggerArchiveId) return null
+  let raw: any
+  try {
+    raw = readManifestCache()
+  } catch {
+    return null
+  }
+  const entriesRaw = raw?.entries
+  if (!entriesRaw || typeof entriesRaw !== 'object') return null
+  const ownKeyPrefix = `${CHAR}::${ownPrefix}`
+  const entries: Record<string, { archiveId: string; deleted: boolean }> = {}
+  for (const [key, e] of Object.entries(entriesRaw)) {
+    if (key.startsWith(ownKeyPrefix)) continue
+    const ee = e as any
+    entries[key] = {
+      archiveId: typeof ee?.archiveId === 'string' ? ee.archiveId : '',
+      deleted: ee?.deleted === true
+    }
+  }
+  const allArchiveIds = new Set<string>()
+  const activeArchiveIds = new Set<string>()
+  for (const e of Object.values(entries)) {
+    if (e.archiveId) allArchiveIds.add(e.archiveId)
+    if (e.archiveId && !e.deleted) activeArchiveIds.add(e.archiveId)
+  }
+  return {
+    entries,
+    allArchiveIds,
+    activeArchiveIds,
+    hash: hashManifestEntries(entries),
+    activeHash: hashIdSet(activeArchiveIds),
+    revision: typeof raw?.revision === 'number' ? raw.revision : null
+  }
+}
+
+interface OwnWalEvidence {
+  file: string
+  txId: string
+  modKey: string
+  archiveId: string
+}
+
+function scanOwnArchiveWalTransactions(ownModKeys: Set<string>): OwnWalEvidence[] {
+  const out: OwnWalEvidence[] = []
+  if (!fs.existsSync(WAL_DIR)) return out
+  for (const name of fs.readdirSync(WAL_DIR)) {
+    const m = /^tx-([A-Za-z0-9_-]{1,128})\.json$/.exec(name)
+    if (!m) continue
+    const file = path.join(WAL_DIR, name)
+    try {
+      const tx = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!tx || typeof tx !== 'object') continue
+      if (tx.txId !== m[1] || tx.gameId !== GAME_ID || tx.type !== 'archive') continue
+      if (typeof tx.modKey !== 'string' || !ownModKeys.has(tx.modKey)) continue
+      if (!isValidArchiveId(tx.archiveId)) continue
+      out.push({ file, txId: m[1], modKey: tx.modKey, archiveId: tx.archiveId })
+    } catch {
+      /* 非本轮或损坏 WAL 不参与定位；清理时只按自有 txId/modKey 白名单处理 */
+    }
+  }
+  return out
+}
+
+// 产品 CloudTaskState / cloud:progress 不暴露 archiveId；本地 meta 到 staging 才落盘，
+// WAL 在 finalizing 才写入。测试侧只从本轮唯一合成前缀的白名单键/任务定位 archiveId，
+// 并排除基线既有 archiveId，绝不认领真实条目或未知文件。
+function discoverOwnArchiveIdsForMod(
+  modName: string,
+  ownPrefix: string,
+  ownModNames: readonly string[],
+  knownArchiveIds: Record<string, string>,
+  baseline: BaselineManifestSnapshot | null
+): Map<string, string[]> {
+  const found = new Map<string, string[]>()
+  const add = (value: unknown, source: string): void => {
+    if (!isValidArchiveId(value)) return
+    const id = String(value)
+    if (baseline && baseline.allArchiveIds.has(id)) return
+    const sources = found.get(id) || []
+    if (!sources.includes(source)) sources.push(source)
+    found.set(id, sources)
+  }
+  if (!ownModNames.includes(modName) || !modName.startsWith(ownPrefix)) return found
+  const modKey = `${CHAR}::${modName}`
+  if (knownArchiveIds[modName]) add(knownArchiveIds[modName], 'archiveIds')
+  for (const dirName of [`DISABLED_${modName}`, modName]) {
+    const meta = readModJson(path.join(CHAR_DIR, dirName))?.cloudArchive
+    if (meta?.status === 'archived') add(meta.archiveId, `meta:${dirName}`)
+  }
+  for (const wal of scanOwnArchiveWalTransactions(new Set([modKey]))) {
+    add(wal.archiveId, `wal:${wal.txId}`)
+    const stageMeta = readModJson(path.join(CHAR_DIR, `.__lzt_stage_${wal.txId}`))?.cloudArchive
+    if (stageMeta?.status === 'archived') add(stageMeta.archiveId, `stageMeta:${wal.txId}`)
+  }
+  try {
+    const entry = manifestEntryOf(modName)
+    if (entry && entry.modKey === modKey && entry.folderName === modName) {
+      add(entry.archiveId, 'manifest')
+    }
+  } catch {
+    /* manifest 缓存不可读时仍可依赖 meta/WAL 定位 */
+  }
+  if (baseline) {
+    try {
+      const raw = readManifestCache()
+      const ownKeyPrefix = `${CHAR}::${ownPrefix}`
+      for (const [key, e] of Object.entries(raw?.entries || {})) {
+        if (!key.startsWith(ownKeyPrefix)) continue
+        const name = key.slice(`${CHAR}::`.length)
+        if (!ownModNames.includes(name)) continue
+        const id = (e as any)?.archiveId
+        if (typeof id === 'string' && !baseline.allArchiveIds.has(id)) {
+          add(id, 'manifest-baseline-diff')
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return found
+}
+
+// 产品 cloud:deleteRemoteArchive 只从远端 manifest 条目或 modDir 骨架读取 archiveId；
+// wal:/stageMeta: 定位只能用于诊断/基线集合，不能触发 IPC 删除或冒称已清理。
+function isIpcDeletableArchiveIdSource(source: string): boolean {
+  return (
+    source === 'archiveIds' ||
+    source === 'manifest' ||
+    source === 'manifest-baseline-diff' ||
+    source.startsWith('meta:')
+  )
+}
+
+function hasIpcDeletableArchiveIdEvidence(discovered: Map<string, string[]>): boolean {
+  for (const sources of discovered.values()) {
+    if (sources.some(isIpcDeletableArchiveIdSource)) return true
+  }
+  return false
+}
+
+function verifyTestRootManifestCleanup(
+  ownPrefix: string,
+  ownModNames: readonly string[],
+  ownArchiveIds: Set<string>,
+  baseline: BaselineManifestSnapshot | null,
+  baselineRequired: boolean
+): { issues: string[]; summary: string } {
+  const issues: string[] = []
+  let raw: any
+  try {
+    raw = readManifestCache()
+  } catch (err) {
+    return { issues: [`读取 manifest 缓存失败: ${String(err).slice(0, 200)}`], summary: '' }
+  }
+  const entriesRaw = raw?.entries
+  if (!entriesRaw || typeof entriesRaw !== 'object') {
+    return { issues: ['manifest 缓存 entries 非法'], summary: '' }
+  }
+  const allEntries: Record<string, { archiveId: string; deleted: boolean }> = {}
+  for (const [key, e] of Object.entries(entriesRaw)) {
+    const ee = e as any
+    allEntries[key] = {
+      archiveId: typeof ee?.archiveId === 'string' ? ee.archiveId : '',
+      deleted: ee?.deleted === true
+    }
+  }
+  const ownKeyPrefix = `${CHAR}::${ownPrefix}`
+  const ownActive: string[] = []
+  const ownTombstones: string[] = []
+  const unknownOwn: string[] = []
+  const nonOwn: Record<string, { archiveId: string; deleted: boolean }> = {}
+  for (const [key, e] of Object.entries(allEntries)) {
+    if (key.startsWith(ownKeyPrefix)) {
+      const modName = key.slice(`${CHAR}::`.length)
+      if (!ownModNames.includes(modName)) {
+        unknownOwn.push(modName)
+        continue
+      }
+      if (e.deleted) {
+        ownTombstones.push(modName)
+        if (!ownArchiveIds.has(e.archiveId)) {
+          issues.push(`本轮墓碑 archiveId 不在本轮已定位集合: ${modName}`)
+        }
+      } else {
+        ownActive.push(modName)
+      }
+    } else {
+      nonOwn[key] = e
+    }
+  }
+  if (unknownOwn.length > 0) {
+    issues.push(`清理后发现未知本轮前缀 manifest 键: ${JSON.stringify(unknownOwn)}`)
+  }
+  // deleteRemoteArchive 只写软删除墓碑（deleted=true），产品不会物理移除 manifest 键；
+  // 因此断言“本轮活跃键为 0 且本轮键全部是已定位本轮的墓碑”，而不是要求键彻底消失。
+  if (ownActive.length > 0) {
+    issues.push(`清理后仍有本轮活跃 manifest 键: ${JSON.stringify(ownActive)}`)
+  }
+  const activeNow = new Set<string>()
+  for (const e of Object.values(allEntries)) {
+    if (!e.deleted && e.archiveId) activeNow.add(e.archiveId)
+  }
+  const nonOwnHashNow = hashManifestEntries(nonOwn)
+  const activeHashNow = hashIdSet(activeNow)
+  const summary = `ownActive=${ownActive.length} ownTombstones=${ownTombstones.length} nonOwnEntries=${Object.keys(nonOwn).length} activeIds=${activeNow.size} entriesHash=${nonOwnHashNow} activeIdsHash=${activeHashNow}`
+  if (baseline) {
+    const baselineKeys = new Set(Object.keys(baseline.entries))
+    const currentKeys = new Set(Object.keys(nonOwn))
+    const addedKeys = [...currentKeys].filter((k) => !baselineKeys.has(k))
+    const removedKeys = [...baselineKeys].filter((k) => !currentKeys.has(k))
+    const changedKeys = [...currentKeys].filter(
+      (k) =>
+        baselineKeys.has(k) &&
+        (nonOwn[k].archiveId !== baseline.entries[k].archiveId ||
+          nonOwn[k].deleted !== baseline.entries[k].deleted)
+    )
+    if (addedKeys.length > 0 || removedKeys.length > 0 || changedKeys.length > 0 || nonOwnHashNow !== baseline.hash) {
+      issues.push(
+        `非本轮 manifest 条目与基线不一致: added=${addedKeys.length} removed=${removedKeys.length} changed=${changedKeys.length} baselineEntries=${baselineKeys.size} currentEntries=${currentKeys.size} baselineHash=${baseline.hash} currentHash=${nonOwnHashNow}`
+      )
+    }
+    const addedIds = [...activeNow].filter((id) => !baseline.activeArchiveIds.has(id))
+    const missingIds = [...baseline.activeArchiveIds].filter((id) => !activeNow.has(id))
+    if (addedIds.length > 0 || missingIds.length > 0 || activeHashNow !== baseline.activeHash) {
+      issues.push(
+        `活跃 archiveId 集合未回到基线: baselineCount=${baseline.activeArchiveIds.size} currentCount=${activeNow.size} added=${addedIds.length} missing=${missingIds.length} baselineHash=${baseline.activeHash} currentHash=${activeHashNow}`
+      )
+    }
+    for (const id of ownArchiveIds) {
+      if (baseline.allArchiveIds.has(id)) {
+        issues.push(`本轮自有 archiveId 与基线既有 archiveId 冲突: idHash=${sha256Text(id).slice(0, 16)}`)
+      }
+    }
+  } else if (baselineRequired) {
+    issues.push('测试根 manifest 基线 archiveId 集合未捕获，无法校验非本轮条目/活跃 archiveId 集合回归')
+  }
+  return { issues, summary }
+}
+
+async function readRemoteBasePathViaIpc(
+  win: Page
+): Promise<{ ok: boolean; remoteBasePath?: string; error?: string }> {
+  try {
+    const r = await win.evaluate(async () => {
+      const cfg = await (window as any).lz.getConfig()
+      const ca = cfg?.cloudArchive || {}
+      return { remoteBasePath: ca.remoteBasePath }
+    })
+    if (typeof r?.remoteBasePath !== 'string') return { ok: false, error: 'remoteBasePath 非字符串' }
+    return { ok: true, remoteBasePath: r.remoteBasePath }
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || err).slice(0, 200) }
+  }
+}
+
+async function confirmTestRootBeforeOwnRemoteCleanup(
+  win: Page,
+  tag: string,
+  cleanupIssues: string[]
+): Promise<boolean> {
+  const guard = await readRemoteBasePathViaIpc(win)
+  log(
+    `[root-guard] ${tag} 回读 remoteBasePath=${guard.ok ? guard.remoteBasePath : `(失败: ${guard.error})`}`
+  )
+  if (!guard.ok || guard.remoteBasePath !== NEW_REMOTE_BASE) {
+    const detail = guard.ok ? `当前=${String(guard.remoteBasePath)}` : `回读失败=${guard.error}`
+    const msg = `${tag} 远端清理前重新确认 remoteBasePath 非专用测试根 ${NEW_REMOTE_BASE}，立即停止清理: ${detail}`
+    cleanupIssues.push(msg)
+    log(`[root-guard] ${msg}`)
+    return false
+  }
+  return true
+}
+
+async function deleteOwnRemoteArchiveViaIpc(
+  win: Page,
+  modName: string,
+  deleteLocalSkeleton: boolean
+): Promise<{
+  ok: boolean
+  code?: string
+  data?: { deleted?: boolean; manifestEntryFound?: boolean; localDeleted?: boolean }
+}> {
+  return win.evaluate(
+    async ({ modId, del }) => {
+      const rr = await (window as any).lz.cloud.deleteRemoteArchive({
+        gameId: 'zzz',
+        modId,
+        deleteLocalSkeleton: del
+      })
+      if (!rr?.ok) return { ok: false, code: rr?.code }
+      return {
+        ok: true,
+        data: {
+          deleted: rr.data?.deleted === true,
+          manifestEntryFound: rr.data?.manifestEntryFound === true,
+          localDeleted: rr.data?.localDeleted
+        }
+      }
+    },
+    { modId: `${CHAR}::${modName}`, del: deleteLocalSkeleton }
+  )
+}
+
 interface QueueTask {
   taskId: string
   modId: string
@@ -850,7 +1266,12 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
   ])
   const remoteDeletedNames = new Set<string>()
   const archiveIds: Record<string, string> = {}
+  const ownArchiveIdSet = new Set<string>()
+  const ownArchiveTaskIds = new Set<string>()
   const cleanupIssues: string[] = []
+  let baselineManifest: BaselineManifestSnapshot | null = null
+  let baselinePreExistingNote = ''
+  let archiveAttempted = false
 
   let app: ElectronApplication | null = null
   let win: Page | null = null
@@ -861,7 +1282,10 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
   let testRootPatchConfirmed = false
   // 用户本机运行 Endfield.exe 时，真实切到该游戏前台会走 auto-focus 合法切走 activeGameId；
   // 测试期间经受支持的 config:updateGame(hidden) 临时把非 zzz 游戏移出焦点匹配，finally 恢复原值。
-  let origGameHidden: Record<string, boolean> | null = null
+  let origGameHidden: Record<string, boolean | null> | null = null
+  let origDiskGameHidden: Record<string, boolean | null> | null = null
+  let origDiskHiddenReadError = ''
+  let ownAppExitConfirmed = false
   let baselineScanCount: number | null = null
   let baselineOrphanCount: number | null = null
   let origPresetsRaw: Buffer | null = null
@@ -1108,6 +1532,16 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
     )
 
     // ================= 步骤 2：启动 Electron =================
+    // R15③：在启动应用与任何配置/激活变更之前，先只读记录磁盘初始 games[].hidden 原形。
+    const diskHiddenBefore = readDiskGamesHidden()
+    origDiskGameHidden = diskHiddenBefore.ok ? diskHiddenBefore.hidden : null
+    if (!diskHiddenBefore.ok) {
+      origDiskHiddenReadError = diskHiddenBefore.error || '未知错误'
+      cleanupIssues.push(`读取初始磁盘 games[].hidden 失败: ${diskHiddenBefore.error}`)
+    }
+    log(
+      `[launch] 启动前初始磁盘 config.json games[].hidden: ${JSON.stringify(diskHiddenBefore.hidden)} 读取成功=${diskHiddenBefore.ok}${diskHiddenBefore.error ? ` error=${diskHiddenBefore.error}` : ''}`
+    )
     log('[launch] 启动 Electron（worktree 构建产物）')
     app = await electron.launch({
       executablePath: electronExe,
@@ -1128,6 +1562,24 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
     log(`[launch] 主窗口: url=${win.url()} title=${await win.title()}`)
     await expect(win.getByRole('tab', { name: '角色库', exact: true })).toBeVisible({ timeout: 20_000 })
 
+    // R15③：在首次任何激活/配置变更前只读捕获 IPC games[].hidden（磁盘原形已在启动前记录）；
+    // 不能用默认值补齐，缺失/非布尔记为 null；原缺失字段待应用退出后按磁盘原形删除恢复。
+    origGameHidden = (await win.evaluate(async () => {
+      const cfg = await (window as any).lz.getConfig()
+      const games: any[] = Array.isArray(cfg?.games) ? cfg.games : []
+      const hidden: Record<string, boolean | null> = {}
+      for (const g of games) {
+        if (!g || typeof g.id !== 'string') continue
+        hidden[g.id] = typeof g.hidden === 'boolean' ? g.hidden : null
+      }
+      return hidden
+    })) as Record<string, boolean | null>
+    log(
+      `[launch] 修改前原始 games[].hidden（IPC，首次激活/配置变更前）: ${JSON.stringify(origGameHidden)}；启动前磁盘 config.json: ${JSON.stringify(origDiskGameHidden)} 读取成功=${origDiskGameHidden !== null}${origDiskHiddenReadError ? ` error=${origDiskHiddenReadError}` : ''}`
+    )
+    expect(origGameHidden, '应在修改 hidden 前成功捕获 IPC 原值').not.toBeNull()
+    expect(Object.keys(origGameHidden || {}).length, '应捕获到 games 的 hidden 原值').toBeGreaterThan(0)
+
     // Endfield.exe 运行时 game-focus 的 auto-switch 可能在启动瞬间把 activeGameId 持久化为 endfield；
     // 本门禁固定测 zzz，显式经 applyActiveGame 切回（与 U7 状态回位同一路径），finally 恢复为该原值。
     const activateRes = await win.evaluate(async () => (window as any).lz.setActiveGame('zzz'))
@@ -1138,8 +1590,6 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       const lz = (window as any).lz
       const cfg = await lz.getConfig()
       const games: any[] = Array.isArray(cfg?.games) ? cfg.games : []
-      const origHidden: Record<string, boolean> = {}
-      for (const g of games) origHidden[g.id] = g.hidden === true
       const changed: string[] = []
       const failed: string[] = []
       for (const g of games) {
@@ -1155,7 +1605,6 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       const sg = await lz.setActiveGame('zzz')
       const after = await lz.getConfig()
       return {
-        origHidden,
         changed,
         failed,
         setActive: sg?.success === true,
@@ -1163,7 +1612,6 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
         hiddenAfter: Object.fromEntries((after?.games || []).map((g: any) => [g.id, g.hidden === true]))
       }
     })
-    origGameHidden = isolation.origHidden as Record<string, boolean>
     log(
       `[launch] 焦点隔离（仅测试期间）: 临时隐藏=${JSON.stringify(isolation.changed)} 失败=${JSON.stringify(isolation.failed)} 隐藏后 activeGameId=${isolation.activeGameId}`
     )
@@ -1352,8 +1800,15 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
     const expectedOrphanBaseline = Number(baselineScan.orphanCount || 0)
     baselineScanCount = baselineScan.scannedCount
     baselineOrphanCount = expectedOrphanBaseline
+    // 产品 CloudTaskState / cloud:progress 不暴露 archiveId，meta 到 staging、WAL 到 finalizing 才落盘；
+    // 测试侧只按本轮唯一 M5GUI_<runTag>_ 前缀白名单记录自有 archiveId 与基线差集，
+    // 上传后尚未落 WAL 即中断的未知 blob 无安全白名单可删，只能由基线集合/计数差异报告 cleanupIssue。
+    log(
+      '[archiveId] 产品任务态/进度事件不暴露 archiveId，孤儿扫描 IPC 也只返回计数不返回 blob archiveId；测试侧按本轮前缀白名单记录 WAL/meta/manifest 自有 archiveId，并以 manifest 活跃 archiveId 集合 + scannedCount/orphanCount 共同核对；未落盘前中断的未知 blob 无安全白名单可删，仅以基线差异报告 cleanupIssue'
+    )
 
     for (const modName of archiveNames) {
+      archiveAttempted = true
       const modId = `${CHAR}::${modName}`
       await archiveModViaIpc(win, modId, `archive:${modName}`, ownTaskIds)
       // 等待骨架落盘
@@ -1376,6 +1831,22 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       expect(meta.archiveSize).toBeGreaterThan(0)
       expect(meta.unpackedSize).toBeGreaterThan(0)
       archiveIds[modName] = meta.archiveId
+      if (isValidArchiveId(meta.archiveId)) ownArchiveIdSet.add(meta.archiveId)
+      if (!baselineManifest) {
+        const captured = captureBaselineManifestFromCache(prefix, modName, meta.archiveId)
+        if (captured) {
+          baselineManifest = captured
+          const baselineReferencedByScan =
+            Number(baselineScan.scannedCount || 0) - Number(baselineScan.orphanCount || 0)
+          log(
+            `[baseline] 专用测试根 manifest 基线（首次提交后完整缓存扣除本轮前缀，避免误用切换前原始根缓存）: revision=${captured.revision} entries=${Object.keys(captured.entries).length} archiveIds=${captured.allArchiveIds.size} activeArchiveIds=${captured.activeArchiveIds.size} entriesHash=${captured.hash} activeIdsHash=${captured.activeHash}`
+          )
+          if (captured.activeArchiveIds.size !== baselineReferencedByScan) {
+            baselinePreExistingNote = `基线既有差异（非本轮，显式记录）：blob 扫描非孤儿数=${baselineReferencedByScan} 与 manifest 活跃 archiveId 数=${captured.activeArchiveIds.size} 不一致，按原样作为基线`
+            log(`[baseline] ${baselinePreExistingNote}`)
+          }
+        }
+      }
       const skeletonSnap = snapshotDir(skeletonDir)
       const hasPayload = ['mod.ini', 'texture.dds', 'sub/data.bin'].some((rel) => rel in skeletonSnap)
       log(
@@ -1383,6 +1854,9 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       )
       expect(hasPayload, '归档后本地骨架不应保留业务 payload').toBe(false)
       expect(resolveModDir(CHAR_DIR, modName).disabled, '归档后骨架应在 DISABLED_ 目录').toBe(true)
+    }
+    if (!baselineManifest) {
+      cleanupIssues.push('归档完成后仍未捕获专用测试根 manifest 基线 archiveId 集合')
     }
     const afterArchiveScan = await scanOrphans(win)
     log(`[orphan] 归档 5 个合成 Mod 后 dryRun: ${JSON.stringify(afterArchiveScan)}`)
@@ -1902,22 +2376,13 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
 
     // 清理自己的 g11fail 远端归档与本地骨架（仅本次合成归档）
     log('[G11:fail] 恢复配置后清理自己的 g11fail 归档（deleteRemoteArchive deleteLocalSkeleton=true）')
-    const cleanupG11fail = await win.evaluate(async ({ modId }) => {
-      const r = await (window as any).lz.cloud.deleteRemoteArchive({
-        gameId: 'zzz',
-        modId,
-        deleteLocalSkeleton: true
-      })
-      if (!r?.ok) return r
-      return {
-        ok: true,
-        data: {
-          deleted: r.data.deleted,
-          manifestEntryFound: r.data.manifestEntryFound,
-          localDeleted: r.data.localDeleted
-        }
-      }
-    }, { modId: `${CHAR}::${names.g11fail}` })
+    // R15①：每次清理自有远端前独立回读配置，确认仍指向专用测试根；确认失败绝不发删除请求。
+    let cleanupG11fail: any = { ok: false, code: 'TEST_ROOT_NOT_CONFIRMED' }
+    if (
+      await confirmTestRootBeforeOwnRemoteCleanup(win, 'cleanup:g11fail', cleanupIssues)
+    ) {
+      cleanupG11fail = await deleteOwnRemoteArchiveViaIpc(win, names.g11fail, true)
+    }
     log(`[G11:fail] g11fail 清理结果: ${JSON.stringify(cleanupG11fail)}`)
     expect(cleanupG11fail?.ok, '恢复配置后删除 g11fail 归档应成功').toBe(true)
     expect(cleanupG11fail.data.deleted).toBe(true)
@@ -1940,23 +2405,57 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
 
     // ================= 收尾清理本次远端合成归档（保持远端根无本轮残留 blob） =================
     log('[cleanup-own-remote] 删除本轮其余自己新归档的合成远端条目: g10local、g6ok（仅远端，本地目录由 finally 清理）')
+    let ownRemoteAborted = false
     for (const modName of [names.g10local, names.g6ok]) {
-      const r = await win.evaluate(async ({ modId }) => {
-        const res = await (window as any).lz.cloud.deleteRemoteArchive({
-          gameId: 'zzz',
-          modId,
-          deleteLocalSkeleton: false
-        })
-        if (!res?.ok) return res
-        return {
-          ok: true,
-          data: {
-            deleted: res.data.deleted,
-            manifestEntryFound: res.data.manifestEntryFound,
-            localDeleted: res.data.localDeleted
-          }
+      // R15①：每次 deleteRemoteArchive 前独立回读配置，不能沿用循环开始或上一次的确认。
+      if (
+        !(await confirmTestRootBeforeOwnRemoteCleanup(
+          win,
+          `cleanup-own-remote:${modName}`,
+          cleanupIssues
+        ))
+      ) {
+        ownRemoteAborted = true
+        break
+      }
+      const discovered = discoverOwnArchiveIdsForMod(
+        modName,
+        prefix,
+        archiveNames,
+        archiveIds,
+        baselineManifest
+      )
+      for (const [id, sources] of discovered) {
+        const isNew = !ownArchiveIdSet.has(id)
+        ownArchiveIdSet.add(id)
+        if (isNew) {
+          log(`[cleanup-own-remote] ${modName} 定位 archiveId=${id} 来源=${sources.join(',')}`)
         }
-      }, { modId: `${CHAR}::${modName}` })
+      }
+      let manifestEntryKnown = false
+      try {
+        manifestEntryKnown = Boolean(manifestEntryOf(modName)?.archiveId)
+      } catch {
+        manifestEntryKnown = false
+      }
+      const ipcDeletable =
+        Boolean(archiveIds[modName]) ||
+        manifestEntryKnown ||
+        hasIpcDeletableArchiveIdEvidence(discovered)
+      if (!ipcDeletable) {
+        const sourceList = [...new Set([...discovered.values()].flat())]
+        if (discovered.size > 0) {
+          log(
+            `[cleanup-own-remote] ${modName} 仅由 WAL/stageMeta 定位 archiveId（来源=${JSON.stringify(sourceList)}），产品 IPC 只从 manifest/modDir 骨架取 archiveId，IPC 不可删除；跳过删除调用，待基线 scannedCount/orphanCount 差异报残留`
+          )
+        } else {
+          log(
+            `[cleanup-own-remote] ${modName} 未定位到本轮可经 IPC 删除的 archiveId/manifest 条目，跳过删除调用，待基线差异报残留`
+          )
+        }
+        continue
+      }
+      const r = await deleteOwnRemoteArchiveViaIpc(win, modName, false)
       log(`[cleanup-own-remote] ${modName}: ${JSON.stringify(r)}`)
       if (r?.ok && r.data?.deleted) {
         remoteDeletedNames.add(modName)
@@ -1964,8 +2463,51 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
         cleanupIssues.push(`清理自有远端归档失败 ${modName}: ${JSON.stringify(r)}`)
       }
     }
+    if (ownRemoteAborted) {
+      log('[cleanup-own-remote] 根路径校验失败，已立即停止清理并跳过后续远端核对')
+      throw new Error('清理自有远端归档前根路径校验失败，已停止以避免误写原始根')
+    }
+    if (
+      !(await confirmTestRootBeforeOwnRemoteCleanup(
+        win,
+        'cleanup-own-remote:baseline',
+        cleanupIssues
+      ))
+    ) {
+      log('[cleanup-own-remote] 基线核对前根路径校验失败，跳过后续远端核对')
+      throw new Error('清理后基线核对前根路径校验失败，已停止以避免误读其它根')
+    }
     const scanAfterOwnCleanup = await scanOrphans(win)
     log(`[orphan] 本轮自有归档清理后 dryRun: ${JSON.stringify(scanAfterOwnCleanup)}`)
+    for (const modName of archiveNames) {
+      const discovered = discoverOwnArchiveIdsForMod(
+        modName,
+        prefix,
+        archiveNames,
+        archiveIds,
+        baselineManifest
+      )
+      for (const [id, sources] of discovered) {
+        if (!ownArchiveIdSet.has(id)) {
+          log(`[baseline] ${modName} 定位 archiveId=${id} 来源=${sources.join(',')}`)
+        }
+        ownArchiveIdSet.add(id)
+      }
+    }
+    const mainManifestVerify = verifyTestRootManifestCleanup(
+      prefix,
+      archiveNames,
+      ownArchiveIdSet,
+      baselineManifest,
+      archiveAttempted
+    )
+    log(
+      `[baseline] 本轮清理后 manifest 核对: ${mainManifestVerify.summary}${baselinePreExistingNote ? `；${baselinePreExistingNote}` : ''}`
+    )
+    for (const issue of mainManifestVerify.issues) {
+      cleanupIssues.push(`主流程清理核对: ${issue}`)
+      log(`[baseline] 问题: ${issue}`)
+    }
     expect(scanAfterOwnCleanup.scannedCount, '清理本轮全部自有合成归档后远端 blob 数应回到归档前基线').toBe(
       baselineScan.scannedCount
     )
@@ -1982,46 +2524,78 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
     //    run6 教训：先恢复 remoteBasePath=/LZManagerArchive 再清理，会把删除请求打到真实根并推进其 manifest revision。
     if (win && app && originalCfg && testRootPatchConfirmed) {
       try {
-        const preClean = await win.evaluate(async () => {
-          const cfg = await (window as any).lz.getConfig()
-          const ca = cfg?.cloudArchive || {}
-          return { remoteBasePath: ca.remoteBasePath }
-        })
-        log(`[finally:ownRemote] 清理前回读 remoteBasePath=${preClean.remoteBasePath}`)
-        if (preClean.remoteBasePath !== NEW_REMOTE_BASE) {
-          cleanupIssues.push(`清理前 remoteBasePath 非专用测试根，拒绝远端清理: ${preClean.remoteBasePath}`)
+        const preCleanOk = await confirmTestRootBeforeOwnRemoteCleanup(
+          win,
+          'finally:ownRemote:pre',
+          cleanupIssues
+        )
+        if (!preCleanOk) {
+          log('[finally:ownRemote] 清理前根路径校验失败，拒绝远端清理与后续测试根核对')
         } else {
+          let cleanupRootAborted = false
           for (const modName of archiveNames) {
             if (remoteDeletedNames.has(modName)) continue
-            let remoteEntryKnown = Boolean(archiveIds[modName])
-            if (!remoteEntryKnown) {
-              try {
-                remoteEntryKnown = Boolean(manifestEntryOf(modName)?.archiveId)
-              } catch {
-                remoteEntryKnown = false
+            // R15①：每次清理调用前独立回读配置确认仍指向专用测试根，不能只靠循环前/上一次确认。
+            if (
+              !(await confirmTestRootBeforeOwnRemoteCleanup(
+                win,
+                `finally:ownRemote:${modName}`,
+                cleanupIssues
+              ))
+            ) {
+              cleanupRootAborted = true
+              break
+            }
+            // R15②：从本轮自有前缀的 WAL/meta/manifest 差集补定位 archiveId（任务中途失败未返回时）
+            const discovered = discoverOwnArchiveIdsForMod(
+              modName,
+              prefix,
+              archiveNames,
+              archiveIds,
+              baselineManifest
+            )
+            for (const [id, sources] of discovered) {
+              const isNew = !ownArchiveIdSet.has(id)
+              ownArchiveIdSet.add(id)
+              if (isNew) {
+                log(`[finally:ownRemote] ${modName} 定位 archiveId=${id} 来源=${sources.join(',')}`)
               }
             }
-            if (!remoteEntryKnown) continue
+            let manifestEntryKnown = false
             try {
-              const r = await win.evaluate(async ({ modId }) => {
-                const rr = await (window as any).lz.cloud.deleteRemoteArchive({
-                  gameId: 'zzz',
-                  modId,
-                  deleteLocalSkeleton: false
-                })
-                if (!rr?.ok) return { ok: false, code: rr?.code }
-                return {
-                  ok: true,
-                  data: {
-                    deleted: rr.data?.deleted === true,
-                    manifestEntryFound: rr.data?.manifestEntryFound === true,
-                    localDeleted: rr.data?.localDeleted
-                  }
-                }
-              }, { modId: `${CHAR}::${modName}` })
+              manifestEntryKnown = Boolean(manifestEntryOf(modName)?.archiveId)
+            } catch {
+              manifestEntryKnown = false
+            }
+            const ipcDeletable =
+              Boolean(archiveIds[modName]) ||
+              manifestEntryKnown ||
+              hasIpcDeletableArchiveIdEvidence(discovered)
+            if (!ipcDeletable) {
+              const sourceList = [...new Set([...discovered.values()].flat())]
+              if (discovered.size > 0) {
+                log(
+                  `[finally:ownRemote] ${modName} 仅由 WAL/stageMeta 定位 archiveId（来源=${JSON.stringify(sourceList)}），产品 IPC 只从 manifest/modDir 骨架取 archiveId，IPC 不可删除；跳过删除调用，待基线 scannedCount/orphanCount 差异报残留`
+                )
+              } else {
+                log(
+                  `[finally:ownRemote] ${modName} 未定位到本轮 IPC 可删除的 archiveId/manifest 条目，跳过删除（若远端已有未落盘上传残留，将由基线集合/计数差异报告 cleanupIssue）`
+                )
+              }
+              continue
+            }
+            try {
+              const r = await deleteOwnRemoteArchiveViaIpc(win, modName, false)
               log(`[finally:ownRemote] ${modName}: ${JSON.stringify(r)}`)
-              if (r.ok && r.data?.deleted === true && r.data?.manifestEntryFound === true) {
+              if (r.ok && r.data?.deleted === true) {
                 remoteDeletedNames.add(modName)
+                if (r.data?.manifestEntryFound !== true) {
+                  // 任务在提交清单前中断：产品仅按本地骨架 archiveId 尽力删 blob，无墓碑；
+                  // 是否真删干净由下面的活跃 archiveId 集合/计数基线核对。
+                  log(
+                    `[finally:ownRemote] ${modName} 清单无本轮条目（归档未提交清单），已按本地骨架 archiveId 尝试删除 blob，待基线核对`
+                  )
+                }
               } else {
                 cleanupIssues.push(`finally 清理自有远端归档失败 ${modName}: ${JSON.stringify(r)}`)
               }
@@ -2030,24 +2604,92 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
               log(`[finally:ownRemote] ${modName} 异常: ${String(e).slice(0, 200)}`)
             }
           }
-          try {
-            const afterCleanScan = await scanOrphans(win)
-            log(
-              `[finally:ownRemote] 测试根清理后 dryRun: ${JSON.stringify(afterCleanScan)} 基线 scanned=${baselineScanCount} orphan=${baselineOrphanCount}`
+          if (cleanupRootAborted) {
+            log('[finally:ownRemote] 根路径校验失败，已立即停止本轮远端清理与后续测试根核对')
+          } else {
+            // 基线核对前再确认根路径；中途切走时不做 dryRun/不误判其它根
+            const baselineRootOk = await confirmTestRootBeforeOwnRemoteCleanup(
+              win,
+              'finally:ownRemote:baseline',
+              cleanupIssues
             )
-            if (baselineScanCount !== null && afterCleanScan.scannedCount !== baselineScanCount) {
-              cleanupIssues.push(
-                `finally 测试根 blob 数未回到基线: ${afterCleanScan.scannedCount} != ${baselineScanCount}`
-              )
+            if (!baselineRootOk) {
+              log('[finally:ownRemote] 基线核对前根路径校验失败，跳过测试根 dryRun/基线核对')
+            } else {
+              try {
+                const afterCleanScan = await scanOrphans(win)
+                log(
+                  `[finally:ownRemote] 测试根清理后 dryRun: ${JSON.stringify(afterCleanScan)} 基线 scanned=${baselineScanCount} orphan=${baselineOrphanCount}`
+                )
+                if (baselineScanCount !== null && afterCleanScan.scannedCount !== baselineScanCount) {
+                  cleanupIssues.push(
+                    `finally 测试根 blob 数未回到基线: ${afterCleanScan.scannedCount} != ${baselineScanCount}`
+                  )
+                }
+                if (baselineOrphanCount !== null && afterCleanScan.orphanCount !== baselineOrphanCount) {
+                  cleanupIssues.push(
+                    `finally 测试根孤儿数未回到基线: ${afterCleanScan.orphanCount} != ${baselineOrphanCount}`
+                  )
+                }
+                if (!baselineManifest && archiveAttempted) {
+                  // 首次归档若在提交清单后、任务返回完成前失败，主流程没来得及捕获基线：
+                  // 此时缓存中已有本轮自有键，清理后仍可按前缀扣除还原测试根基线集合。
+                  for (const modName of archiveNames) {
+                    try {
+                      const entry = manifestEntryOf(modName)
+                      if (entry?.archiveId && isValidArchiveId(entry.archiveId)) {
+                        const captured = captureBaselineManifestFromCache(
+                          prefix,
+                          modName,
+                          entry.archiveId
+                        )
+                        if (captured) {
+                          baselineManifest = captured
+                          log(
+                            `[finally:baseline] 延迟捕获专用测试根 manifest 基线（清理后完整缓存扣除本轮前缀）: revision=${captured.revision} entries=${Object.keys(captured.entries).length} archiveIds=${captured.allArchiveIds.size} activeArchiveIds=${captured.activeArchiveIds.size} entriesHash=${captured.hash} activeIdsHash=${captured.activeHash}`
+                          )
+                          break
+                        }
+                      }
+                    } catch {
+                      /* 缓存不可读时保留基线未捕获问题，不误用旧缓存 */
+                    }
+                  }
+                }
+                for (const modName of archiveNames) {
+                  const discovered = discoverOwnArchiveIdsForMod(
+                    modName,
+                    prefix,
+                    archiveNames,
+                    archiveIds,
+                    baselineManifest
+                  )
+                  for (const [id, sources] of discovered) {
+                    if (!ownArchiveIdSet.has(id)) {
+                      log(`[finally:baseline] ${modName} 定位 archiveId=${id} 来源=${sources.join(',')}`)
+                    }
+                    ownArchiveIdSet.add(id)
+                  }
+                }
+                const finalManifestVerify = verifyTestRootManifestCleanup(
+                  prefix,
+                  archiveNames,
+                  ownArchiveIdSet,
+                  baselineManifest,
+                  archiveAttempted
+                )
+                log(
+                  `[finally:baseline] 测试根 manifest 清理核对: ${finalManifestVerify.summary}${baselinePreExistingNote ? `；${baselinePreExistingNote}` : ''}`
+                )
+                for (const issue of finalManifestVerify.issues) {
+                  cleanupIssues.push(`finally 测试根 manifest 核对: ${issue}`)
+                  log(`[finally:baseline] 问题: ${issue}`)
+                }
+              } catch (e) {
+                cleanupIssues.push(`finally 测试根基线核对异常: ${String(e)}`)
+                log(`[finally:ownRemote] 测试根基线核对异常: ${String(e)}`)
+              }
             }
-            if (baselineOrphanCount !== null && afterCleanScan.orphanCount !== baselineOrphanCount) {
-              cleanupIssues.push(
-                `finally 测试根孤儿数未回到基线: ${afterCleanScan.orphanCount} != ${baselineOrphanCount}`
-              )
-            }
-          } catch (e) {
-            cleanupIssues.push(`finally 测试根基线核对异常: ${String(e)}`)
-            log(`[finally:ownRemote] 测试根基线核对异常: ${String(e)}`)
           }
         }
       } catch (e) {
@@ -2109,8 +2751,9 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
     // 2b) 恢复测试期间为隔离 auto-focus 而临时改动的 games[].hidden，并再次确保 activeGameId 回位；
     //     只经 config:updateGame 白名单键写入，不触碰游戏进程/路径或其他字段。
     if (win && app && origGameHidden) {
+      const origHiddenSnapshot = origGameHidden
       try {
-        const unrestrict = await win.evaluate(async (origHidden: Record<string, boolean>) => {
+        const unrestrict = await win.evaluate(async (origHidden: Record<string, boolean | null>) => {
           const lz = (window as any).lz
           const cfg = await lz.getConfig()
           const games: any[] = Array.isArray(cfg?.games) ? cfg.games : []
@@ -2136,16 +2779,35 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
             activeGameId: after?.activeGameId,
             hiddenAfter: Object.fromEntries((after?.games || []).map((g: any) => [g.id, g.hidden === true]))
           }
-        }, origGameHidden)
+        }, origHiddenSnapshot)
         log(`[finally:games] 恢复 games[].hidden: ${JSON.stringify(unrestrict)}`)
         if (unrestrict.failed.length > 0) {
           cleanupIssues.push(`恢复 games[].hidden 失败: ${JSON.stringify(unrestrict.failed)}`)
         }
-        const mismatch = Object.keys(origGameHidden).filter(
-          (gid) => unrestrict.hiddenAfter[gid] !== origGameHidden![gid]
+        const expectedHidden: Record<string, boolean> = {}
+        for (const [gid, value] of Object.entries(origHiddenSnapshot)) {
+          expectedHidden[gid] = value === true
+        }
+        const mismatch = Object.keys(expectedHidden).filter(
+          (gid) => unrestrict.hiddenAfter[gid] !== expectedHidden[gid]
         )
         if (mismatch.length > 0) {
-          cleanupIssues.push(`games[].hidden 恢复后不一致: ${JSON.stringify(mismatch)}`)
+          cleanupIssues.push(`games[].hidden 恢复后 IPC 回读不一致: ${JSON.stringify(mismatch)} 期望=${JSON.stringify(expectedHidden)} 回读=${JSON.stringify(unrestrict.hiddenAfter)}`)
+        }
+        const missingOriginal = Object.keys(origHiddenSnapshot).filter(
+          (gid) => origHiddenSnapshot[gid] === null
+        )
+        if (missingOriginal.length > 0) {
+          // IPC 白名单只能写布尔值，无法删除字段；这里不算最终失败，退出确认后按磁盘原形删除恢复。
+          log(
+            `[finally:games] 原始 games[].hidden 缺失/非布尔（${JSON.stringify(missingOriginal)}），IPC 阶段仅按布尔 false 恢复；字段原形待 Electron 退出确认后按磁盘原值精确恢复`
+          )
+        }
+        const extraHiddenKeys = Object.keys(unrestrict.hiddenAfter).filter(
+          (gid) => !(gid in expectedHidden)
+        )
+        if (extraHiddenKeys.length > 0) {
+          cleanupIssues.push(`games[].hidden 恢复后出现未捕获的游戏: ${JSON.stringify(extraHiddenKeys)}`)
         }
         if (!unrestrict.setActive || unrestrict.activeGameId !== 'zzz') {
           cleanupIssues.push(`恢复焦点隔离后 activeGameId 非 zzz: ${unrestrict.activeGameId}`)
@@ -2211,12 +2873,48 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
         for (let i = 0; i < 30 && !exited; i += 1) await sleep(100)
       }
       log(`[finally:exit] 应用关闭流程完成 exited=${exited} exitCode=${proc.exitCode}`)
+      ownAppExitConfirmed = exited
     }
 
-    // 3) 清理本次合成目录 / 兄弟 stage|bak / WAL
+    // 3b) 确认 Electron 已退出后，按初始磁盘原形精确恢复 games[].hidden（IPC 白名单无法删除缺失字段）。
+    //     未确认退出不覆写运行中配置，只如实记录 cleanupIssue。
+    if (origDiskGameHidden && origGameHidden) {
+      if (!app) {
+        log('[finally:hiddenDisk] 未启动应用，跳过磁盘 games[].hidden 原形恢复')
+      } else if (!ownAppExitConfirmed) {
+        cleanupIssues.push(
+          `Electron 未确认退出，拒绝覆写磁盘 config.json games[].hidden 原形（当前仍按运行中配置保留）`
+        )
+        log('[finally:hiddenDisk] 应用未确认退出，跳过磁盘 hidden 原形恢复以避免覆写运行中配置')
+      } else {
+        const diskRestore = restoreDiskGamesHiddenExact(origDiskGameHidden)
+        log(
+          `[finally:hiddenDisk] 退出确认后精确恢复磁盘 games[].hidden: ok=${diskRestore.ok} 回读=${JSON.stringify(diskRestore.hidden)} 初始=${JSON.stringify(origDiskGameHidden)}${diskRestore.error ? ` error=${diskRestore.error}` : ''}`
+        )
+        if (!diskRestore.ok) {
+          cleanupIssues.push(
+            `退出后磁盘 config.json games[].hidden 原形恢复失败: ${diskRestore.error || '未知错误'} 当前=${JSON.stringify(diskRestore.hidden)} 初始=${JSON.stringify(origDiskGameHidden)}`
+          )
+        }
+      }
+    }
+
+    // 3) 清理本次合成目录 / 兄弟 stage|bak / WAL（含本轮归档任务中途失败可能留下的自有任务 WAL/兄弟目录）
     try {
+      for (const id of ownTaskIds) {
+        if (isValidArchiveId(id)) ownArchiveTaskIds.add(id)
+      }
+      const ownArchiveModKeys = new Set(archiveNames.map((n) => `${CHAR}::${n}`))
+      for (const wal of scanOwnArchiveWalTransactions(ownArchiveModKeys)) {
+        ownArchiveTaskIds.add(wal.txId)
+      }
+      const extraOwnDirs = new Set<string>()
+      for (const id of ownArchiveTaskIds) {
+        extraOwnDirs.add(path.join(CHAR_DIR, `.__lzt_stage_${id}`))
+        extraOwnDirs.add(path.join(CHAR_DIR, `.__lzt_bak_${id}`))
+      }
       const removedDirs: string[] = []
-      for (const dir of ownDirs) {
+      for (const dir of new Set([...ownDirs, ...extraOwnDirs])) {
         if (fs.existsSync(dir)) {
           fs.rmSync(dir, { recursive: true, force: true })
           removedDirs.push(dir)
@@ -2225,8 +2923,12 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       log(
         `[finally:dirs] 删除自身合成/备份/阶段目录 ${removedDirs.length} 个: ${JSON.stringify(removedDirs)}`
       )
+      const ownWalPaths = new Set<string>(ownWalFiles)
+      for (const id of ownArchiveTaskIds) {
+        ownWalPaths.add(path.join(WAL_DIR, `tx-${id}.json`))
+      }
       const removedWals: string[] = []
-      for (const f of ownWalFiles) {
+      for (const f of ownWalPaths) {
         if (fs.existsSync(f)) {
           fs.rmSync(f, { force: true })
           removedWals.push(f)
@@ -2237,7 +2939,7 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       if (fs.existsSync(CLOUD_TMP_DIR)) {
         const tmpRemoved: string[] = []
         for (const f of fs.readdirSync(CLOUD_TMP_DIR)) {
-          if (ownTaskIds.some((id) => f.includes(id))) {
+          if ([...ownArchiveTaskIds].some((id) => f.includes(id))) {
             fs.rmSync(path.join(CLOUD_TMP_DIR, f), { recursive: true, force: true })
             tmpRemoved.push(f)
           }
@@ -2320,13 +3022,18 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       if (!realEnabledUnchanged) cleanupIssues.push('真实已启用 Mod 集合发生变化')
 
       const ownResidues: string[] = []
+      const ownTaskIdList = [...ownArchiveTaskIds]
       if (fs.existsSync(CHAR_DIR)) {
         for (const n of fs.readdirSync(CHAR_DIR)) {
-          if (n.includes(runTag)) ownResidues.push(n)
+          if (n.includes(runTag) || ownTaskIdList.some((id) => id.length > 0 && n.includes(id))) {
+            ownResidues.push(n)
+          }
         }
       }
       const walResidues = fs.existsSync(WAL_DIR)
-        ? fs.readdirSync(WAL_DIR).filter((n) => n.includes(runTag))
+        ? fs.readdirSync(WAL_DIR).filter(
+            (n) => n.includes(runTag) || ownTaskIdList.some((id) => id.length > 0 && n.includes(id))
+          )
         : []
       log(
         `[finally:verify] 本次前缀残留: 功能目录=${JSON.stringify(ownResidues)} cloud-wal=${JSON.stringify(walResidues)}`
@@ -2351,6 +3058,19 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
         (originalCfg && !webdavMatches)
       ) {
         cleanupIssues.push(`磁盘配置未恢复到原值: ${JSON.stringify({ ...diskCfg, webdavUrl: undefined })}`)
+      }
+      const diskHiddenAfter = readDiskGamesHidden()
+      const diskHiddenMatches =
+        diskHiddenAfter.ok &&
+        origDiskGameHidden !== null &&
+        hiddenMapKey(diskHiddenAfter.hidden) === hiddenMapKey(origDiskGameHidden)
+      log(
+        `[finally:verify] 磁盘 config.json games[].hidden: ${JSON.stringify(diskHiddenAfter.hidden)} 读取成功=${diskHiddenAfter.ok} 初始磁盘原值=${JSON.stringify(origDiskGameHidden)} 一致=${diskHiddenMatches}`
+      )
+      if (!diskHiddenMatches) {
+        cleanupIssues.push(
+          `磁盘 config.json games[].hidden 未恢复到初始原值: 当前=${JSON.stringify(diskHiddenAfter.hidden)} 初始=${JSON.stringify(origDiskGameHidden)}${diskHiddenAfter.error ? ` error=${diskHiddenAfter.error}` : ''}`
+        )
       }
       const gitStatusAfter = execSync('git status --short', { cwd: WORKTREE, encoding: 'utf8' }).trim()
       log(`[finally:verify] worktree git status --short=${JSON.stringify(gitStatusAfter)}`)
