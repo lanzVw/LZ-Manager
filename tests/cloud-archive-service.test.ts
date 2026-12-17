@@ -1095,7 +1095,7 @@ describe('CloudArchiveService swapped 事务续传', () => {
 
   it('blob 缺失时汇总错误并保留 WAL 待下次续传', async () => {
     const txId = 'resume-missing'
-    swappedArchiveTx(txId)
+    const { modDir, backupDir } = swappedArchiveTx(txId)
     const h = setup()
     const swapped = cloudWal.readTransaction(txId)!
     await cloudWal.atomicSwapModDir(swapped)
@@ -1107,8 +1107,71 @@ describe('CloudArchiveService swapped 事务续传', () => {
     expect(result.errors[0]).toMatchObject({ txId, code: 'CLOUD_WEBDAV_HTTP_ERROR' })
     expect(fs.existsSync(path.join(tmpRoot, 'appdata', 'LZ Manager', 'cloud-wal', `tx-${txId}.json`))).toBe(true)
     expect((await h.webdav.getManifest('zzz')).entries['角色A::ModR']).toBeUndefined()
+    // 目录已经交换、事务仍未收尾：留在 WAL 的 swapped 必须继续挡住本机改名/删除等操作
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
+  })
+
+  it('续传等待远端 HEAD 时独占恢复段并锁住原目录/备份，拒绝并发任务与人工恢复，完成后释放', async () => {
+    const txId = 'resume-paused-head'
+    const { modDir, backupDir } = swappedArchiveTx(txId)
+    const h = setup()
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', Buffer.alloc(12, 1))
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+    const entered = deferredGate()
+    const release = deferredGate()
+    const realHead = h.webdav.head.bind(h.webdav)
+    h.webdav.head = async (relPath: string) => {
+      entered.resolve()
+      await release.promise
+      return realHead(relPath)
+    }
+
+    const resumed = h.service.resumeSwappedTransactions()
+    await entered.promise
+
+    expect(h.service.isModLocked('zzz', modDir)).toBe(true)
+    expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
+    let recoveryEntered = false
+    expect(await rejectedCode(() => h.service.runRecoveryExclusive(async () => {
+      recoveryEntered = true
+      return true
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(recoveryEntered).toBe(false)
+    expect(await rejectedCode(() => h.service.cleanupOrphanBlobs({ gameId: 'zzz', dryRun: true }))).toBe('CLOUD_MOD_BUSY')
+    expect(await rejectedCode(() => h.service.enqueueArchive({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModR', modFullPath: modDir
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(await rejectedCode(() => h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModR', modFullPath: modDir
+    }))).toBe('CLOUD_MOD_BUSY')
+    expect(h.service.listTasks()).toEqual([])
+
+    release.resolve()
+    const result = await resumed
+    expect(result.completed).toEqual([txId])
+    expect(result.errors).toEqual([])
+    expect(h.service.isModLocked('zzz', modDir)).toBe(false)
+    expect(h.service.isModLocked('zzz', backupDir)).toBe(false)
+    expect(fs.existsSync(backupDir)).toBe(false)
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModR'].archiveId).toBe('archive-resume')
   })
 })
+
+function deferredGate(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((r) => { resolve = r })
+  return { promise, resolve }
+}
+
+async function rejectedCode(fn: () => Promise<unknown>): Promise<string | undefined> {
+  try {
+    await fn()
+  } catch (err: any) {
+    return err?.code
+  }
+  return undefined
+}
 
 function abortError(message = '上传已取消'): Error {
   const err = new Error(message)
@@ -1239,7 +1302,7 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
     return { backupDir: siblings.backupDir }
   }
 
-  it('refreshManualLocks 锁住 manual 事务的 modDir 与 backupDir，解除后移出', async () => {
+  it('refreshRecoveryLocks 锁住 manual 事务的 modDir 与 backupDir，解除后移出', async () => {
     const modDir = path.join(tmpRoot, 'mods', 'zzz', '角色M', 'ModM')
     const { backupDir } = manualWalTx('manual-1', modDir)
     const otherDir = path.join(tmpRoot, 'mods', 'zzz', '角色M', 'NormalMod')
@@ -1247,7 +1310,7 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
     const h = setup()
 
     expect(h.service.isModLocked('zzz', modDir)).toBe(false)
-    h.service.refreshManualLocks()
+    h.service.refreshRecoveryLocks()
     expect(h.service.isModLocked('zzz', modDir)).toBe(true)
     expect(h.service.isModLocked('zzz', backupDir)).toBe(true)
     expect(h.service.isModLocked('zzz', otherDir)).toBe(false)
@@ -1255,7 +1318,7 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
 
     // 人工解除后 WAL 不再是 needs_manual_recovery，刷新即移出锁定集
     cloudWal.updatePhase('manual-1', 'staging')
-    h.service.refreshManualLocks()
+    h.service.refreshRecoveryLocks()
     expect(h.service.isModLocked('zzz', modDir)).toBe(false)
     expect(h.service.isModLocked('zzz', backupDir)).toBe(false)
   })
@@ -1280,7 +1343,7 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
     fs.mkdirSync(enabledDir, { recursive: true })
 
     const h = setup()
-    h.service.refreshManualLocks()
+    h.service.refreshRecoveryLocks()
 
     expect(h.service.isModLocked('zzz', disabledDir)).toBe(true)
     expect(h.service.isModLocked('zzz', enabledDir)).toBe(true)
@@ -1299,7 +1362,7 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
     const normalDir = path.join(tmpRoot, 'mods', 'zzz', '角色M', 'NormalMod')
     writeModFiles(normalDir)
     const h = setup()
-    h.service.refreshManualLocks()
+    h.service.refreshRecoveryLocks()
 
     expectErrorCode(() => h.service.enqueueArchive({
       gameId: 'zzz', characterName: '角色M', modName: 'ModM', modFullPath: modDir
@@ -1324,7 +1387,7 @@ describe('CloudArchiveService 人工恢复锁定集（F3）', () => {
     // 删掉后才能走到 createSkeleton 分支，验证锁在骨架创建前生效
     fs.rmSync(modDir, { recursive: true, force: true })
     const h = setup()
-    h.service.refreshManualLocks()
+    h.service.refreshRecoveryLocks()
     h.webdav.seed('zzz', [
       makeEntry('zzz', {
         modKey: '角色M::ModM',

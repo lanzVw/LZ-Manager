@@ -63,7 +63,6 @@ import {
   listQuarantinedWalFiles,
   patchTransaction,
   readTransaction,
-  recoverPendingTransactions,
   rollbackManualTransaction
 } from '../core/cloud-wal'
 import { CloudSecretStore } from './cloud-secret-store'
@@ -423,7 +422,7 @@ cloudArchiveService = new CloudArchiveService({
   isFixRunning: () => isFixRunning,
   onTaskUpdate: handleCloudTaskUpdate
 })
-cloudArchiveService.refreshManualLocks()
+cloudArchiveService.refreshRecoveryLocks()
 
 // 预设“先恢复再应用”：只等待任务终态，任务排队/暂停/取消都由服务内部处理
 presetEngine.setRestoreModHandler(async (req) => {
@@ -457,22 +456,12 @@ presetEngine.setRestoreModHandler(async (req) => {
 async function startCloudArchiveRuntime(): Promise<void> {
   const manualGameIds = new Set<string>()
   try {
-    const summary = await recoverPendingTransactions()
-    cloudArchiveService.refreshManualLocks()
+    // recover 与续传都在服务独占段内执行：先上锁再触碰磁盘，续传等待网络时也拒绝新任务与人工恢复并发。
     const resumed = await cloudArchiveService.resumeSwappedTransactions()
     if (resumed.errors.length > 0) {
       console.warn('[LZ Main] 云归档续传存在失败项:', resumed.errors.length)
     }
-    for (const item of summary.manual) {
-      if (manualGameIds.has(item.txId)) continue
-      manualGameIds.add(item.txId)
-      broadcastCloudStateChanged({
-        gameId: item.gameId,
-        reason: 'manual_recovery_needed',
-        affectedModIds: [item.modKey]
-      })
-    }
-    // 以落盘后的最终 WAL 为准，补上第一次 recover 未能写入 manual 的条目
+    // 以落盘后的最终 WAL 为准广播人工恢复项（含 recovery 未能写入 manual 但保留了 WAL 的条目）
     for (const tx of listPendingTransactions()) {
       if (tx.phase !== 'needs_manual_recovery' || manualGameIds.has(tx.txId)) continue
       manualGameIds.add(tx.txId)
@@ -1420,7 +1409,7 @@ function setupIpc() {
           const rolledBack = await rollbackManualTransaction(tx.txId)
           if (!rolledBack) return false
         }
-        cloudArchiveService.refreshManualLocks()
+        cloudArchiveService.refreshRecoveryLocks()
         broadcastCloudStateChanged({ gameId: tx.gameId, reason: 'wal_recovered', affectedModIds: [tx.modKey] })
         return true
       })

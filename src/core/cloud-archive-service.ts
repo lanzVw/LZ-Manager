@@ -450,7 +450,7 @@ export class CloudArchiveService {
   private readonly tasks = new Map<string, InternalTask>()
   private readonly queue: InternalTask[] = []
   private readonly waiters = new Map<string, Array<(state: CloudTaskState) => void>>()
-  /** 人工恢复锁定集：key = `${gameId}\0${resolvedDir}`，覆盖 manual 事务的 modDir 与 backupDir */
+  /** WAL 恢复锁定集：key = `${gameId}\0${resolvedDir}`，覆盖目录可能已被交换或待人工处理的事务 */
   private manualLocks = new Set<string>()
   private watcherUnsubscribe: (() => void) | null = null
   private pumping = false
@@ -676,14 +676,15 @@ export class CloudArchiveService {
   }
 
   /**
-   * 从 WAL 重建人工恢复锁定集：needs_manual_recovery 事务的 modDir 与 backupDir
-   * 都不允许任何新的云任务触碰；人工解除后该事务不再出现在 listPendingTransactions，
-   * 刷新时自然移出锁定集。
+   * 从 WAL 重建恢复锁定集。manual 待人工处理；swapping/swapped 的原目录可能已改名，
+   * 续传又可能被网络或游戏启动暂停，期间必须禁止改名、移动、删除等本机操作，
+   * 否则续传会按旧 WAL 补提交已不再存在的目录。preparing/uploading/staging 尚未动原目录，不锁。
+   * 事务收尾删除 WAL 后，刷新即移出锁定集。
    */
-  public refreshManualLocks(): void {
+  public refreshRecoveryLocks(): void {
     const next = new Set<string>()
     for (const tx of this.wal.listPendingTransactions()) {
-      if (tx.phase !== 'needs_manual_recovery') continue
+      if (tx.phase !== 'needs_manual_recovery' && tx.phase !== 'swapping' && tx.phase !== 'swapped') continue
       next.add(this.lockKey(tx.gameId, tx.modDir))
       next.add(this.lockKey(tx.gameId, tx.backupDir))
     }
@@ -1025,10 +1026,25 @@ export class CloudArchiveService {
    * 续传 swapped + manifestCommitted=false 的归档事务。
    * 单个事务失败只汇总，不阻塞其它事务，也不删除 WAL。
    */
-  public async resumeSwappedTransactions(): Promise<CloudResumeResult> {
-    const summary = await this.wal.recoverPendingTransactions()
-    this.refreshManualLocks()
-    this.addManualLocks(summary.manual)
+  public resumeSwappedTransactions(): Promise<CloudResumeResult> {
+    // 续传含远端 HEAD/清单读写，网络慢时可能持续数十秒；整段与清理、人工恢复及新任务入队互斥，
+    // 并在第一次触碰磁盘前先从 WAL 建立锁定，不能等异步 recovery 返回后才上锁。
+    return this.runMaintenanceExclusive('续传归档恢复', async () => {
+      this.refreshRecoveryLocks()
+      const summary = await this.wal.recoverPendingTransactions()
+      this.refreshRecoveryLocks()
+      this.addManualLocks(summary.manual)
+      try {
+        return await this.resumeSwappedTransactionsLocked(summary)
+      } finally {
+        this.refreshRecoveryLocks()
+        // 注入的 WAL 可能未把 manual 项保留在 listPendingTransactions 中，与开始时同样合并一次
+        this.addManualLocks(summary.manual)
+      }
+    })
+  }
+
+  private async resumeSwappedTransactionsLocked(summary: WalRecoverySummary): Promise<CloudResumeResult> {
     const result: CloudResumeResult = { completed: [], skipped: [], errors: [] }
 
     for (const txId of summary.pendingManifestCommit) {
