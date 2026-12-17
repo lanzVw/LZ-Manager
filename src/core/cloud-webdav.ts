@@ -1534,7 +1534,9 @@ export class CloudWebDavClient {
       port: targetPort,
       method: spec.method,
       path: `${target.pathname}${target.search}`,
-      headers,
+      // 此处用 http.Agent，默认端口按 80 计；不显式覆写 Host 时 Node 会对 443 自动追加 :443，
+      // 与直连 https / 普通 HTTP 代理分支的 host（默认端口省略）不一致。Host 必须取 URL host。
+      headers: { ...headers, Host: target.host },
       agent: tunnelAgent
     })
   }

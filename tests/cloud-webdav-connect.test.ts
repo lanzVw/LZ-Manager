@@ -20,11 +20,30 @@ const TEST_KEY = fs.readFileSync(path.join(FIXTURE_DIR, 'cloud-webdav-test-only-
 const TEST_USER = 'loopback-connect-user'
 const TEST_PASSWORD = 'synthetic-loopback-connect-password'
 
+interface TlsUpstreamRecord {
+  method: string
+  url: string
+  authorization?: string
+  host?: string
+  headers: http.IncomingHttpHeaders
+  body: Buffer
+}
+
 interface TlsUpstream {
   port: number
-  records: Array<{ method: string; url: string; authorization?: string; host?: string }>
+  records: TlsUpstreamRecord[]
   sni: string[]
   tlsConnections: number
+  activeConnections(): number
+  waitForNoConnections(timeoutMs?: number): Promise<number>
+}
+
+async function waitForSocketsToClose(sockets: Set<net.Socket>, timeoutMs = 2000): Promise<number> {
+  const deadline = Date.now() + timeoutMs
+  while (sockets.size > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  return sockets.size
 }
 
 const cleanups: Array<() => Promise<void>> = []
@@ -70,21 +89,29 @@ async function startHttpsUpstream(): Promise<TlsUpstream> {
       }
     },
     (req, res) => {
-      records.push({
-        method: req.method || '',
-        url: req.url || '',
-        authorization: req.headers.authorization,
-        host: req.headers.host
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        records.push({
+          method: req.method || '',
+          url: req.url || '',
+          authorization: req.headers.authorization,
+          host: req.headers.host,
+          headers: { ...req.headers },
+          body: Buffer.concat(chunks)
+        })
+        if (req.method === 'PUT') {
+          res.statusCode = 201
+          res.end()
+        } else if (req.url === '/dav/LZManagerArchive/file.txt') {
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'text/plain')
+          res.end('hello-over-connect')
+        } else {
+          res.statusCode = 404
+          res.end('not-found')
+        }
       })
-      const last = records[records.length - 1]
-      if (req.url === '/dav/LZManagerArchive/file.txt') {
-        res.statusCode = 200
-        res.setHeader('Content-Type', 'text/plain')
-        res.end('hello-over-connect')
-      } else {
-        res.statusCode = 404
-        res.end('not-found')
-      }
     }
   )
   server.on('connection', (socket) => {
@@ -101,7 +128,16 @@ async function startHttpsUpstream(): Promise<TlsUpstream> {
     for (const socket of sockets) socket.destroy()
     await new Promise<void>((resolve) => server.close(() => resolve()))
   })
-  return { port, records, sni, get tlsConnections() { return tlsConnections } }
+  return {
+    port,
+    records,
+    sni,
+    get tlsConnections() {
+      return tlsConnections
+    },
+    activeConnections: () => sockets.size,
+    waitForNoConnections: (timeoutMs?: number) => waitForSocketsToClose(sockets, timeoutMs)
+  }
 }
 
 interface ConnectRecord {
@@ -151,8 +187,17 @@ async function startConnectProxy(upstreamPort: number, mode: 'tunnel' | 'reject4
       clientSocket.pipe(upstream)
     })
     sockets.add(upstream)
-    upstream.on('close', () => sockets.delete(upstream))
+    upstream.on('close', () => {
+      sockets.delete(upstream)
+      if (clientSocket.destroyed) return
+      // 等响应数据刷完再关客户端侧，模拟代理在隧道上游关闭时回收整条连接
+      if (clientSocket.writableFinished) clientSocket.destroy()
+      else clientSocket.once('finish', () => clientSocket.destroy())
+    })
     upstream.on('error', () => clientSocket.destroy())
+    clientSocket.on('close', () => {
+      if (!upstream.destroyed) upstream.destroy()
+    })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as AddressInfo).port
@@ -160,14 +205,25 @@ async function startConnectProxy(upstreamPort: number, mode: 'tunnel' | 'reject4
     for (const socket of sockets) socket.destroy()
     await new Promise<void>((resolve) => server.close(() => resolve()))
   })
-  return { port, connects, plainRequests }
+  return {
+    port,
+    connects,
+    plainRequests,
+    activeConnections: () => sockets.size,
+    waitForNoConnections: (timeoutMs?: number) => waitForSocketsToClose(sockets, timeoutMs)
+  }
 }
 
-function makeTlsClient(baseUrl: string, resolveProxy: (url: string) => Promise<string>, httpsAgent?: https.Agent) {
+function makeTlsClient(
+  baseUrl: string,
+  resolveProxy: (url: string) => Promise<string>,
+  httpsAgent?: https.Agent,
+  remoteBasePath = '/LZManagerArchive'
+) {
   return new CloudWebDavClient({
     webdavUrl: baseUrl,
     backendProfile: 'standard_webdav',
-    remoteBasePath: '/LZManagerArchive',
+    remoteBasePath,
     username: TEST_USER,
     deviceId: 'loopback-connect-test-device',
     getPassword: () => TEST_PASSWORD,
@@ -208,6 +264,9 @@ describe('HTTPS WebDAV 经 HTTP 代理 CONNECT（§6.4 本地回环等价）', (
     expect(upstream.records[0].authorization).toBe(
       'Basic ' + Buffer.from(`${TEST_USER}:${TEST_PASSWORD}`, 'utf8').toString('base64')
     )
+    // 回归护栏（非泄漏证伪）：服务端会因 Connection: close 主动关闭，这里只确认请求完成后两端都不残留活动 socket
+    expect(await upstream.waitForNoConnections()).toBe(0)
+    expect(await proxy.waitForNoConnections()).toBe(0)
   })
 
   it.each(['PROXY', 'HTTPS'])('%s 指令对 https 目标都走 CONNECT 且只经历一次 TLS 握手', async (kind) => {
@@ -221,8 +280,75 @@ describe('HTTPS WebDAV 经 HTTP 代理 CONNECT（§6.4 本地回环等价）', (
     expect(proxy.connects.length).toBeGreaterThanOrEqual(1)
     expect(proxy.connects.every((c) => c.method === 'CONNECT' && c.forwarded)).toBe(true)
     expect(proxy.connects[0].url).toBe(`webdav.test.invalid:${upstream.port}`)
+    expect(proxy.connects[0].host).toBe(`webdav.test.invalid:${upstream.port}`)
     expect(upstream.tlsConnections).toBe(1)
     expect(upstream.records).toHaveLength(1)
+    expect(upstream.records[0].host).toBe(`webdav.test.invalid:${upstream.port}`)
+    expect(upstream.records[0].authorization).toBe(
+      'Basic ' + Buffer.from(`${TEST_USER}:${TEST_PASSWORD}`, 'utf8').toString('base64')
+    )
+  })
+
+  it.each(['PROXY', 'HTTPS'])('%s 代理：默认 443 经隧道时 CONNECT 目标保留 :443，上游 HTTP Host 省略默认端口', async (kind) => {
+    const upstream = await startHttpsUpstream()
+    const proxy = await startConnectProxy(upstream.port)
+    const resolver = vi.fn(async () => `${kind} 127.0.0.1:${proxy.port}`)
+    const client = makeTlsClient('https://webdav.test.invalid/dav', resolver)
+
+    expect(await client.getTextOrNull('file.txt')).toBe('hello-over-connect')
+
+    expect(proxy.connects).toHaveLength(1)
+    expect(proxy.connects[0]).toMatchObject({
+      method: 'CONNECT',
+      url: 'webdav.test.invalid:443',
+      host: 'webdav.test.invalid:443',
+      forwarded: true
+    })
+    expect(upstream.records).toHaveLength(1)
+    expect(upstream.records[0].method).toBe('GET')
+    expect(upstream.records[0].url).toBe('/dav/LZManagerArchive/file.txt')
+    expect(upstream.records[0].host).toBe('webdav.test.invalid')
+    expect(upstream.records[0].authorization).toBe(
+      'Basic ' + Buffer.from(`${TEST_USER}:${TEST_PASSWORD}`, 'utf8').toString('base64')
+    )
+    expect(await upstream.waitForNoConnections()).toBe(0)
+    expect(await proxy.waitForNoConnections()).toBe(0)
+  })
+
+  it.each(['PROXY', 'HTTPS'])('%s 代理：经隧道 putFile 显式 Content-Length 且包体字节一致', async (kind) => {
+    const payload = Buffer.from(Array.from({ length: 4096 }, (_, i) => i % 251))
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-cloud-connect-put-'))
+    const localFile = path.join(tempDir, 'payload.bin')
+    fs.writeFileSync(localFile, payload)
+    cleanups.push(async () => {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    })
+
+    const upstream = await startHttpsUpstream()
+    const proxy = await startConnectProxy(upstream.port)
+    const target = `https://webdav.test.invalid:${upstream.port}`
+    const resolver = vi.fn(async () => `${kind} 127.0.0.1:${proxy.port}`)
+    // 空 remoteBasePath 避免 MKCOL，集中验证流式 PUT 分支
+    const client = makeTlsClient(`${target}/dav`, resolver, undefined, '')
+
+    await client.putFile('file.txt', localFile, { contentType: 'application/octet-stream' })
+
+    expect(proxy.connects).toHaveLength(1)
+    expect(proxy.connects[0].url).toBe(`webdav.test.invalid:${upstream.port}`)
+    expect(upstream.records).toHaveLength(1)
+    const record = upstream.records[0]
+    expect(record.method).toBe('PUT')
+    expect(record.url).toBe('/dav/file.txt')
+    expect(record.host).toBe(`webdav.test.invalid:${upstream.port}`)
+    expect(record.authorization).toBe(
+      'Basic ' + Buffer.from(`${TEST_USER}:${TEST_PASSWORD}`, 'utf8').toString('base64')
+    )
+    expect(record.headers['content-length']).toBe(String(payload.length))
+    expect(record.headers['transfer-encoding']).toBeUndefined()
+    expect(record.headers['content-type']).toBe('application/octet-stream')
+    expect(record.body.equals(payload)).toBe(true)
+    expect(await upstream.waitForNoConnections()).toBe(0)
+    expect(await proxy.waitForNoConnections()).toBe(0)
   })
 
   it('CONNECT 非 200（407）固定文案失败，不回显凭据、目标或代理地址，且不进入内层 TLS', async () => {
@@ -271,5 +397,7 @@ describe('HTTPS WebDAV 经 HTTP 代理 CONNECT（§6.4 本地回环等价）', (
     expect(upstream.tlsConnections).toBe(1)
     expect(upstream.records).toHaveLength(1)
     expect(upstream.records[0].url).toBe('/dav/LZManagerArchive/file.txt')
+    expect(upstream.records[0].host).toBe(`127.0.0.1:${upstream.port}`)
+    expect(await upstream.waitForNoConnections()).toBe(0)
   })
 })
