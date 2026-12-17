@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import type { CloudErrorCode, WalPhase, WalQuarantinedFile, WalRecoveryItem, WalTransaction } from './types'
-import { getCloudWalDir, toWinLongPath } from './user-paths'
+import { getCloudWalDir, getLocalAppDataBaseDir, LZ_APP_DATA_DIR_NAME, toWinLongPath } from './user-paths'
 
 /**
  * 云端冷归档 WAL：事务持久化、同级兄弟目录原子交换与启动崩溃自愈。
@@ -152,18 +152,27 @@ function writeWalAtomic(tx: WalTransaction): void {
   }
 }
 
+function sameFsPath(a: string, b: string): boolean {
+  const left = path.resolve(a)
+  const right = path.resolve(b)
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
 /**
- * 临时包只能位于归档服务自建的临时根，且文件名必须绑定本事务。
- * 只检查“是普通文件”不足以对抗被篡改的 WAL：任意 mod.json、配置或其它 Mod 文件同样是普通文件。
+ * 临时包只能位于归档服务为该游戏 Mod 根创建的 `.lz_cloud_tmp`，或系统的 LocalAppData 回退目录，
+ * 且文件名必须绑定本事务。只认父目录名字不够：任意目录下伪造同名 cloud_tmp 仍会诱骗清理逻辑删除受害者。
+ * 这里只计算纯路径，不调用 resolveCloudTempRoot（它会建目录），隔离损坏 WAL 时不得产生新副作用。
  */
-function isOwnedTempArchivePath(tempPath: unknown, txId: string): tempPath is string {
-  if (typeof tempPath !== 'string' || tempPath.length === 0) return false
+function isOwnedTempArchivePath(tempPath: unknown, txId: string, modDir: unknown): tempPath is string {
+  if (typeof tempPath !== 'string' || tempPath.length === 0 || typeof modDir !== 'string' || !modDir) return false
   const resolved = path.resolve(tempPath)
-  const parentName = path.basename(path.dirname(resolved))
-  return (
-    (parentName === '.lz_cloud_tmp' || parentName === 'cloud_tmp') &&
-    path.basename(resolved) === `${txId}.7z`
-  )
+  if (path.basename(resolved) !== `${txId}.7z`) return false
+  // 真实 Mod 目录为 <modRoot>/<角色>/<Mod>，同卷临时根与角色目录同级。
+  const gameModRoot = path.dirname(path.dirname(path.resolve(modDir)))
+  const primaryRoot = path.join(gameModRoot, '.lz_cloud_tmp')
+  const fallbackRoot = path.join(getLocalAppDataBaseDir(), LZ_APP_DATA_DIR_NAME, 'cache', 'cloud_tmp')
+  const parent = path.dirname(resolved)
+  return sameFsPath(parent, primaryRoot) || sameFsPath(parent, fallbackRoot)
 }
 
 function validateWal(value: any, fileName: string): string | null {
@@ -187,7 +196,7 @@ function validateWal(value: any, fileName: string): string | null {
   if (typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') {
     return 'createdAt/updatedAt 缺失'
   }
-  if (value.tempArchivePath !== undefined && !isOwnedTempArchivePath(value.tempArchivePath, value.txId)) {
+  if (value.tempArchivePath !== undefined && !isOwnedTempArchivePath(value.tempArchivePath, value.txId, value.modDir)) {
     return 'tempArchivePath 非法或越出受管临时目录'
   }
   return null
@@ -288,7 +297,7 @@ export function beginTransaction(input: BeginWalTransactionInput): WalTransactio
   const stageDir = path.resolve(input.stageDir)
   const backupDir = path.resolve(input.backupDir)
   assertSiblingPair(modDir, stageDir, backupDir)
-  if (input.tempArchivePath !== undefined && !isOwnedTempArchivePath(input.tempArchivePath, input.txId)) {
+  if (input.tempArchivePath !== undefined && !isOwnedTempArchivePath(input.tempArchivePath, input.txId, modDir)) {
     throw new CloudWalError('CLOUD_INVALID_PATH', '临时归档必须位于受管临时目录且以本事务 ID 命名')
   }
 

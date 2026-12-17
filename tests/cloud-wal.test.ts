@@ -23,6 +23,7 @@ import {
 
 let root = ''
 let modParent = ''
+let modRoot = ''
 let modDir = ''
 let txSeq = 0
 
@@ -72,7 +73,8 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-cloud-wal-'))
   // getCloudWalDir() 在调用时读取 APPDATA，测试期间固定到临时目录
   vi.stubEnv('APPDATA', root)
-  modParent = path.join(root, 'mods')
+  modRoot = path.join(root, 'mods')
+  modParent = path.join(modRoot, 'characters')
   fs.mkdirSync(modParent, { recursive: true })
   modDir = makeMod('MyMod')
 })
@@ -115,7 +117,7 @@ describe('cloud-wal 持久化', () => {
   })
 
   it('completeTransaction 清理 backupDir、临时包与 WAL，且可重复调用', async () => {
-    const tempArchive = writeAt(path.join(modParent, '.lz_cloud_tmp'), 'temp-complete.7z', 'zip')
+    const tempArchive = writeAt(path.join(modRoot, '.lz_cloud_tmp'), 'temp-complete.7z', 'zip')
     const tx = beginFor(modDir, { txId: 'temp-complete', tempArchivePath: tempArchive })
     fs.mkdirSync(tx.backupDir, { recursive: true })
     fs.writeFileSync(path.join(tx.backupDir, 'old.ini'), 'old')
@@ -222,7 +224,7 @@ function savePhase(txId: string, phase: Parameters<typeof updatePhase>[1]): void
 describe('人工恢复的幂等回滚（绝不把已还原原目录伪装成 swapped）', () => {
   it('重命名回滚后崩溃留下的 manual WAL 再次重试只清理废料，不进入已交换状态', async () => {
     const target = makeMod('manual-restored')
-    const tx = beginFor(target, { txId: 'manual-restored', tempArchivePath: path.join(modParent, '.lz_cloud_tmp', 'manual-restored.7z') })
+    const tx = beginFor(target, { txId: 'manual-restored', tempArchivePath: path.join(modRoot, '.lz_cloud_tmp', 'manual-restored.7z') })
     fs.mkdirSync(path.dirname(tx.tempArchivePath!), { recursive: true })
     fs.writeFileSync(tx.tempArchivePath!, 'zip')
     writeAt(tx.stageDir, 'partial.ini', 'new')
@@ -238,7 +240,7 @@ describe('人工恢复的幂等回滚（绝不把已还原原目录伪装成 swa
 
   it('原目录缺失且备份仍在时还原原 Mod，再清理 stage/temp 与 WAL', async () => {
     const target = makeMod('manual-pending')
-    const tx = beginFor(target, { txId: 'manual-pending', tempArchivePath: path.join(modParent, '.lz_cloud_tmp', 'manual-pending.7z') })
+    const tx = beginFor(target, { txId: 'manual-pending', tempArchivePath: path.join(modRoot, '.lz_cloud_tmp', 'manual-pending.7z') })
     fs.mkdirSync(path.dirname(tx.tempArchivePath!), { recursive: true })
     fs.writeFileSync(tx.tempArchivePath!, 'zip')
     writeAt(tx.stageDir, 'partial.ini', 'new')
@@ -268,7 +270,7 @@ describe('T13 崩溃自愈（4 种崩溃态）', () => {
     '%s：清理 stageDir/临时包与 WAL，原 Mod 不受影响',
     async (phase) => {
       const target = makeMod(`crash-${phase}`)
-      const tempArchive = writeAt(path.join(modParent, '.lz_cloud_tmp'), `id-${phase}.7z`, 'zip')
+      const tempArchive = writeAt(path.join(modRoot, '.lz_cloud_tmp'), `id-${phase}.7z`, 'zip')
       const tx = beginFor(target, { txId: `id-${phase}`, tempArchivePath: tempArchive })
       const stageFile = writeAt(tx.stageDir, 'new.ini', 'new')
       savePhase(tx.txId, phase)
@@ -477,7 +479,7 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
 
   it('completeTransaction 遇到 tempArchivePath 指向目录时跳过删除并 warn', async () => {
     const target = makeMod('temp-dir-complete')
-    const tempDir = path.join(modParent, '.lz_cloud_tmp', 'id-temp-complete.7z')
+    const tempDir = path.join(modRoot, '.lz_cloud_tmp', 'id-temp-complete.7z')
     fs.mkdirSync(tempDir, { recursive: true })
     fs.writeFileSync(path.join(tempDir, 'keep.ini'), 'keep')
     const tx = beginFor(target, { txId: 'id-temp-complete', tempArchivePath: tempDir })
@@ -493,7 +495,7 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
 
   it('recoverPendingTransactions 遇到 tempArchivePath 指向目录时跳过删除并 warn', async () => {
     const target = makeMod('temp-dir-recover')
-    const tempDir = path.join(modParent, '.lz_cloud_tmp', 'id-temp-recover.7z')
+    const tempDir = path.join(modRoot, '.lz_cloud_tmp', 'id-temp-recover.7z')
     fs.mkdirSync(tempDir, { recursive: true })
     fs.writeFileSync(path.join(tempDir, 'keep.ini'), 'keep')
     const tx = beginFor(target, { txId: 'id-temp-recover', tempArchivePath: tempDir })
@@ -524,6 +526,37 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
     expect(summary.recovered).not.toContain(tx.txId)
     expect(summary.corrupt).toContain(`tx-${tx.txId}.json`)
     expect(summary.quarantined.some((item) => item.originalName === `tx-${tx.txId}.json`)).toBe(true)
+    expect(warn).toHaveBeenCalled()
+  })
+
+  it('允许实际 Mod 根下的 .lz_cloud_tmp 与 LocalAppData 回退目录中的本事务归档', () => {
+    const primary = path.join(modRoot, '.lz_cloud_tmp', 'owned-primary.7z')
+    expect(beginFor(modDir, { txId: 'owned-primary', tempArchivePath: primary }).tempArchivePath).toBe(primary)
+    const local = path.join(root, 'local-appdata')
+    vi.stubEnv('LOCALAPPDATA', local)
+    const fallback = path.join(local, 'LZ Manager', 'cache', 'cloud_tmp', 'owned-fallback.7z')
+    expect(beginFor(modDir, { txId: 'owned-fallback', tempArchivePath: fallback }).tempArchivePath).toBe(fallback)
+    expect(readTransaction('owned-fallback')?.tempArchivePath).toBe(fallback)
+  })
+
+  it.each([
+    ['任意目录的 cloud_tmp', (id: string) => path.join(root, 'outside', 'cloud_tmp', `${id}.7z`)],
+    ['角色目录下伪造的 .lz_cloud_tmp', (id: string) => path.join(modParent, '.lz_cloud_tmp', `${id}.7z`)]
+  ])('%s 不视为受管临时路径：begin 拒绝且恢复隔离 WAL、不删受害者', async (_label, forge) => {
+    const txId = 'forged-temp'
+    const victim = writeAt(path.dirname(forge(txId)), path.basename(forge(txId)), 'user data')
+    expect(() => beginFor(modDir, { txId, tempArchivePath: victim })).toThrowError(CloudWalError)
+    expect(walExists(txId)).toBe(false)
+
+    const tx = beginFor(modDir, { txId })
+    fs.writeFileSync(getWalFilePath(txId), JSON.stringify({ ...tx, phase: 'staging', tempArchivePath: victim }, null, 2))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const summary = await recoverPendingTransactions()
+
+    expect(fs.readFileSync(victim, 'utf8')).toBe('user data')
+    expect(summary.corrupt).toEqual([`tx-${txId}.json`])
+    expect(summary.recovered).toEqual([])
+    expect(summary.quarantined.some((item) => item.originalName === `tx-${txId}.json`)).toBe(true)
     expect(warn).toHaveBeenCalled()
   })
 
