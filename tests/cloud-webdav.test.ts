@@ -237,6 +237,31 @@ function createMemoryStore() {
         res.end()
         return
       }
+      if (req.method === 'MOVE') {
+        const source = files.get(req.url)
+        const destination = req.headers.destination
+        if (source === undefined) {
+          res.statusCode = 404
+          res.end()
+          return
+        }
+        if (!destination) {
+          res.statusCode = 400
+          res.end()
+          return
+        }
+        const target = new URL(destination).pathname
+        if (req.headers.overwrite === 'F' && files.has(target)) {
+          res.statusCode = 412
+          res.end()
+          return
+        }
+        files.set(target, source)
+        files.delete(req.url)
+        res.statusCode = 201
+        res.end()
+        return
+      }
       res.statusCode = 405
       res.end()
     }
@@ -1805,6 +1830,79 @@ describe('无 MOVE 后端降级 (T7)', () => {
       '/LZManagerArchive/zzz/manifest.json'
     ])
     expect(JSON.parse(store.files.get('/LZManagerArchive/zzz/manifest.json')!).revision).toBe(3)
+  })
+})
+
+describe('MOVE 提交的清单备份耐久性 (§6.3)', () => {
+  const mainPath = '/LZManagerArchive/zzz/manifest.json'
+  const prevPath = '/LZManagerArchive/zzz/manifest.prev.json'
+
+  it('只在上一版备份确认写入后才 MOVE 主清单并释放提交锁', async () => {
+    const initial = seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 3)
+    const initialRaw = JSON.stringify(initial, null, 2)
+    const store = createMemoryStore()
+    store.files.set(mainPath, initialRaw)
+    let releasePrev!: () => void
+    const prevGate = new Promise<void>((resolve) => { releasePrev = resolve })
+    let prevReached!: () => void
+    const sawPrev = new Promise<void>((resolve) => { prevReached = resolve })
+    let holdPrev = true
+    const server = await startServer(async (req, res) => {
+      if (holdPrev && req.method === 'PUT' && req.url === prevPath) {
+        holdPrev = false
+        prevReached()
+        await prevGate
+      }
+      store.handler(req, res)
+    })
+    const client = makeClient(server.url, { supportsMove: true })
+    let settled = false
+    const commit = client.commitManifestAtomic('zzz', (draft) => {
+      draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+    }).then((value) => {
+      settled = true
+      return value
+    })
+
+    await sawPrev
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(settled, '备份 PUT 未完成时提交不得宣告成功').toBe(false)
+    } finally {
+      releasePrev()
+    }
+    const merged = await commit
+    expect(merged.revision).toBe(4)
+    expect(store.files.get(prevPath)).toBe(initialRaw)
+    const active = JSON.parse(store.files.get(mainPath)!)
+    expect(active.revision).toBe(4)
+    expect(Object.keys(active.entries).sort()).toEqual(['妮可::B', '安比::A'])
+    expect(server.records.some((r) => r.method === 'MOVE')).toBe(true)
+  })
+
+  it('上一版备份写入失败时不 MOVE 主清单，远端保持原版本', async () => {
+    const initial = seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 3)
+    const initialRaw = JSON.stringify(initial, null, 2)
+    const store = createMemoryStore()
+    store.files.set(mainPath, initialRaw)
+    const server = await startServer((req, res) => {
+      if (req.method === 'PUT' && req.url === prevPath) {
+        res.statusCode = 500
+        res.end()
+        return
+      }
+      store.handler(req, res)
+    })
+    const client = makeClient(server.url, { supportsMove: true })
+
+    await expectCloudErrorAsync(
+      () => client.commitManifestAtomic('zzz', (draft) => {
+        draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+      }),
+      'CLOUD_WEBDAV_HTTP_ERROR'
+    )
+    expect(store.files.get(mainPath)).toBe(initialRaw)
+    expect(server.records.some((r) => r.method === 'MOVE')).toBe(false)
   })
 })
 

@@ -1074,18 +1074,17 @@ export class CloudWebDavClient {
       }
       const payload = JSON.stringify(merged, null, 2)
 
+      // 上一版备份必须在替换主清单之前确认落盘：MOVE 后再 fire-and-forget 会让提交先宣告成功，
+      // 随后的断网/崩溃留下旧 prev，下一笔提交还可能反超前一笔的备份写；备份失败时主清单应保持原样。
+      if (prevRaw) {
+        await this.putText(`${gameId}/manifest.prev.json`, prevRaw, 'application/json; charset=utf-8')
+      }
       if (this.supportsMove) {
         const tmpPath = `${gameId}/manifest.tmp.${randomUUID().slice(0, 8)}.json`
         await this.putText(tmpPath, payload, 'application/json; charset=utf-8')
         await this.move(tmpPath, `${gameId}/manifest.json`, true)
-        if (prevRaw) {
-          void this.putText(`${gameId}/manifest.prev.json`, prevRaw, 'application/json; charset=utf-8').catch(() => {})
-        }
       } else {
-        // T7：先确认备份清单 2xx，再写主清单，避免中途失败后两边都不可读
-        if (prevRaw) {
-          await this.putText(`${gameId}/manifest.prev.json`, prevRaw, 'application/json; charset=utf-8')
-        }
+        // T7：无 MOVE 时直接覆盖主清单；prev 已在上方先确认 2xx，避免中途失败后两边都不可读
         await this.putText(`${gameId}/manifest.json`, payload, 'application/json; charset=utf-8')
       }
 
