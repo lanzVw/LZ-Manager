@@ -262,6 +262,11 @@ function createMemoryStore() {
         res.end()
         return
       }
+      if (req.method === 'DELETE') {
+        res.statusCode = files.delete(req.url) ? 204 : 404
+        res.end()
+        return
+      }
       res.statusCode = 405
       res.end()
     }
@@ -1903,6 +1908,121 @@ describe('MOVE 提交的清单备份耐久性 (§6.3)', () => {
     )
     expect(store.files.get(mainPath)).toBe(initialRaw)
     expect(server.records.some((r) => r.method === 'MOVE')).toBe(false)
+  })
+
+  it.each([405, 501])('运行时 MOVE 返回 %s 时降级为直写主清单、清理临时文件，后续提交不再尝试 MOVE', async (moveStatus) => {
+    const initial = seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 3)
+    const initialRaw = JSON.stringify(initial, null, 2)
+    const store = createMemoryStore()
+    store.files.set(mainPath, initialRaw)
+    const server = await startServer((req, res) => {
+      if (req.method === 'MOVE') {
+        res.statusCode = moveStatus
+        res.end()
+        return
+      }
+      store.handler(req, res)
+    })
+    const client = makeClient(server.url, { supportsMove: true })
+
+    const merged = await client.commitManifestAtomic('zzz', (draft) => {
+      draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+    })
+
+    expect(merged.revision).toBe(4)
+    expect(store.files.get(prevPath)).toBe(initialRaw)
+    expect(Object.keys(JSON.parse(store.files.get(mainPath)!).entries).sort()).toEqual(['妮可::B', '安比::A'])
+    expect([...store.files.keys()].filter((key) => key.includes('manifest.tmp.'))).toEqual([])
+    expect(server.records.filter((r) => r.method === 'MOVE')).toHaveLength(1)
+    expect(server.records.some((r) => r.method === 'PUT' && r.url === mainPath)).toBe(true)
+
+    await client.commitManifestAtomic('zzz', (draft) => {
+      draft.entries['妮可::C'] = entry('妮可::C', 'arch-c')
+    })
+    // 这次提交直接走 PUT：既不重复撞 runtime 的 MOVE 失败，也不留下新临时文件
+    expect(server.records.filter((r) => r.method === 'MOVE')).toHaveLength(1)
+    expect([...store.files.keys()].filter((key) => key.includes('manifest.tmp.'))).toEqual([])
+    expect(JSON.parse(store.files.get(mainPath)!).revision).toBe(5)
+  })
+
+  it('MOVE 已在服务端生效但响应 503 丢失时，重试 404 后按主清单原文确认提交成功而非误报失败', async () => {
+    const initial = seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 3)
+    const initialRaw = JSON.stringify(initial, null, 2)
+    const store = createMemoryStore()
+    store.files.set(mainPath, initialRaw)
+    let dropped = false
+    const server = await startServer((req, res) => {
+      if (!dropped && req.method === 'MOVE') {
+        dropped = true
+        const source = store.files.get(req.url)
+        const destination = new URL(String(req.headers.destination)).pathname
+        if (source !== undefined) {
+          store.files.set(destination, source)
+          store.files.delete(req.url)
+        }
+        res.statusCode = 503
+        res.end()
+        return
+      }
+      store.handler(req, res)
+    })
+    const client = makeClient(server.url, {
+      supportsMove: true,
+      retry: { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 10, maxTotalDelayMs: 100, jitterMs: 0, delayScale: 0 }
+    })
+
+    const merged = await client.commitManifestAtomic('zzz', (draft) => {
+      draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+    })
+
+    expect(merged.revision).toBe(4)
+    expect(server.records.filter((r) => r.method === 'MOVE')).toHaveLength(2)
+    expect(server.records.filter((r) => r.method === 'MOVE').map((r) => r.url)).toEqual([
+      expect.stringContaining('/zzz/manifest.tmp.'),
+      expect.stringContaining('/zzz/manifest.tmp.')
+    ])
+    // 没有降级覆盖；成功判定来自实际主清单与本次 payload 一致
+    expect(server.records.some((r) => r.method === 'PUT' && r.url === mainPath)).toBe(false)
+    expect(store.files.get(prevPath)).toBe(initialRaw)
+    const active = JSON.parse(store.files.get(mainPath)!)
+    expect(active.revision).toBe(4)
+    expect(Object.keys(active.entries).sort()).toEqual(['妮可::B', '安比::A'])
+    expect([...store.files.keys()].filter((key) => key.includes('manifest.tmp.'))).toEqual([])
+  })
+
+  it('MOVE 明确失败且主清单仍旧时保留错误，不把其它内容误认成自己的提交也不额外盲写', async () => {
+    const initial = seedManifest({ '安比::A': entry('安比::A', 'arch-a') }, 3)
+    const initialRaw = JSON.stringify(initial, null, 2)
+    const store = createMemoryStore()
+    store.files.set(mainPath, initialRaw)
+    const server = await startServer((req, res) => {
+      if (req.method === 'MOVE') {
+        res.statusCode = 500
+        res.end()
+        return
+      }
+      store.handler(req, res)
+    })
+    const client = makeClient(server.url, { supportsMove: true })
+
+    await expectCloudErrorAsync(
+      () => client.commitManifestAtomic('zzz', (draft) => {
+        draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+      }),
+      'CLOUD_WEBDAV_HTTP_ERROR'
+    )
+
+    expect(store.files.get(mainPath)).toBe(initialRaw)
+    expect(server.records.filter((r) => r.method === 'MOVE')).toHaveLength(1)
+    expect(server.records.some((r) => r.method === 'PUT' && r.url === mainPath)).toBe(false)
+    // 只有 405/501 才证明服务端不支持 MOVE；普通失败后下一次提交仍应继续走 MOVE，而不是永久降级
+    await expectCloudErrorAsync(
+      () => client.commitManifestAtomic('zzz', (draft) => {
+        draft.entries['妮可::B'] = entry('妮可::B', 'arch-b')
+      }),
+      'CLOUD_WEBDAV_HTTP_ERROR'
+    )
+    expect(server.records.filter((r) => r.method === 'MOVE')).toHaveLength(2)
   })
 })
 

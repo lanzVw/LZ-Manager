@@ -1082,7 +1082,7 @@ export class CloudWebDavClient {
       if (this.supportsMove) {
         const tmpPath = `${gameId}/manifest.tmp.${randomUUID().slice(0, 8)}.json`
         await this.putText(tmpPath, payload, 'application/json; charset=utf-8')
-        await this.move(tmpPath, `${gameId}/manifest.json`, true)
+        await this.moveManifestWithFallback(tmpPath, `${gameId}/manifest.json`, payload)
       } else {
         // T7：无 MOVE 时直接覆盖主清单；prev 已在上方先确认 2xx，避免中途失败后两边都不可读
         await this.putText(`${gameId}/manifest.json`, payload, 'application/json; charset=utf-8')
@@ -1091,6 +1091,40 @@ export class CloudWebDavClient {
       await this.writeManifestCache(gameId, merged)
       return merged
     })
+  }
+
+  /**
+   * MOVE 可能“服务端已执行、响应丢失”：503 后的自动重试会因源文件已消失得到 404，
+   * 此时不能把已生效的提交报成失败让上层重复重建。以主清单原文为准：与本次 payload 完全一致才算成功。
+   * 运行时才暴露的 405/501 降级为直写主清单（主清单替换不再原子，与探针阶段不支持 MOVE 的回退等价）。
+   */
+  private async moveManifestWithFallback(tmpPath: string, mainPath: string, payload: string): Promise<void> {
+    try {
+      await this.move(tmpPath, mainPath, true)
+      return
+    } catch (err: any) {
+      const status = err instanceof CloudWebDavError ? err.details?.httpStatus : undefined
+      if (status === 405 || status === 501) {
+        this.supportsMove = false
+        try {
+          await this.putText(mainPath, payload, 'application/json; charset=utf-8')
+        } finally {
+          await this.delete(tmpPath).catch((cleanupErr: any) => {
+            console.warn(`[cloud-webdav] MOVE 降级提交后清理临时清单失败（主清单不受影响）: ${cleanupErr?.code || 'HTTP'}`)
+          })
+        }
+        return
+      }
+      let observed: string | null
+      try {
+        observed = await this.getTextOrNull(mainPath)
+      } catch {
+        // 无法读取主清单时保留原始 MOVE 错误；宁可让上层稍后重试，也不盲目再写一份
+        throw err
+      }
+      if (observed === payload) return
+      throw err
+    }
   }
 
   private mergeEntries(
@@ -1792,7 +1826,8 @@ export class CloudWebDavClient {
     if (res.statusCode === 401 || res.statusCode === 403) {
       throw new CloudWebDavError('CLOUD_WEBDAV_AUTH_FAILED', 'WebDAV 鉴权失败，请检查用户名与密码')
     }
-    throw new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `${action} 失败（HTTP ${res.statusCode}）`)
+    // httpStatus 只供内部判断运行时能力降级，不包含地址或响应原文
+    throw new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `${action} 失败（HTTP ${res.statusCode}）`, { httpStatus: res.statusCode })
   }
 
   private parsePropfind(xml: string): WebDavPropfindEntry[] {
