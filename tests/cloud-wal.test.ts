@@ -114,8 +114,8 @@ describe('cloud-wal 持久化', () => {
   })
 
   it('completeTransaction 清理 backupDir、临时包与 WAL，且可重复调用', async () => {
-    const tempArchive = writeAt(modParent, 'archive.7z', 'zip')
-    const tx = beginFor(modDir, { tempArchivePath: tempArchive })
+    const tempArchive = writeAt(path.join(modParent, '.lz_cloud_tmp'), 'temp-complete.7z', 'zip')
+    const tx = beginFor(modDir, { txId: 'temp-complete', tempArchivePath: tempArchive })
     fs.mkdirSync(tx.backupDir, { recursive: true })
     fs.writeFileSync(path.join(tx.backupDir, 'old.ini'), 'old')
     savePhase(tx.txId, 'swapped')
@@ -223,7 +223,7 @@ describe('T13 崩溃自愈（4 种崩溃态）', () => {
     '%s：清理 stageDir/临时包与 WAL，原 Mod 不受影响',
     async (phase) => {
       const target = makeMod(`crash-${phase}`)
-      const tempArchive = writeAt(modParent, `${phase}.7z`, 'zip')
+      const tempArchive = writeAt(path.join(modParent, '.lz_cloud_tmp'), `id-${phase}.7z`, 'zip')
       const tx = beginFor(target, { txId: `id-${phase}`, tempArchivePath: tempArchive })
       const stageFile = writeAt(tx.stageDir, 'new.ini', 'new')
       savePhase(tx.txId, phase)
@@ -432,7 +432,7 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
 
   it('completeTransaction 遇到 tempArchivePath 指向目录时跳过删除并 warn', async () => {
     const target = makeMod('temp-dir-complete')
-    const tempDir = path.join(modParent, 'temp-dir-complete-archive')
+    const tempDir = path.join(modParent, '.lz_cloud_tmp', 'id-temp-complete.7z')
     fs.mkdirSync(tempDir, { recursive: true })
     fs.writeFileSync(path.join(tempDir, 'keep.ini'), 'keep')
     const tx = beginFor(target, { txId: 'id-temp-complete', tempArchivePath: tempDir })
@@ -448,7 +448,7 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
 
   it('recoverPendingTransactions 遇到 tempArchivePath 指向目录时跳过删除并 warn', async () => {
     const target = makeMod('temp-dir-recover')
-    const tempDir = path.join(modParent, 'temp-dir-recover-archive')
+    const tempDir = path.join(modParent, '.lz_cloud_tmp', 'id-temp-recover.7z')
     fs.mkdirSync(tempDir, { recursive: true })
     fs.writeFileSync(path.join(tempDir, 'keep.ini'), 'keep')
     const tx = beginFor(target, { txId: 'id-temp-recover', tempArchivePath: tempDir })
@@ -463,6 +463,23 @@ describe('返工：WAL 篡改防护与补齐状态', () => {
     expect(fs.existsSync(tx.stageDir)).toBe(false)
     expect(walExists(tx.txId)).toBe(false)
     expect(warn.mock.calls.some((args) => String(args[0]).includes('非普通文件'))).toBe(true)
+  })
+
+  it('被篡改的 tempArchivePath 指向任意常规文件时隔离 WAL 且绝不删除受害文件', async () => {
+    const victim = writeAt(modParent, 'keep-me.txt', 'user data')
+    const tx = beginFor(modDir, { txId: 'id-tampered-temp' })
+    const tampered = { ...tx, phase: 'staging', tempArchivePath: victim }
+    fs.writeFileSync(getWalFilePath(tx.txId), JSON.stringify(tampered, null, 2))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const summary = await recoverPendingTransactions()
+
+    expect(fs.readFileSync(victim, 'utf8')).toBe('user data')
+    expect(fs.existsSync(getWalFilePath(tx.txId))).toBe(false)
+    expect(summary.recovered).not.toContain(tx.txId)
+    expect(summary.corrupt).toContain(`tx-${tx.txId}.json`)
+    expect(summary.quarantined.some((item) => item.originalName === `tx-${tx.txId}.json`)).toBe(true)
+    expect(warn).toHaveBeenCalled()
   })
 
   it('WAL 内 backupDir 越出兄弟约束时 quarantine 保留原文，不触碰被指向目录且不再参与恢复', async () => {

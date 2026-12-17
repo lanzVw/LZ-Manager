@@ -152,6 +152,20 @@ function writeWalAtomic(tx: WalTransaction): void {
   }
 }
 
+/**
+ * 临时包只能位于归档服务自建的临时根，且文件名必须绑定本事务。
+ * 只检查“是普通文件”不足以对抗被篡改的 WAL：任意 mod.json、配置或其它 Mod 文件同样是普通文件。
+ */
+function isOwnedTempArchivePath(tempPath: unknown, txId: string): tempPath is string {
+  if (typeof tempPath !== 'string' || tempPath.length === 0) return false
+  const resolved = path.resolve(tempPath)
+  const parentName = path.basename(path.dirname(resolved))
+  return (
+    (parentName === '.lz_cloud_tmp' || parentName === 'cloud_tmp') &&
+    path.basename(resolved) === `${txId}.7z`
+  )
+}
+
 function validateWal(value: any, fileName: string): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return '不是 JSON 对象'
   const match = WAL_FILE_PATTERN.exec(fileName)
@@ -173,8 +187,8 @@ function validateWal(value: any, fileName: string): string | null {
   if (typeof value.createdAt !== 'string' || typeof value.updatedAt !== 'string') {
     return 'createdAt/updatedAt 缺失'
   }
-  if (value.tempArchivePath !== undefined && typeof value.tempArchivePath !== 'string') {
-    return 'tempArchivePath 非法'
+  if (value.tempArchivePath !== undefined && !isOwnedTempArchivePath(value.tempArchivePath, value.txId)) {
+    return 'tempArchivePath 非法或越出受管临时目录'
   }
   return null
 }
@@ -274,6 +288,9 @@ export function beginTransaction(input: BeginWalTransactionInput): WalTransactio
   const stageDir = path.resolve(input.stageDir)
   const backupDir = path.resolve(input.backupDir)
   assertSiblingPair(modDir, stageDir, backupDir)
+  if (input.tempArchivePath !== undefined && !isOwnedTempArchivePath(input.tempArchivePath, input.txId)) {
+    throw new CloudWalError('CLOUD_INVALID_PATH', '临时归档必须位于受管临时目录且以本事务 ID 命名')
+  }
 
   const filePath = getWalFilePath(input.txId)
   if (fs.existsSync(toWinLongPath(filePath))) {
