@@ -1635,6 +1635,115 @@ describe('流式下载', () => {
     expect(fs.existsSync(target)).toBe(false)
     expect(fs.readdirSync(dir).filter((name) => name.includes('.part-'))).toEqual([])
   })
+
+  async function withinDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(message)), ms)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  it('302 重定向响应正文长期不结束时仍立即跟随 Location 完成下载', async () => {
+    const payload = Buffer.from('download-after-hanging-redirect'.repeat(64), 'utf8')
+    const server = await startRawServer((req, res) => {
+      if (req.url?.endsWith('/redirect.7z')) {
+        res.statusCode = 302
+        res.setHeader('Location', '/final/blob.7z')
+        res.setHeader('Content-Length', '1000000')
+        res.write(Buffer.alloc(256, 7))
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      res.end(payload)
+    })
+    const dir = tempDir('lz-webdav-dl-redirect-hang-')
+    const target = path.join(dir, 'blob.7z')
+
+    await withinDeadline(
+      makeClient(server.url, { responseStallTimeoutMs: 5_000 }).downloadFile('zzz/blobs/redirect.7z', target),
+      1_500,
+      'download hung on non-2xx redirect body'
+    )
+
+    expect(server.records.map((record) => record.url)).toEqual([
+      '/LZManagerArchive/zzz/blobs/redirect.7z',
+      '/final/blob.7z'
+    ])
+    expect(fs.readFileSync(target)).toEqual(payload)
+    expect(fs.readdirSync(dir)).toEqual(['blob.7z'])
+  })
+
+  it.each([429, 503])('HTTP %i 响应头已到但正文不结束时仍退避重试并完成下载', async (status) => {
+    const payload = Buffer.from(`download-after-${status}-`.repeat(128), 'utf8')
+    let attempts = 0
+    const server = await startRawServer((_req, res) => {
+      attempts += 1
+      if (attempts === 1) {
+        res.statusCode = status
+        if (status === 429) res.setHeader('Retry-After', '0')
+        res.setHeader('Content-Length', '1000000')
+        res.write('still thinking')
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Length', String(payload.length))
+      res.end(payload)
+    })
+    const dir = tempDir(`lz-webdav-dl-retry-hang-${status}-`)
+    const target = path.join(dir, 'blob.7z')
+    let completed: boolean | undefined
+
+    await withinDeadline(
+      makeClient(server.url, {
+        responseStallTimeoutMs: 5_000,
+        retry: { maxRetries: 2, baseDelayMs: 5, jitterMs: 0 }
+      }).downloadFile('zzz/blobs/retry.7z', target).then(() => { completed = true }),
+      1_500,
+      'download hung on non-2xx retry body'
+    )
+
+    expect(completed).toBe(true)
+    expect(attempts).toBe(2)
+    expect(fs.readFileSync(target)).toEqual(payload)
+    expect(fs.readdirSync(dir)).toEqual(['blob.7z'])
+  })
+
+  it.each([
+    { status: 404, code: 'CLOUD_WEBDAV_HTTP_ERROR', message: 'GET 失败（HTTP 404）' },
+    { status: 401, code: 'CLOUD_WEBDAV_AUTH_FAILED', message: 'WebDAV 鉴权失败，请检查用户名与密码' },
+    { status: 302, code: 'CLOUD_WEBDAV_HTTP_ERROR', message: 'GET 失败（HTTP 302）' }
+  ])('非 2xx（HTTP $status）正文长期不结束时立即失败且不落盘', async ({ status, code, message }) => {
+    const server = await startRawServer((_req, res) => {
+      res.statusCode = status
+      res.setHeader('Content-Length', '1000000')
+      res.write('error body that never ends')
+    })
+    const dir = tempDir(`lz-webdav-dl-error-hang-${status}-`)
+    const target = path.join(dir, 'blob.7z')
+
+    const caught = await withinDeadline(
+      makeClient(server.url, { responseStallTimeoutMs: 5_000 })
+        .downloadFile('zzz/blobs/error.7z', target)
+        .then(() => null, (err) => err),
+      1_500,
+      'download hung on non-2xx error body'
+    )
+
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    expect(caught.code).toBe(code)
+    expect(caught.message).toBe(message)
+    expect(server.records).toHaveLength(1)
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(dir)).toEqual([])
+  })
 })
 
 describe('远端归档流式 SHA-256 校验', () => {

@@ -1534,12 +1534,11 @@ export class CloudWebDavClient {
         if (spec.downloadPath) {
           const status = res.statusCode || 0
           if (status < 200 || status >= 300) {
-            // 非 2xx（含重定向）不落盘；排空响应体后把状态交回统一错误映射
-            res.on('end', () => {
-              finish(null, { statusCode: status, headers: res.headers, body: Buffer.alloc(0) })
-            })
-            res.on('error', (err) => finish(err))
-            res.resume()
+            // 非 2xx（含重定向/限流/错误页）只需要状态与响应头；错误页可能无限流或长期不结束，
+            // 排空会把上层重定向/重试/错误映射永久卡住，与摘要分支同口径立即销毁连接。
+            res.on('error', () => { /* 主动销毁的传输错误不再参与结算 */ })
+            res.destroy()
+            finish(null, { statusCode: status, headers: res.headers, body: Buffer.alloc(0) })
             return
           }
 
