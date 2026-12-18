@@ -7,6 +7,7 @@
     "test:m5gui2": "playwright test tests/electron-m5gui2.spec.ts --workers=1 --reporter=list",
     "test:m5retry": "playwright test tests/electron-m5retry.spec.ts --workers=1 --reporter=list",
     "test:m5g3": "playwright test tests/electron-m5g3.spec.ts --workers=1 --reporter=list",
+    "test:m5overlay": "playwright test tests/electron-m5overlay.spec.ts --workers=1 --reporter=list",
     "report": "playwright show-report"
   },
   "devDependencies": {

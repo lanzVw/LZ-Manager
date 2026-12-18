@@ -9,6 +9,7 @@
   - `tests/electron-m5gui2.spec.ts`：G6/G9/G10/G11 主界面真机门禁（当前最终证据为 run10）。
   - `tests/electron-m5retry.spec.ts`：§6.2 本地故障注入代理等价门禁（真实 Electron + 真实上游）。
   - `tests/electron-m5g3.spec.ts`：G3 归档进度与取消门禁。
+  - `tests/electron-m5overlay.spec.ts`：G7/G8 Overlay 隔离 profile 门禁（自有临时 APPDATA/LOCALAPPDATA/TEMP、合成 config/Mod 根/预设，不读写真实配置与 Mod；归档/恢复状态变化用主进程→渲染进程合成 `cloud:stateChanged` 事件，不访问真实远端）。
   - `package.json` / `package-lock.json` / `playwright.config.ts` / `fixtures/`。
 - `m5-retry-gate/`：门禁依赖的纯 Node 代理与一次性运维脚本。
   - `retry-proxy.js`、`retry-proxy.d.ts`：`electron-m5retry.spec.ts` 通过 `../m5-retry-gate/retry-proxy` 相对导入。
@@ -48,6 +49,14 @@ LZ_EXPECTED_HEAD=$(git -C ../../.. rev-parse --short HEAD) \
 npm run test:m5gui2
 npm run test:m5retry
 npm run test:m5g3
+npm run test:m5overlay
 ```
+
+`electron-m5overlay.spec.ts` 额外约定：
+
+- 启动前检查无其它 `electron.exe`；发现即失败且不终止。只关闭/终止本次启动的 Electron PID 树与测试自行拉起的占目录子进程。
+- 使用独立的 `LZ_REPO_ROOT` 构建产物（启动 `dist/main/index.cjs`），将 `APPDATA` / `LOCALAPPDATA` / `TEMP` / `TMP` 指向 `LZ_EVIDENCE_DIR` 下本次 run 独有目录（默认 `tests/real-gates/evidence/m5-overlay/p-<runTag>`）；预置的合成 `config.json` 关闭 Persist Bridge 与云归档、URL/用户名为空且无凭据，Mod 根与预设夹具全部位于该临时目录，finally 删除。
+- 覆盖边界：验证的是真实 Electron 渲染层 Overlay bundle（经 `window.lz.showOverlay()` 显示，关闭「仅游戏内显示」）的用户路径；**不是真实游戏前台/游戏内 Overlay**，键盘 Enter 路径是 Playwright CDP 渲染层合成 `keydown`（非 OS 全局热键、非物理键盘/手柄），手柄轮询与真实远端归档/恢复未覆盖。
+- 仅读取 `cloud:getSecretStatus` / `cloud:getQueueState` 等本地非敏感状态并核对无 `cloud-secrets.bin`、无 `cloud-wal` / `cloud-cache` 残留；不发起任何远端请求。运行日志与截图写入 `LZ_EVIDENCE_DIR`（Git 忽略），不提交证据。
 
 常规单元测试、类型检查、lint、构建仍在仓库根 `npm test` / `npm run typecheck` / `npm run lint` / `npm run build`；本目录的 `.spec.ts` 不被 Vitest、tsc、ESLint 或 electron-builder 纳入，也不应把 `node_modules/`、`evidence/`、`legacy/` 或生成报告提交进 Git。
