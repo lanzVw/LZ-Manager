@@ -1250,7 +1250,9 @@ export class CloudArchiveService {
         await this.assertRemoteArchiveIntact(tx)
         const manifest = await this.webdav.getManifest(tx.gameId)
         const existing = manifest.entries[tx.modKey]
-        if (!existing || existing.archiveId !== tx.archiveId) {
+        // 墓碑保留旧 archiveId，同 id 只说明它曾指向同一归档对象，不代表本次归档已提交；
+        // 按幂等跳过会把已删除条目当已提交并删掉唯一本地备份。
+        if (!existing || existing.deleted === true || existing.archiveId !== tx.archiveId) {
           const entry = this.buildEntryFromWal(tx)
           await this.webdav.commitManifestAtomic(tx.gameId, (draft) => {
             draft.entries[tx.modKey] = entry

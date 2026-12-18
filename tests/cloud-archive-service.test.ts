@@ -1211,6 +1211,111 @@ describe('CloudArchiveService swapped 事务续传', () => {
     expect(fs.existsSync(backupDir)).toBe(false)
   })
 
+  it('秒归档复用已被墓碑化的同 archiveId 且提交失败：续传应重建活跃清单条目，不能按幂等跳过', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    const first = await archive(h.service)
+    expect(first.phase).toBe('completed')
+    const archivedId = (await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId
+
+    const restored = await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    expect(restored.phase).toBe('completed')
+
+    // 远端删除只留下墓碑并保留 archiveId；blob DELETE 与本地 clearCloudArchiveMeta 都失败
+    expect(await h.service.markDeleted('zzz', '角色A::ModA')).toBe(true)
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA']).toMatchObject({
+      deleted: true,
+      archiveId: archivedId
+    })
+    const archivedDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    expect(readJson(path.join(archivedDir, 'mod.json')).cloudArchive).toMatchObject({
+      status: 'local_synced',
+      archiveId: archivedId
+    })
+    expect(h.webdav.blobs.has(`zzz/blobs/${archivedId}.7z`)).toBe(true)
+
+    // 秒归档命中旧 blob，交换已完成但清单提交失败，留下 swapped + manifestCommitted=false WAL
+    h.webdav.failNextCommit = new Error('manifest temporarily unavailable')
+    const second = await archive(h.service, { forceReupload: false })
+    expect(second.phase).toBe('failed')
+    expect(second.instantArchive).toBe(true)
+    const tx = cloudWal.readTransaction(second.taskId)!
+    expect(tx).toMatchObject({
+      phase: 'swapped',
+      manifestCommitted: false,
+      archiveId: archivedId
+    })
+    expect(readJson(path.join(archivedDir, 'mod.json')).cloudArchive).toMatchObject({
+      status: 'archived',
+      archiveId: archivedId
+    })
+    expect(fs.existsSync(path.join(tx.backupDir, 'mod.ini'))).toBe(true)
+
+    const resumed = await h.service.resumeSwappedTransactions()
+
+    expect(resumed.errors).toEqual([])
+    expect(resumed.completed).toContain(second.taskId)
+    expect(resumed.skipped).not.toContain(second.taskId)
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    expect(entry).toBeTruthy()
+    expect(entry.deleted).not.toBe(true)
+    expect(entry.deletedAt).toBeUndefined()
+    expect(entry).toMatchObject({
+      modKey: '角色A::ModA',
+      archiveId: archivedId,
+      archiveSha256: tx.archiveSha256,
+      archiveSize: tx.archiveSize,
+      unpackedSize: tx.unpackedSize,
+      unpackedFileCount: tx.unpackedFileCount,
+      contentFingerprint: tx.contentFingerprint
+    })
+    expect(entry.metaSnapshot.name).toBe('测试Mod')
+    expect(cloudWal.readTransaction(second.taskId)).toBeNull()
+    expect(fs.existsSync(tx.backupDir)).toBe(false)
+    expect(readJson(path.join(archivedDir, 'mod.json')).cloudArchive).toMatchObject({
+      status: 'archived',
+      archiveId: archivedId
+    })
+    const rebuilt = await h.service.rebuildIndexFromRemote('zzz')
+    expect(rebuilt.linked).toContain('角色A::ModA')
+  })
+
+  it('同 archiveId 的活跃清单条目仍按幂等 skipped 收尾，不重写清单', async () => {
+    const txId = 'resume-active-same-id'
+    const { backupDir } = swappedArchiveTx(txId)
+    const h = setup()
+    h.webdav.seed('zzz', [
+      makeEntry('zzz', {
+        modKey: '角色A::ModR',
+        characterName: '角色A',
+        folderName: 'ModR',
+        displayName: '清单现有名',
+        archiveId: 'archive-resume',
+        archiveSha256: resumeBlobSha256,
+        archiveSize: resumeBlob.length,
+        metaSnapshot: { name: '清单现有名' }
+      })
+    ])
+    h.webdav.blobs.set('zzz/blobs/archive-resume.7z', resumeBlob)
+    await cloudWal.atomicSwapModDir(cloudWal.readTransaction(txId)!)
+
+    const result = await h.service.resumeSwappedTransactions()
+
+    expect(result.errors).toEqual([])
+    expect(result.completed).toEqual([txId])
+    expect(result.skipped).toEqual([txId])
+    expect(h.webdav.calls).not.toContain('commit:zzz')
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModR']
+    expect(entry.displayName).toBe('清单现有名')
+    expect(entry.metaSnapshot.name).toBe('清单现有名')
+    expect(entry.deleted).toBeUndefined()
+    expect(cloudWal.readTransaction(txId)).toBeNull()
+    expect(fs.existsSync(backupDir)).toBe(false)
+  })
+
   it('远端 blob 同为 12 字节但内容不同：拒绝补提交，保留 WAL、备份与原目录锁', async () => {
     const txId = 'resume-corrupt-same-length'
     const { modDir, backupDir } = swappedArchiveTx(txId)
