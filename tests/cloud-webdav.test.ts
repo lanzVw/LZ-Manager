@@ -1494,6 +1494,84 @@ describe('父集合预创建（409 修复）', () => {
     )
     expect(server.records.some((record) => record.method === 'PUT')).toBe(false)
   })
+
+  it.each([
+    { name: '非空 remoteBasePath', remoteBasePath: '/LZManagerArchive', relPath: 'blob.7z' },
+    { name: '嵌套 relPath', remoteBasePath: '', relPath: 'zzz/blobs/a.7z' }
+  ])('预取消的 putFile 不发起任何网络请求（$name）', async ({ remoteBasePath, relPath }) => {
+    const server = await startServer((_req, res) => {
+      res.statusCode = 201
+      res.end()
+    })
+    const dir = tempDir('lz-cloud-mkcol-preabort-')
+    const localFile = path.join(dir, 'blob.7z')
+    fs.writeFileSync(localFile, Buffer.from('pre-aborted-upload'))
+    const client = makeClient(server.url, { remoteBasePath })
+    const controller = new AbortController()
+    controller.abort()
+
+    let caught: any
+    try {
+      await client.putFile(relPath, localFile, { signal: controller.signal })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeTruthy()
+    expect(caught.name).toBe('AbortError')
+    expect(caught.message).toBe('上传已取消')
+    expect(caught).not.toBeInstanceOf(CloudWebDavError)
+    expect(server.records).toEqual([])
+  })
+
+  it('MKCOL 等待期间取消上传立即返回 AbortError 且不继续后续父集合或 PUT', async () => {
+    let markSecondMkcol!: () => void
+    const secondMkcol = new Promise<void>((resolve) => { markSecondMkcol = resolve })
+    const server = await startRawServer((req, res) => {
+      if (req.method === 'MKCOL' && req.url === '/LZManagerArchive') {
+        res.statusCode = 201
+        res.end()
+        return
+      }
+      if (req.method === 'MKCOL' && req.url === '/LZManagerArchive/zzz') {
+        markSecondMkcol()
+        // 故意不响应，等待客户端取消
+      }
+    })
+    const dir = tempDir('lz-cloud-mkcol-abort-')
+    const localFile = path.join(dir, 'blob.7z')
+    fs.writeFileSync(localFile, Buffer.from('mkcol-abort-upload'))
+    const controller = new AbortController()
+    const pending = makeClient(server.url).putFile('zzz/blobs/a.7z', localFile, {
+      signal: controller.signal
+    })
+    await secondMkcol
+
+    controller.abort()
+    let timer: NodeJS.Timeout | undefined
+    let caught: any
+    try {
+      await Promise.race([
+        pending.then(
+          () => { throw new Error('upload unexpectedly resolved after abort') },
+          (err) => { caught = err }
+        ),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('upload hung after MKCOL abort')), 1_000)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    expect(caught).toBeTruthy()
+    expect(caught.name).toBe('AbortError')
+    expect(caught.message).toBe('上传已取消')
+    expect(caught).not.toBeInstanceOf(CloudWebDavError)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(server.records.map((record) => `${record.method} ${record.url}`)).toEqual([
+      'MKCOL /LZManagerArchive',
+      'MKCOL /LZManagerArchive/zzz'
+    ])
+  })
 })
 
 describe('流式下载', () => {

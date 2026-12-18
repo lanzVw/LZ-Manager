@@ -914,7 +914,7 @@ export class CloudWebDavClient {
    * 根层级必须走 buildRootUrl，不能经 buildUrl 再拼一次 remoteBasePath。
    * 405/301 由 mkcol 视为已存在；其余失败照常抛出，不能吞成上传成功。
    */
-  private async ensureParentCollections(relPath: string): Promise<void> {
+  private async ensureParentCollections(relPath: string, signal?: AbortSignal): Promise<void> {
     const baseSegments = this.options.remoteBasePath.split('/').filter(Boolean)
     const relSegments = relPath.split('/').filter(Boolean)
     // 最后一段是文件本身，只创建父集合
@@ -923,7 +923,10 @@ export class CloudWebDavClient {
     for (const segment of segments) {
       prefix = prefix ? `${prefix}/${segment}` : segment
       if (this.ensuredCollections.has(prefix)) continue
-      await this.mkcolFromRoot(prefix)
+      // MKCOL 发生在 PUT 建连之前，取消必须在这里就生效，不能继续解析代理或创建目录
+      if (signal?.aborted) throw createAbortError('上传已取消')
+      await this.mkcolFromRoot(prefix, signal)
+      if (signal?.aborted) throw createAbortError('上传已取消')
       this.ensuredCollections.add(prefix)
     }
   }
@@ -949,7 +952,8 @@ export class CloudWebDavClient {
     const options: PutFileOptions = typeof contentTypeOrOptions === 'string'
       ? { contentType: contentTypeOrOptions }
       : contentTypeOrOptions
-    await this.ensureParentCollections(relPath)
+    if (options.signal?.aborted) throw createAbortError('上传已取消')
+    await this.ensureParentCollections(relPath, options.signal)
     const stats = await fs.promises.stat(toWinLongPath(localFile))
     const byteRate = (this.options.uploadLimitKBps || 0) > 0 ? this.options.uploadLimitKBps! * 1024 : undefined
     const res = await this.sendWithRedirects(this.buildUrl(relPath), {
@@ -1048,14 +1052,15 @@ export class CloudWebDavClient {
   }
 
   /** 相对 webdavUrl 根建集合：remoteBasePath 各段自身的创建不能经 buildUrl 二次拼接 */
-  private async mkcolFromRoot(rootRelPath: string): Promise<boolean> {
-    return this.sendMkcol(this.buildRootUrl(rootRelPath))
+  private async mkcolFromRoot(rootRelPath: string, signal?: AbortSignal): Promise<boolean> {
+    return this.sendMkcol(this.buildRootUrl(rootRelPath), signal)
   }
 
-  private async sendMkcol(url: string): Promise<boolean> {
+  private async sendMkcol(url: string, signal?: AbortSignal): Promise<boolean> {
     const res = await this.sendWithRedirects(url, {
       method: 'MKCOL',
-      headers: { 'Content-Length': '0' }
+      headers: { 'Content-Length': '0' },
+      signal
     })
     if (res.statusCode >= 200 && res.statusCode < 300) return true
     if (res.statusCode === 405 || res.statusCode === 301) return false
