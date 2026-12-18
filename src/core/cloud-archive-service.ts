@@ -1872,7 +1872,18 @@ export class CloudArchiveService {
     }
     if (localCloud.contentFingerprint !== scan.contentFingerprint) return false
     const archiveRelPath = blobRelPath(gameId, localCloud.archiveId)
-    const head = await this.webdav.head(archiveRelPath)
+    let head: { headers: Record<string, string | string[] | undefined> } | null
+    try {
+      head = await this.webdav.head(archiveRelPath)
+    } catch (err: any) {
+      if (signal?.aborted) throw err
+      if (this.isArchiveBlobGoneError(err)) {
+        this.warn(`秒归档跳过：旧远端归档不可用（${localCloud.archiveId}），改为重新打包上传`)
+        return false
+      }
+      throw err
+    }
+    if (signal?.aborted) throw createStageAbortedError()
     if (contentLengthOf(head) !== localCloud.archiveSize) return false
     try {
       // 秒归档会立刻把本地原目录换成骨架；仅凭 HEAD 长度相同就信任旧 blob 等于拿损坏远端替换唯一本地副本
@@ -1883,18 +1894,27 @@ export class CloudArchiveService {
         archiveSize: localCloud.archiveSize
       }, signal)
       return true
-    } catch (err) {
-      const httpStatus = err?.details?.httpStatus
-      const oldBlobUnusable = (err instanceof CloudArchiveServiceError && err.code === 'CLOUD_SHA256_MISMATCH') ||
-        (err?.code === 'CLOUD_WEBDAV_HTTP_ERROR' && (httpStatus === 404 || httpStatus === 410))
+    } catch (err: any) {
+      if (signal?.aborted) throw err
+      const oldBlobUnusable =
+        (err instanceof CloudArchiveServiceError && err.code === 'CLOUD_SHA256_MISMATCH') ||
+        this.isArchiveBlobGoneError(err)
       if (oldBlobUnusable) {
-        // 本地内容仍完整且指纹未变：旧包摘要不符或 HEAD 后被判定不存在，放弃引用并走正常打包上传签发新 archiveId
+        // 本地内容仍完整且指纹未变：旧包摘要不符或 HEAD/GET 判定不存在，放弃引用并走正常打包上传签发新 archiveId
         this.warn(`秒归档跳过：旧远端归档不可用（${localCloud.archiveId}），改为重新打包上传`)
         return false
       }
       // 网络/鉴权/取消等无法得出结论的失败直接上抛，不拿本地唯一副本冒险交换或提交
       throw err
     }
+  }
+
+  /** 仅 404/410 说明旧 blob 已不可用；网络、鉴权与取消错误必须原样传播 */
+  private isArchiveBlobGoneError(err: any): boolean {
+    if (err?.name === 'AbortError' || err?.code === 'ABORT_ERR') return false
+    if (err?.code !== 'CLOUD_WEBDAV_HTTP_ERROR') return false
+    const httpStatus = err?.details?.httpStatus
+    return httpStatus === 404 || httpStatus === 410
   }
 
   private async executeRestore(task: InternalTask): Promise<void> {

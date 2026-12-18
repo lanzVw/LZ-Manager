@@ -2046,7 +2046,117 @@ describe('CloudArchiveService 秒归档字段校验（F5）', () => {
     expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('archived')
   })
 
-  it('秒归档保留 localCloud.archivedAt，不刷新为当前时间', async () => {
+  it('秒归档 HEAD 判定旧对象 410 过期：改为重新打包上传新 archiveId 并保持可恢复', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    await archive(h.service)
+    await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    const disabledDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    const oldCloud = readJson(path.join(disabledDir, 'mod.json')).cloudArchive
+    const oldRel = `zzz/blobs/${oldCloud.archiveId}.7z`
+    const originalHead = h.webdav.head.bind(h.webdav)
+    h.webdav.head = async (relPath) => {
+      if (relPath === oldRel) {
+        throw Object.assign(new Error('HEAD old blob failed'), {
+          code: 'CLOUD_WEBDAV_HTTP_ERROR',
+          details: { httpStatus: 410 }
+        })
+      }
+      return originalHead(relPath)
+    }
+    const packCount = h.packCalls.length
+    const putCount = h.webdav.calls.filter((call) => call.startsWith('put:')).length
+
+    const again = await archive(h.service)
+
+    expect(again.phase).toBe('completed')
+    expect(again.instantArchive).toBeFalsy()
+    expect(h.packCalls).toHaveLength(packCount + 1)
+    expect(h.webdav.calls.filter((call) => call.startsWith('put:'))).toHaveLength(putCount + 1)
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    expect(entry.archiveId).not.toBe(oldCloud.archiveId)
+    const stored = h.webdav.blobs.get(`zzz/blobs/${entry.archiveId}.7z`)!
+    expect(crypto.createHash('sha256').update(stored).digest('hex')).toBe(entry.archiveSha256)
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('archived')
+
+    const restored = await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    expect(restored.phase).toBe('completed')
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(disabledDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+  })
+
+  it('秒归档 HEAD 鉴权失败时不降级重传，保持失败关闭', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    await archive(h.service)
+    await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    const disabledDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    const oldCloud = readJson(path.join(disabledDir, 'mod.json')).cloudArchive
+    const oldRel = `zzz/blobs/${oldCloud.archiveId}.7z`
+    const originalHead = h.webdav.head.bind(h.webdav)
+    h.webdav.head = async (relPath) => {
+      if (relPath === oldRel) {
+        throw Object.assign(new Error('HEAD 鉴权失败'), { code: 'CLOUD_WEBDAV_AUTH_FAILED' })
+      }
+      return originalHead(relPath)
+    }
+    const packCount = h.packCalls.length
+    const putCount = h.webdav.calls.filter((call) => call.startsWith('put:')).length
+
+    const again = await archive(h.service)
+
+    expect(again.phase).toBe('failed')
+    expect(again.errorCode).toBe('CLOUD_WEBDAV_AUTH_FAILED')
+    expect(h.packCalls).toHaveLength(packCount)
+    expect(h.webdav.calls.filter((call) => call.startsWith('put:'))).toHaveLength(putCount)
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBe(oldCloud.archiveId)
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('local_synced')
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(disabledDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+  })
+
+  it('秒归档 HEAD 网络失败时不降级重传，保持失败关闭', async () => {
+    const h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    await archive(h.service)
+    await h.service.waitForTask(h.service.enqueueRestore({
+      gameId: 'zzz', characterName: '角色A', modName: 'ModA'
+    }))
+    const disabledDir = path.join(h.roots.zzz, '角色A', 'DISABLED_ModA')
+    const oldCloud = readJson(path.join(disabledDir, 'mod.json')).cloudArchive
+    const oldRel = `zzz/blobs/${oldCloud.archiveId}.7z`
+    const originalHead = h.webdav.head.bind(h.webdav)
+    h.webdav.head = async (relPath) => {
+      if (relPath === oldRel) {
+        throw Object.assign(new Error('HEAD 请求失败（网络错误或超时）'), { code: 'CLOUD_WEBDAV_HTTP_ERROR' })
+      }
+      return originalHead(relPath)
+    }
+    const packCount = h.packCalls.length
+    const putCount = h.webdav.calls.filter((call) => call.startsWith('put:')).length
+
+    const again = await archive(h.service)
+
+    expect(again.phase).toBe('failed')
+    expect(again.errorCode).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(h.packCalls).toHaveLength(packCount)
+    expect(h.webdav.calls.filter((call) => call.startsWith('put:'))).toHaveLength(putCount)
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBe(oldCloud.archiveId)
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('local_synced')
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(disabledDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+  })
+
+  it('秒归档 HEAD 保留 localCloud.archivedAt，不刷新为当前时间', async () => {
     const h = setup()
     const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
     writeModFiles(modDir)
