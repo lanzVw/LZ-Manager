@@ -2359,6 +2359,144 @@ describe('CloudArchiveService 游戏启动暂停的中断窗口', () => {
     expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA'].archiveId).toBeTruthy()
     expect(cloudWal.listPendingTransactions()).toEqual([])
   })
+
+  it('归档进入 finalizing 82 的同一刻游戏启动：停 paused_by_game，不写 WAL/不交换，恢复后重新打包上传并完成', async () => {
+    let h!: Harness
+    let pausedOnce = false
+    h = setup({
+      onTaskUpdate: (task) => {
+        if (task.phase === 'finalizing' && task.percent === 82 && !pausedOnce) {
+          pausedOnce = true
+          h.watcher.setPaused(true)
+        }
+      }
+    })
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    const taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const pending = h.service.waitForTask(taskId)
+    await vi.waitFor(() => {
+      const task = h.service.getTask(taskId)
+      const settled = task?.phase === 'completed' || task?.phase === 'failed' || task?.phase === 'cancelled'
+      expect(task?.phase === 'paused_by_game' || settled).toBe(true)
+    })
+
+    expect(pausedOnce).toBe(true)
+    const paused = h.service.getTask(taskId)!
+    expect(h.service.hasRunningCloudTasks()).toBe(true)
+    expect(paused.phase).toBe('paused_by_game')
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA']).toBeUndefined()
+    const disabledDir = path.join(path.dirname(modDir), 'DISABLED_ModA')
+    expect(fs.existsSync(modDir)).toBe(false)
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(disabledDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive).toBeUndefined()
+    expect(fs.readdirSync(path.dirname(modDir))).toEqual(['DISABLED_ModA'])
+    expect(h.packCalls).toHaveLength(1)
+
+    h.watcher.setPaused(false)
+    const result = await pending
+    expect(result.phase).toBe('completed')
+    expect(h.packCalls).toHaveLength(2)
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    expect(entry.archiveId).toBeTruthy()
+    const stored = h.webdav.blobs.get(`zzz/blobs/${entry.archiveId}.7z`)!
+    expect(crypto.createHash('sha256').update(stored).digest('hex')).toBe(entry.archiveSha256)
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(disabledDir, 'mod.ini'))).toBe(false)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+  })
+
+  it('归档骨架准备途中游戏启动：停 paused_by_game，清理未交换 WAL/stage/临时包，恢复后重试完成', async () => {
+    let h!: Harness
+    let copied = 0
+    const realCopyFile = fs.promises.copyFile.bind(fs.promises)
+    vi.spyOn(fs.promises as any, 'copyFile').mockImplementation(async (...args: any[]) => {
+      const result = await (realCopyFile as any)(...args)
+      copied += 1
+      if (copied === 1) h.watcher.setPaused(true)
+      return result
+    })
+    h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    const taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const pending = h.service.waitForTask(taskId)
+    await vi.waitFor(() => {
+      const task = h.service.getTask(taskId)
+      const settled = task?.phase === 'completed' || task?.phase === 'failed' || task?.phase === 'cancelled'
+      expect(task?.phase === 'paused_by_game' || settled).toBe(true)
+    })
+
+    const paused = h.service.getTask(taskId)!
+    expect(h.service.hasRunningCloudTasks()).toBe(true)
+    expect(paused.phase).toBe('paused_by_game')
+    expect(copied).toBeGreaterThan(0)
+    const disabledDir = path.join(path.dirname(modDir), 'DISABLED_ModA')
+    const siblings = cloudWal.buildSiblingPaths(disabledDir, taskId)
+    const tempPath = path.join(h.roots.zzz, '.lz_cloud_tmp', `${taskId}.7z`)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    expect(fs.existsSync(siblings.stageDir)).toBe(false)
+    expect(fs.existsSync(siblings.backupDir)).toBe(false)
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(disabledDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive).toBeUndefined()
+    expect(fs.readdirSync(path.dirname(modDir))).toEqual(['DISABLED_ModA'])
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA']).toBeUndefined()
+    expect(h.packCalls).toHaveLength(1)
+
+    h.watcher.setPaused(false)
+    const result = await pending
+    expect(result.phase).toBe('completed')
+    expect(h.packCalls).toHaveLength(2)
+    const entry = (await h.webdav.getManifest('zzz')).entries['角色A::ModA']
+    expect(entry.archiveId).toBeTruthy()
+    const stored = h.webdav.blobs.get(`zzz/blobs/${entry.archiveId}.7z`)!
+    expect(crypto.createHash('sha256').update(stored).digest('hex')).toBe(entry.archiveSha256)
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive.status).toBe('archived')
+    expect(fs.existsSync(path.join(disabledDir, 'mod.ini'))).toBe(false)
+    expect(fs.existsSync(siblings.stageDir)).toBe(false)
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+  })
+
+  it('归档骨架准备途中取消：以 cancelled 结束并立即清理未交换现场，原 Mod 业务文件完好', async () => {
+    let h!: Harness
+    let taskId = ''
+    let cancelIssued = false
+    const realCopyFile = fs.promises.copyFile.bind(fs.promises)
+    vi.spyOn(fs.promises as any, 'copyFile').mockImplementation(async (...args: any[]) => {
+      const result = await (realCopyFile as any)(...args)
+      if (!cancelIssued && taskId) {
+        cancelIssued = true
+        h.service.cancelTask(taskId)
+      }
+      return result
+    })
+    h = setup()
+    const modDir = path.join(h.roots.zzz, '角色A', 'ModA')
+    writeModFiles(modDir)
+    taskId = h.service.enqueueArchive({ gameId: 'zzz', characterName: '角色A', modName: 'ModA' })
+    const result = await h.service.waitForTask(taskId)
+
+    expect(result.phase).toBe('cancelled')
+    const disabledDir = path.join(path.dirname(modDir), 'DISABLED_ModA')
+    const siblings = cloudWal.buildSiblingPaths(disabledDir, taskId)
+    const tempPath = path.join(h.roots.zzz, '.lz_cloud_tmp', `${taskId}.7z`)
+    expect(cloudWal.listPendingTransactions()).toEqual([])
+    expect(fs.existsSync(siblings.stageDir)).toBe(false)
+    expect(fs.existsSync(siblings.backupDir)).toBe(false)
+    expect(fs.existsSync(tempPath)).toBe(false)
+    expect(fs.readFileSync(path.join(disabledDir, 'mod.ini'), 'utf8')).toBe('hash = abc\n')
+    expect(fs.readFileSync(path.join(disabledDir, 'texture.dds'), 'utf8')).toBe('payload-bytes')
+    expect(readJson(path.join(disabledDir, 'mod.json')).cloudArchive).toBeUndefined()
+    expect(fs.readdirSync(path.dirname(modDir))).toEqual(['DISABLED_ModA'])
+    expect((await h.webdav.getManifest('zzz')).entries['角色A::ModA']).toBeUndefined()
+    expect(h.service.isModLocked('zzz', disabledDir)).toBe(false)
+    expect(h.service.isModBusy('角色A::ModA')).toBe(false)
+  })
 })
 
 describe('CloudArchiveService 终态即时清理未交换 WAL 残留', () => {

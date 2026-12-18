@@ -288,7 +288,7 @@ interface InternalTask {
   errorDetails?: Record<string, unknown>
   /** 取消信号：cancelTask 触发，贯穿整个任务生命周期 */
   abort: AbortController
-  /** 当前可中断阶段（packing/uploading/downloading）的独立信号 */
+  /** 当前可中断阶段（打包/上传/下载及归档收尾、骨架准备）的独立信号 */
   stageAbort?: AbortController
   /** watcher 置暂停时请求中断当前活跃流 */
   pauseRequested: boolean
@@ -1521,7 +1521,7 @@ export class CloudArchiveService {
     if (task.cancelled || task.abort.signal.aborted) throw new TaskCancelledError()
   }
 
-  /** watcher 订阅回调：任何已有活跃流且未锁定交换窗口的任务直接中断（F1/F2） */
+  /** watcher 订阅回调：任何处于可中断阶段且未锁定交换窗口的任务直接中断（F1/F2） */
   private handleWatcherPause(paused: boolean): void {
     if (!paused) return
     for (const task of this.tasks.values()) {
@@ -1683,10 +1683,12 @@ export class CloudArchiveService {
     let unpackedFileCount: number
     let contentFingerprint: string
     let archivedAt = nowIso
-    let instantArchive = false
+    let instantArchive: boolean
 
-    // 打包/上传/下载阶段被游戏运行态中断时，整包重传（已上传部分不提交）；
-    // 恢复后从当前阶段重头执行即可，因为尚无 WAL/manifest 写入。
+    // 打包/上传/收尾与骨架准备被游戏运行态中断时，丢弃未交换现场并整段重试；
+    // 只有进入 swapping 并加锁后才不可中断，因此最终收尾也留在同一可中止阶段内。
+    const txId = task.state.taskId
+    const siblings = this.wal.buildSiblingPaths(modDir, txId)
     for (;;) {
       await this.waitAtBoundary(task)
       const stage = this.beginInterruptibleStage(task)
@@ -1710,59 +1712,105 @@ export class CloudArchiveService {
           task.state.speedBps = 0
           if (stage.signal.aborted) throw createStageAbortedError()
           this.updatePhase(task, 'finalizing', 78)
-          break
+          if (stage.signal.aborted) throw createStageAbortedError()
+        } else {
+          instantArchive = false
+          task.state.instantArchive = false
+          archiveId = this.newId()
+          task.tempArchivePath = path.join(tempRoot, `${task.state.taskId}.7z`)
+          await this.removeFileQuietly(task.tempArchivePath)
+          if (stage.signal.aborted) throw createStageAbortedError()
+
+          this.updatePhase(task, 'packing', 20)
+          const packOptions: PackModArchiveOptions = {
+            modDir,
+            archivePath: task.tempArchivePath,
+            password: archivePassword,
+            compressionLevel: ctx.cloud.compressionLevel,
+            signal: stage.signal
+          }
+          const packed: PackModArchiveResult = await this.primitives.packModArchive(packOptions)
+          await this.primitives.verifyArchiveSha256(packed.archivePath, packed.sha256)
+          // packModArchive 内部的 S1/S2 扫描才是打包内容的权威指纹；
+          // 服务侧预扫与 pack 之间允许有业务文件变化，不再做跨扫描比较（F4）
+          archiveSha256 = packed.sha256
+          archiveSize = packed.archiveSize
+          unpackedSize = packed.unpackedSize
+          unpackedFileCount = packed.unpackedFileCount
+          contentFingerprint = packed.contentFingerprint
+
+          task.state.totalBytes = archiveSize
+          task.state.bytesTransferred = 0
+          this.resetSpeedWindow(task)
+          this.updatePhase(task, 'uploading', 42)
+          await this.webdav.putFile(blobRelPath(ctx.game.id, archiveId), packed.archivePath, {
+            signal: stage.signal,
+            onProgress: (bytes, total) => this.reportTransferProgress(task, bytes, total, 42, 30)
+          })
+          if (stage.signal.aborted) throw createStageAbortedError()
+          task.state.bytesTransferred = archiveSize
+          task.state.updatedAt = this.now().toISOString()
+          this.emit(task, true)
+
+          this.updatePhase(task, 'finalizing', 76)
+          if (stage.signal.aborted) throw createStageAbortedError()
+          const head = await this.webdav.head(blobRelPath(ctx.game.id, archiveId))
+          if (contentLengthOf(head) !== archiveSize) {
+            throw new CloudArchiveServiceError(
+              'CLOUD_WEBDAV_HTTP_ERROR',
+              '上传后远端 blob 缺失或长度不符'
+            )
+          }
+          // 服务端可能返回 2xx 却保存了同长度的损坏内容；提交清单/删除本地原目录前必须回读实际摘要
+          await this.assertRemoteArchiveIntact({ gameId: ctx.game.id, archiveId, archiveSha256, archiveSize }, stage.signal)
+          // upload/finalizing 仍在可中断窗口：确认完成前游戏已启动时不得开始交换/提交
+          if (stage.signal.aborted) throw createStageAbortedError()
         }
 
-        archiveId = this.newId()
-        task.tempArchivePath = path.join(tempRoot, `${task.state.taskId}.7z`)
-        await this.removeFileQuietly(task.tempArchivePath)
-
-        this.updatePhase(task, 'packing', 20)
-        const packOptions: PackModArchiveOptions = {
+        // 最终收尾与骨架准备期间仍保持 stageAbort 活跃；暂停/取消必须在这里被截住，
+        // 否则会漏成 phase 未锁但 WAL 已写、随后直接交换真实 Mod 目录。
+        this.updatePhase(task, 'finalizing', 82)
+        if (stage.signal.aborted) throw createStageAbortedError()
+        const tx = this.wal.beginTransaction({
+          txId,
+          type: 'archive',
+          gameId: ctx.game.id,
+          modKey: task.state.modId,
           modDir,
-          archivePath: task.tempArchivePath,
-          password: archivePassword,
-          compressionLevel: ctx.cloud.compressionLevel,
-          signal: stage.signal
-        }
-        const packed: PackModArchiveResult = await this.primitives.packModArchive(packOptions)
-        await this.primitives.verifyArchiveSha256(packed.archivePath, packed.sha256)
-        // packModArchive 内部的 S1/S2 扫描才是打包内容的权威指纹；
-        // 服务侧预扫与 pack 之间允许有业务文件变化，不再做跨扫描比较（F4）
-        archiveSha256 = packed.sha256
-        archiveSize = packed.archiveSize
-        unpackedSize = packed.unpackedSize
-        unpackedFileCount = packed.unpackedFileCount
-        contentFingerprint = packed.contentFingerprint
-
-        task.state.totalBytes = archiveSize
-        task.state.bytesTransferred = 0
-        this.resetSpeedWindow(task)
-        this.updatePhase(task, 'uploading', 42)
-        await this.webdav.putFile(blobRelPath(ctx.game.id, archiveId), packed.archivePath, {
-          signal: stage.signal,
-          onProgress: (bytes, total) => this.reportTransferProgress(task, bytes, total, 42, 30)
+          stageDir: siblings.stageDir,
+          backupDir: siblings.backupDir,
+          tempArchivePath: task.tempArchivePath,
+          archiveId,
+          archiveSha256,
+          archiveSize,
+          unpackedSize,
+          unpackedFileCount,
+          contentFingerprint,
+          manifestCommitted: false
         })
-        if (stage.signal.aborted) throw createStageAbortedError()
-        task.state.bytesTransferred = archiveSize
-        task.state.updatedAt = this.now().toISOString()
-        this.emit(task, true)
+        this.wal.updatePhase(txId, 'staging')
 
-        this.updatePhase(task, 'finalizing', 76)
-        const head = await this.webdav.head(blobRelPath(ctx.game.id, archiveId))
-        if (contentLengthOf(head) !== archiveSize) {
-          throw new CloudArchiveServiceError(
-            'CLOUD_WEBDAV_HTTP_ERROR',
-            '上传后远端 blob 缺失或长度不符'
-          )
-        }
-        // 服务端可能返回 2xx 却保存了同长度的损坏内容；提交清单/删除本地原目录前必须回读实际摘要
-        await this.assertRemoteArchiveIntact({ gameId: ctx.game.id, archiveId, archiveSha256, archiveSize }, stage.signal)
-        // upload/finalizing 仍在可中断窗口：确认完成前游戏已启动时不得开始交换/提交
+        await this.prepareArchivedSkeleton(task, modDir, siblings.stageDir, decisionScan, localMeta, {
+          archiveId,
+          archiveSha256,
+          archiveSize,
+          unpackedSize,
+          unpackedFileCount,
+          contentFingerprint,
+          archivedAt,
+          metaUpdatedAt: nowIso
+        }, stage.signal)
         if (stage.signal.aborted) throw createStageAbortedError()
+
+        // 复查与加锁之间没有 await，watcher/取消回调不可能在二者之间插入暂停
+        this.updatePhase(task, 'swapping', 88)
+        await this.wal.atomicSwapModDir(tx)
         break
       } catch (err) {
         if (this.shouldRetryAfterPause(task)) {
+          // 可能已写 WAL staging：先丢弃可证明未交换的现场再等待恢复，
+          // 否则重试会撞上旧 WAL 或把半成品 stage 留到交换前。
+          await this.discardUnswappedWalQuietly(task)
           await this.removeFileQuietly(task.tempArchivePath)
           task.tempArchivePath = undefined
           await this.waitForGameResume(task)
@@ -1774,42 +1822,6 @@ export class CloudArchiveService {
         this.endInterruptibleStage(task)
       }
     }
-
-    const txId = task.state.taskId
-    const siblings = this.wal.buildSiblingPaths(modDir, txId)
-    this.updatePhase(task, 'finalizing', 82)
-    const tx = this.wal.beginTransaction({
-      txId,
-      type: 'archive',
-      gameId: ctx.game.id,
-      modKey: task.state.modId,
-      modDir,
-      stageDir: siblings.stageDir,
-      backupDir: siblings.backupDir,
-      tempArchivePath: task.tempArchivePath,
-      archiveId,
-      archiveSha256,
-      archiveSize,
-      unpackedSize,
-      unpackedFileCount,
-      contentFingerprint,
-      manifestCommitted: false
-    })
-    this.wal.updatePhase(txId, 'staging')
-
-    await this.prepareArchivedSkeleton(task, modDir, siblings.stageDir, decisionScan, localMeta, {
-      archiveId,
-      archiveSha256,
-      archiveSize,
-      unpackedSize,
-      unpackedFileCount,
-      contentFingerprint,
-      archivedAt,
-      metaUpdatedAt: nowIso
-    })
-
-    this.updatePhase(task, 'swapping', 88)
-    await this.wal.atomicSwapModDir(tx)
 
     this.updatePhase(task, 'committing_manifest', 94)
     const entry = this.buildManifestEntry(task, modDir, localMeta, details, {
@@ -2105,11 +2117,19 @@ export class CloudArchiveService {
       contentFingerprint: string
       archivedAt: string
       metaUpdatedAt: string
-    }
+    },
+    signal?: AbortSignal
   ): Promise<void> {
+    const throwIfAborted = () => {
+      if (signal?.aborted) throw createStageAbortedError()
+    }
+    throwIfAborted()
     await fs.promises.rm(toWinLongPath(stageDir), { recursive: true, force: true })
+    throwIfAborted()
     await fs.promises.mkdir(toWinLongPath(stageDir), { recursive: true })
-    await this.copyPreservedFiles(modDir, stageDir, scan.preserveRelPaths)
+    throwIfAborted()
+    await this.copyPreservedFiles(modDir, stageDir, scan.preserveRelPaths, signal)
+    throwIfAborted()
     const nextMeta = {
       ...localMeta,
       cloudArchive: {
@@ -2129,9 +2149,14 @@ export class CloudArchiveService {
   private async copyPreservedFiles(
     sourceDir: string,
     targetDir: string,
-    relPaths: readonly string[]
+    relPaths: readonly string[],
+    signal?: AbortSignal
   ): Promise<void> {
+    const throwIfAborted = () => {
+      if (signal?.aborted) throw createStageAbortedError()
+    }
     for (const relPath of relPaths) {
+      throwIfAborted()
       if (relPath === '.lz_images') continue
       const source = path.join(sourceDir, ...relPath.split('/'))
       if (!resolvePathInsideRoot(sourceDir, source)) continue
@@ -2141,11 +2166,14 @@ export class CloudArchiveService {
       } catch {
         continue
       }
+      throwIfAborted()
       if (!stat.isFile() || stat.isSymbolicLink()) continue
       const target = path.join(targetDir, ...relPath.split('/'))
       if (!resolvePathInsideRoot(targetDir, target)) continue
       await fs.promises.mkdir(toWinLongPath(path.dirname(target)), { recursive: true })
+      throwIfAborted()
       await fs.promises.copyFile(toWinLongPath(source), toWinLongPath(target))
+      throwIfAborted()
     }
   }
 
