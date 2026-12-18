@@ -56,6 +56,7 @@ npm run test:m5overlay
 
 - 启动前检查无其它 `electron.exe`；发现即失败且不终止。只关闭/终止本次启动的 Electron PID 树与测试自行拉起的占目录子进程。
 - 使用独立的 `LZ_REPO_ROOT` 构建产物（启动 `dist/main/index.cjs`），将 `APPDATA` / `LOCALAPPDATA` / `TEMP` / `TMP` 指向 `LZ_EVIDENCE_DIR` 下本次 run 独有目录（默认 `tests/real-gates/evidence/m5-overlay/p-<runTag>`）；预置的合成 `config.json` 关闭 Persist Bridge 与云归档、URL/用户名为空且无凭据，Mod 根与预设夹具全部位于该临时目录，finally 删除。
+- Windows 上 Electron 的 `app.getPath('appData')` 来自系统 Known Folder，不受进程 `APPDATA` 环境变量重定向；门禁只断言实际会写入的 `userData` / `sessionData` / `logs` / `crashDumps` / `temp` 与进程环境变量位于隔离目录、配置与本地状态由隔离 `userData` 读取，不访问或要求重定向真实 `appData`。
 - 覆盖边界：验证的是真实 Electron 渲染层 Overlay bundle（经 `window.lz.showOverlay()` 显示，关闭「仅游戏内显示」）的用户路径；**不是真实游戏前台/游戏内 Overlay**，键盘 Enter 路径是 Playwright CDP 渲染层合成 `keydown`（非 OS 全局热键、非物理键盘/手柄），手柄轮询与真实远端归档/恢复未覆盖。
 - 仅读取 `cloud:getSecretStatus` / `cloud:getQueueState` 等本地非敏感状态并核对无 `cloud-secrets.bin`、无 `cloud-wal` / `cloud-cache` 残留；不发起任何远端请求。运行日志与截图写入 `LZ_EVIDENCE_DIR`（Git 忽略），不提交证据。
 

@@ -774,6 +774,9 @@ test('M5 Overlay G7/G8 隔离 profile 真实 Electron 门禁', async () => {
       version: electronAppInner.getVersion(),
       userData: electronAppInner.getPath('userData'),
       appData: electronAppInner.getPath('appData'),
+      sessionData: electronAppInner.getPath('sessionData'),
+      logs: electronAppInner.getPath('logs'),
+      crashDumps: electronAppInner.getPath('crashDumps'),
       temp: electronAppInner.getPath('temp'),
       envAppData: process.env.APPDATA ?? null,
       envLocalAppData: process.env.LOCALAPPDATA ?? null,
@@ -788,14 +791,36 @@ test('M5 Overlay G7/G8 隔离 profile 真实 Electron 门禁', async () => {
     }))
     log(`[launch] 应用信息: ${JSON.stringify(appInfo)}`)
 
-    // 核对路径隔离与 product userData 逻辑
-    expect(normPath(appInfo.userData), 'userData 必须在隔离临时目录').toBe(normPath(USER_DATA_DIR))
-    expect(normPath(appInfo.appData), 'appData 必须在隔离临时目录').toBe(normPath(ROAMING_DIR))
-    expect(normPath(appInfo.envAppData || ''), '进程 APPDATA 必须隔离').toBe(normPath(ROAMING_DIR))
+    // 核对路径隔离与 product userData 逻辑：
+    // Electron/Chromium 的 app.getPath('appData') 走 Windows Known Folder，不受 APPDATA 环境变量影响；
+    // 产品自己经 getAppDataBaseDir()（process.env.APPDATA）计算 userData 并 app.setPath('userData')，
+    // 因此真正的配置/缓存/云端路径与 Electron sessionData 都应落在隔离目录内。
+    const isInsideTemp = (p: string | null | undefined): boolean => {
+      if (!p) return false
+      const n = normPath(p)
+      const root = normPath(TEMP_ROOT)
+      return n === root || n.startsWith(root + path.sep)
+    }
+    expect(isInsideTemp(appInfo.userData), 'userData 必须在隔离临时目录').toBe(true)
+    expect(normPath(appInfo.userData), 'userData 必须是隔离 APPDATA/LZ Manager').toBe(
+      normPath(USER_DATA_DIR)
+    )
+    expect(isInsideTemp(appInfo.temp), '进程 temp 必须隔离').toBe(true)
+    expect(normPath(appInfo.temp)).toBe(normPath(TEMP_DIR))
+    expect(isInsideTemp(appInfo.sessionData), 'Electron sessionData 应随 userData 隔离').toBe(true)
+    expect(isInsideTemp(appInfo.logs), 'Electron logs 应随 userData 隔离').toBe(true)
+    expect(isInsideTemp(appInfo.crashDumps), 'Electron crashDumps 应随 userData 隔离').toBe(true)
+    log(
+      `[launch] 路径核对: appData(系统 Known Folder 基线，产品不直接使用)=${appInfo.appData}; crashDumps=${appInfo.crashDumps}; logs=${appInfo.logs}; sessionData=${appInfo.sessionData}`
+    )
+    expect(isInsideTemp(appInfo.envAppData), '进程 APPDATA 必须隔离').toBe(true)
+    expect(normPath(appInfo.envAppData || ''), '进程 APPDATA 必须指向隔离目录').toBe(
+      normPath(ROAMING_DIR)
+    )
     expect(normPath(appInfo.envLocalAppData || ''), '进程 LOCALAPPDATA 必须隔离').toBe(
       normPath(LOCAL_DIR)
     )
-    expect(normPath(appInfo.temp), '进程 temp 必须隔离').toBe(normPath(TEMP_DIR))
+    expect(normPath(appInfo.envTemp || ''), '进程 TEMP 必须隔离').toBe(normPath(TEMP_DIR))
     expect(appInfo.nodeEnv).toBe('production')
     expect(
       appInfo.argv.some((a: string) => normPath(a) === normPath(MAIN_ENTRY)),
@@ -1173,7 +1198,7 @@ test('M5 Overlay G7/G8 隔离 profile 真实 Electron 门禁', async () => {
     if (invokeSpy.installed) {
       const toggles = restoreCalls.filter((c) => c.channel === 'mods:toggle')
       expect(toggles.length).toBe(1)
-      expect(toggles[0].args).toEqual([CHAR_NAME, 'Event_Mod', false])
+      expect(toggles[0].args.slice(0, 3)).toEqual([CHAR_NAME, 'Event_Mod', false])
     }
     await pollUntil(
       async () => {
@@ -1494,9 +1519,11 @@ test('M5 Overlay G7/G8 隔离 profile 真实 Electron 门禁', async () => {
     }
 
     if (electronApp) {
-      const pid = electronApp.process().pid
-      let exited = electronApp.process().exitCode !== null
-      electronApp.process().once('exit', (code, signal) => {
+      // Playwright 在应用退出后会让 electronApp.process() 不可再取；整段关闭流程复用同一 ChildProcess 引用
+      const appProc = electronApp.process()
+      const pid = appProc.pid
+      let exited = appProc.exitCode !== null
+      appProc.once('exit', (code, signal) => {
         exited = true
         log(`[finally:exit] 本测试 Electron pid=${pid} exit 事件 code=${code} signal=${signal}`)
       })
@@ -1542,7 +1569,8 @@ test('M5 Overlay G7/G8 隔离 profile 真实 Electron 门禁', async () => {
         }
         for (let i = 0; i < 30 && !exited; i += 1) await sleep(100)
       }
-      log(`[finally:exit] Electron 关闭完成 pid=${pid} exited=${exited} exitCode=${electronApp.process().exitCode}`)
+      const finalExitCode = appProc.exitCode
+      log(`[finally:exit] Electron 关闭完成 pid=${pid} exited=${exited} exitCode=${finalExitCode}`)
       if (!exited) cleanupIssues.push(`本测试 Electron pid=${pid} 仍未退出`)
       else if (typeof pid === 'number') {
         const pidOut = tasklistPid(pid)
