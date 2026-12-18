@@ -868,6 +868,17 @@ describe('上传错误原因保留与令牌桶吞吐 (U1)', () => {
     expect(new Set([stall.message, finalize.message, responseStall.message]).size).toBe(3)
   })
 
+  it('maps connect timeout to a distinct safe reason', () => {
+    const connect = mapWebDavTransportError(
+      Object.assign(new Error('connect timeout'), { code: 'ERR_LZ_CONNECT_TIMEOUT' }),
+      'GET'
+    )
+    expect(connect).toBeInstanceOf(CloudWebDavError)
+    expect(connect.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(connect.message).toBe('GET 请求失败（网络错误或超时：连接建立超时（connect timeout））')
+    expect(connect.message).not.toContain('stall timeout')
+  })
+
   it('rejects a silent finalize even after an inherited agent timeout already fired during a throttled upload', async () => {
     const server = await startRawServer((req, res) => {
       if (req.method === 'MKCOL') {

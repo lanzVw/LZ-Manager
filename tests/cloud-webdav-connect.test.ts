@@ -7,7 +7,9 @@ import os from 'os'
 import path from 'path'
 import tls from 'tls'
 import type { AddressInfo } from 'net'
+import { getEventListeners } from 'events'
 import { CloudWebDavClient, CloudWebDavError } from '../src/core/cloud-webdav'
+import type { CloudWebDavClientOptions } from '../src/core/cloud-webdav'
 
 /**
  * §6.4 的本地回环等价验证：真实 TLS 握手 + 真实 HTTP CONNECT 隧道，全在 127.0.0.1。
@@ -44,6 +46,110 @@ async function waitForSocketsToClose(sockets: Set<net.Socket>, timeoutMs = 2000)
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
   return sockets.size
+}
+
+async function withinDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`waiting for ${label} exceeded ${ms}ms`)), ms)
+      })
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+async function rejectionOf<T>(promise: Promise<T>): Promise<unknown> {
+  return promise.then(
+    () => {
+      throw new Error('expected operation to reject')
+    },
+    (err) => err
+  )
+}
+
+async function waitForCondition(check: () => boolean, timeoutMs = 2000, label = 'condition'): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  if (!check()) throw new Error(`waiting for ${label} timed out`)
+}
+
+interface HangingProxy {
+  port: number
+  connections: number
+  connectRequests: number
+  tlsBytes: number
+  activeConnections(): number
+  waitForNoConnections(timeoutMs?: number): Promise<number>
+}
+
+/** 只接受 TCP/记录首包的最小假代理：silent-connect 不回 CONNECT，silent-tls 回 200 后不回 TLS */
+async function startHangingConnectProxy(mode: 'silent-connect' | 'silent-tls'): Promise<HangingProxy> {
+  const sockets = new Set<net.Socket>()
+  let connections = 0
+  let connectRequests = 0
+  let tlsBytes = 0
+  const server = net.createServer((socket) => {
+    connections += 1
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    socket.on('error', () => undefined)
+    let phase: 'headers' | 'tls' | 'done' = 'headers'
+    let headerText = ''
+    socket.on('data', (chunk: Buffer) => {
+      if (phase === 'headers') {
+        headerText += chunk.toString('latin1')
+        const headerEnd = headerText.indexOf('\r\n\r\n')
+        if (headerEnd === -1) return
+        if (headerText.startsWith('CONNECT ')) connectRequests += 1
+        if (mode === 'silent-tls') {
+          phase = 'tls'
+          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+          const extra = Buffer.from(headerText.slice(headerEnd + 4), 'latin1')
+          if (extra.length > 0) tlsBytes += extra.length
+        } else {
+          phase = 'done'
+        }
+        return
+      }
+      if (phase === 'tls') tlsBytes += chunk.length
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as AddressInfo).port
+  cleanups.push(async () => {
+    for (const socket of sockets) socket.destroy()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+  return {
+    port,
+    get connections() {
+      return connections
+    },
+    get connectRequests() {
+      return connectRequests
+    },
+    get tlsBytes() {
+      return tlsBytes
+    },
+    activeConnections: () => sockets.size,
+    waitForNoConnections: (timeoutMs?: number) => waitForSocketsToClose(sockets, timeoutMs)
+  }
+}
+
+function makeTempPayloadFile(prefix: string, payload = Buffer.from('abort-payload')) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const file = path.join(dir, 'payload.bin')
+  fs.writeFileSync(file, payload)
+  cleanups.push(async () => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  return file
 }
 
 const cleanups: Array<() => Promise<void>> = []
@@ -218,7 +324,8 @@ function makeTlsClient(
   baseUrl: string,
   resolveProxy: (url: string) => Promise<string>,
   httpsAgent?: https.Agent,
-  remoteBasePath = '/LZManagerArchive'
+  remoteBasePath = '/LZManagerArchive',
+  extraOptions: Partial<CloudWebDavClientOptions> = {}
 ) {
   return new CloudWebDavClient({
     webdavUrl: baseUrl,
@@ -227,7 +334,8 @@ function makeTlsClient(
     username: TEST_USER,
     deviceId: 'loopback-connect-test-device',
     getPassword: () => TEST_PASSWORD,
-    transport: { resolveProxy, tlsCa: TEST_CA, ...(httpsAgent ? { httpsAgent } : {}) }
+    transport: { resolveProxy, tlsCa: TEST_CA, ...(httpsAgent ? { httpsAgent } : {}) },
+    ...extraOptions
   })
 }
 
@@ -399,5 +507,190 @@ describe('HTTPS WebDAV 经 HTTP 代理 CONNECT（§6.4 本地回环等价）', (
     expect(upstream.records[0].url).toBe('/dav/LZManagerArchive/file.txt')
     expect(upstream.records[0].host).toBe(`127.0.0.1:${upstream.port}`)
     expect(await upstream.waitForNoConnections()).toBe(0)
+  })
+})
+
+describe('建连阶段取消与超时（代理解析 / CONNECT / TLS 握手）', () => {
+  function hangingResolver() {
+    let resolveValue!: (value: string) => void
+    let rejectValue!: (err: Error) => void
+    const promise = new Promise<string>((resolve, reject) => {
+      resolveValue = resolve
+      rejectValue = reject
+    })
+    return {
+      resolver: vi.fn(() => promise),
+      resolveValue,
+      rejectValue
+    }
+  }
+
+  it('代理解析挂起时请求 AbortSignal 立即取消并清理 abort 监听', async () => {
+    const { resolver } = hangingResolver()
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '')
+    const controller = new AbortController()
+    const pending = rejectionOf(client.getFileSha256('zzz/blob.7z', { signal: controller.signal }))
+    await waitForCondition(() => resolver.mock.calls.length === 1, 2000, 'proxy resolver call')
+
+    controller.abort()
+    const caught = await withinDeadline(pending, 1200, 'resolver abort')
+    expect(caught).toMatchObject({ name: 'AbortError', message: '下载已取消' })
+    expect(caught).not.toBeInstanceOf(CloudWebDavError)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it('预取消的 AbortSignal 不触发代理解析也不建立代理连接', async () => {
+    const proxy = await startHangingConnectProxy('silent-connect')
+    const payload = makeTempPayloadFile('lz-cloud-connect-preabort-')
+    const resolver = vi.fn(async () => `PROXY 127.0.0.1:${proxy.port}`)
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '')
+    const controller = new AbortController()
+    controller.abort()
+
+    const caught = await withinDeadline(
+      rejectionOf(client.putFile('blob.bin', payload, { signal: controller.signal })),
+      1200,
+      'pre-aborted upload'
+    )
+    expect(caught).toMatchObject({ name: 'AbortError', message: '上传已取消' })
+    expect(resolver).not.toHaveBeenCalled()
+    expect(proxy.connections).toBe(0)
+  })
+
+  it('代理解析在 connectTimeoutMs 内超时并映射为安全的连接建立超时错误', async () => {
+    const { resolver } = hangingResolver()
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '', {
+      connectTimeoutMs: 80
+    })
+    const controller = new AbortController()
+
+    const caught = await withinDeadline(
+      rejectionOf(client.getFileSha256('zzz/blob.7z', { signal: controller.signal })),
+      1200,
+      'resolver timeout'
+    )
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    const err = caught as CloudWebDavError
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toBe('GET 请求失败（网络错误或超时：连接建立超时（connect timeout））')
+    for (const sensitive of [TEST_USER, TEST_PASSWORD, 'webdav.test.invalid', '127.0.0.1']) {
+      expect(err.message).not.toContain(sensitive)
+    }
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it('代理接受 TCP 但不回 CONNECT 时 AbortSignal 立即取消且关闭代理连接', async () => {
+    const proxy = await startHangingConnectProxy('silent-connect')
+    const payload = makeTempPayloadFile('lz-cloud-connect-abort-')
+    const resolver = vi.fn(async () => `PROXY 127.0.0.1:${proxy.port}`)
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '')
+    const controller = new AbortController()
+    const pending = rejectionOf(client.putFile('blob.bin', payload, { signal: controller.signal }))
+    await waitForCondition(() => proxy.connectRequests === 1, 2000, 'CONNECT request')
+
+    controller.abort()
+    const caught = await withinDeadline(pending, 1200, 'abort during CONNECT')
+    expect(caught).toMatchObject({ name: 'AbortError', message: '上传已取消' })
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(await proxy.waitForNoConnections()).toBe(0)
+    expect(proxy.connections).toBe(1)
+  })
+
+  it('CONNECT 长时间无响应时 connectTimeoutMs 触发安全超时并关闭代理连接', async () => {
+    const proxy = await startHangingConnectProxy('silent-connect')
+    const resolver = vi.fn(async () => `PROXY 127.0.0.1:${proxy.port}`)
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '', {
+      connectTimeoutMs: 80
+    })
+    const controller = new AbortController()
+
+    const caught = await withinDeadline(
+      rejectionOf(client.getFileSha256('zzz/blob.7z', { signal: controller.signal })),
+      1200,
+      'CONNECT timeout'
+    )
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    const err = caught as CloudWebDavError
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toBe('GET 请求失败（网络错误或超时：连接建立超时（connect timeout））')
+    for (const sensitive of [TEST_USER, TEST_PASSWORD, 'webdav.test.invalid', '127.0.0.1']) {
+      expect(err.message).not.toContain(sensitive)
+    }
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    await waitForCondition(() => proxy.connectRequests === 1, 2000, 'CONNECT request')
+    expect(await proxy.waitForNoConnections()).toBe(0)
+    expect(proxy.connections).toBe(1)
+  })
+
+  it('TLS 握手无响应时 AbortSignal 立即取消下载且不落盘、关闭代理连接', async () => {
+    const proxy = await startHangingConnectProxy('silent-tls')
+    const resolver = vi.fn(async () => `PROXY 127.0.0.1:${proxy.port}`)
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-cloud-tls-abort-'))
+    const target = path.join(outDir, 'blob.7z')
+    cleanups.push(async () => {
+      fs.rmSync(outDir, { recursive: true, force: true })
+    })
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '')
+    const controller = new AbortController()
+    const pending = rejectionOf(client.downloadFile('zzz/blob.7z', target, undefined, controller.signal))
+    await waitForCondition(() => proxy.tlsBytes > 0, 2000, 'TLS ClientHello')
+
+    controller.abort()
+    const caught = await withinDeadline(pending, 1200, 'abort during TLS handshake')
+    expect(caught).toMatchObject({ name: 'AbortError', message: '下载已取消' })
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(outDir)).toEqual([])
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(await proxy.waitForNoConnections()).toBe(0)
+    expect(proxy.connections).toBe(1)
+  })
+
+  it('TLS 握手无响应时 connectTimeoutMs 触发安全超时且不留下下载文件', async () => {
+    const proxy = await startHangingConnectProxy('silent-tls')
+    const resolver = vi.fn(async () => `PROXY 127.0.0.1:${proxy.port}`)
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lz-cloud-tls-timeout-'))
+    const target = path.join(outDir, 'blob.7z')
+    cleanups.push(async () => {
+      fs.rmSync(outDir, { recursive: true, force: true })
+    })
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '', {
+      connectTimeoutMs: 80
+    })
+    const controller = new AbortController()
+
+    const caught = await withinDeadline(
+      rejectionOf(client.downloadFile('zzz/blob.7z', target, undefined, controller.signal)),
+      1200,
+      'TLS timeout'
+    )
+    expect(caught).toBeInstanceOf(CloudWebDavError)
+    const err = caught as CloudWebDavError
+    expect(err.code).toBe('CLOUD_WEBDAV_HTTP_ERROR')
+    expect(err.message).toBe('GET 请求失败（网络错误或超时：连接建立超时（connect timeout））')
+    for (const sensitive of [TEST_USER, TEST_PASSWORD, 'webdav.test.invalid', '127.0.0.1']) {
+      expect(err.message).not.toContain(sensitive)
+    }
+    expect(fs.existsSync(target)).toBe(false)
+    expect(fs.readdirSync(outDir)).toEqual([])
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(await proxy.waitForNoConnections()).toBe(0)
+    expect(proxy.connections).toBe(1)
+  })
+
+  it('testConnection 的代理解析挂起受 connectTimeoutMs 约束，不永久卡住', async () => {
+    const { resolver } = hangingResolver()
+    const client = makeTlsClient('https://webdav.test.invalid:8443/dav', resolver, undefined, '/LZManagerArchive', {
+      connectTimeoutMs: 80
+    })
+
+    const result = await withinDeadline(client.testConnection(), 1200, 'testConnection resolver')
+    expect(result.ok).toBe(false)
+    const failed = result.steps.find((step) => step.name === 'failed')
+    expect(failed).toBeDefined()
+    expect(failed?.detail).toMatch(/connect timeout|连接建立超时/i)
+    for (const sensitive of [TEST_USER, TEST_PASSWORD, 'webdav.test.invalid', '127.0.0.1']) {
+      expect(failed?.detail || '').not.toContain(sensitive)
+    }
+    expect(resolver).toHaveBeenCalledTimes(1)
   })
 })

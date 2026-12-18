@@ -6,6 +6,7 @@ import path from 'path'
 import { createHash, randomUUID } from 'crypto'
 import { Transform } from 'stream'
 import type { TransformCallback } from 'stream'
+import type { Socket } from 'net'
 import type { CloudBackendProfile, CloudErrorCode, CloudManifestEntry, CloudManifestV1 } from './types'
 import { getCloudManifestCachePath, toWinLongPath } from './user-paths'
 
@@ -55,6 +56,8 @@ export interface CloudWebDavClientOptions {
   uploadLimitKBps?: number
   transport?: WebDavTransportDeps
   stallTimeoutMs?: number
+  /** 建连阶段（代理解析、CONNECT 隧道、TLS 握手）总超时，默认 30s，不影响后续发送/响应计时 */
+  connectTimeoutMs?: number
   standardFinalizeTimeoutMs?: number
   responseStallTimeoutMs?: number
   /** 响应体缓冲上限，默认 16MiB；仅为测试可注入更小值 */
@@ -188,11 +191,13 @@ type TimeoutErrorCode =
   | 'ERR_LZ_STALL_TIMEOUT'
   | 'ERR_LZ_FINALIZE_TIMEOUT'
   | 'ERR_LZ_RESPONSE_STALL_TIMEOUT'
+  | 'ERR_LZ_CONNECT_TIMEOUT'
 
 const TIMEOUT_CODE_REASONS: ReadonlyMap<string, string> = new Map([
   ['ERR_LZ_STALL_TIMEOUT', '发送停滞超时（stall timeout）'],
   ['ERR_LZ_FINALIZE_TIMEOUT', '收尾等待超时（finalize timeout）'],
-  ['ERR_LZ_RESPONSE_STALL_TIMEOUT', '响应停滞超时（response stall timeout）']
+  ['ERR_LZ_RESPONSE_STALL_TIMEOUT', '响应停滞超时（response stall timeout）'],
+  ['ERR_LZ_CONNECT_TIMEOUT', '连接建立超时（connect timeout）']
 ])
 
 function createTimeoutError(code: TimeoutErrorCode, rawMessage: string): Error {
@@ -212,6 +217,7 @@ export const FINALIZE_TIMEOUT_MIN_MS = 600_000
 export const FINALIZE_TIMEOUT_MAX_MS = 3_600_000
 const OPENLIST_SUSTAINED_BYTES_PER_SECOND = 1.5 * 1024 * 1024
 const DEFAULT_STALL_TIMEOUT_MS = 30_000
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000
 const DEFAULT_STANDARD_FINALIZE_TIMEOUT_MS = 120_000
 const DEFAULT_RESPONSE_STALL_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -479,6 +485,136 @@ export function sleepWithSignal(ms: number, signal?: AbortSignal, abortMessage?:
 function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase()
   return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+}
+
+const IGNORE_STREAM_ERROR = (): void => undefined
+const CONNECT_GUARD_MARK = Symbol('lz-connect-guard')
+
+function markConnectGuardError(err: Error): Error {
+  Object.defineProperty(err, CONNECT_GUARD_MARK, { value: true })
+  return err
+}
+
+function isConnectGuardError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false
+  return (err as unknown as Record<symbol, unknown>)[CONNECT_GUARD_MARK] === true
+}
+
+/**
+ * 建连阶段（代理解析、CONNECT、TLS 握手）共享一个总截止时间与请求取消信号。
+ * 这些等待发生在 ClientRequest 与 stall/finalize 计时器存在之前，必须由独立守卫统一清理。
+ */
+class ConnectGuard {
+  private readonly signal?: AbortSignal
+  private timer: NodeJS.Timeout | null = null
+  private remainingMs = 0
+  private onAbort: (() => void) | null = null
+  private readonly cancelHandlers = new Set<(err: Error) => void>()
+  private canceledError: Error | null = null
+  private disposed = false
+
+  constructor(signal: AbortSignal | undefined, timeoutMs: number, abortMessage: string) {
+    this.signal = signal
+    if (signal?.aborted) {
+      this.canceledError = markConnectGuardError(createAbortError(abortMessage))
+      return
+    }
+    this.armTimeout(timeoutMs)
+    if (signal) {
+      this.onAbort = () => {
+        this.cancel(markConnectGuardError(createAbortError(abortMessage)))
+      }
+      signal.addEventListener('abort', this.onAbort, { once: true })
+    }
+  }
+
+  public check(): void {
+    if (this.canceledError) throw this.canceledError
+  }
+
+  public onCancel(handler: (err: Error) => void): () => void {
+    if (this.canceledError) {
+      handler(this.canceledError)
+      return () => undefined
+    }
+    this.cancelHandlers.add(handler)
+    return () => {
+      this.cancelHandlers.delete(handler)
+    }
+  }
+
+  public dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.clearResources()
+    this.cancelHandlers.clear()
+  }
+
+  private armTimeout(ms: number): void {
+    this.remainingMs = ms
+    this.scheduleTimer()
+  }
+
+  private scheduleTimer(): void {
+    const chunk = Math.min(this.remainingMs, MAX_TIMER_DELAY_MS)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.remainingMs -= chunk
+      if (this.remainingMs > 0) {
+        this.scheduleTimer()
+        return
+      }
+      this.cancel(markConnectGuardError(createTimeoutError('ERR_LZ_CONNECT_TIMEOUT', 'connect timeout')))
+    }, chunk)
+  }
+
+  private cancel(err: Error): void {
+    if (this.canceledError || this.disposed) return
+    this.canceledError = err
+    this.clearResources()
+    const handlers = [...this.cancelHandlers]
+    this.cancelHandlers.clear()
+    for (const handler of handlers) {
+      try {
+        handler(err)
+      } catch {
+        // 单个清理回调异常不能阻断其他 socket/req 的释放
+      }
+    }
+  }
+
+  private clearResources(): void {
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    if (this.signal && this.onAbort) {
+      this.signal.removeEventListener('abort', this.onAbort)
+      this.onAbort = null
+    }
+  }
+}
+
+function raceWithConnectGuard<T>(guard: ConnectGuard, work: Promise<T> | T): Promise<T> {
+  const promise = Promise.resolve(work)
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    let unsubscribe: () => void = () => undefined
+    const finishResolve = (value: T) => {
+      if (settled) return
+      settled = true
+      unsubscribe()
+      resolve(value)
+    }
+    const finishReject = (err: unknown) => {
+      if (settled) return
+      settled = true
+      unsubscribe()
+      reject(err)
+    }
+    unsubscribe = guard.onCancel(finishReject)
+    promise.then(finishResolve, finishReject)
+  })
 }
 
 function isRedirectStatus(status: number): boolean {
@@ -967,7 +1103,16 @@ export class CloudWebDavClient {
       }
       const directLoopback = isLoopbackHost(base.hostname)
       if (!directLoopback && this.transport.resolveProxy) {
-        await this.transport.resolveProxy(this.options.webdavUrl)
+        const connectGuard = new ConnectGuard(
+          undefined,
+          nonNegativeOption(this.options.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS),
+          '上传已取消'
+        )
+        try {
+          await raceWithConnectGuard(connectGuard, this.transport.resolveProxy(this.options.webdavUrl))
+        } finally {
+          connectGuard.dispose()
+        }
       }
       push('url', true, directLoopback ? 'loopback 直连' : '代理策略已解析')
 
@@ -1458,9 +1603,13 @@ export class CloudWebDavClient {
   }
 
   private async sendOnce(url: string, spec: RequestSpec): Promise<WebDavResponse> {
+    const abortMessage = spec.downloadPath || spec.hashResponse ? '下载已取消' : '上传已取消'
+    const abortError = () => createAbortError(abortMessage)
+    // 预取消的请求不应再读取密码、解析代理或建立任何连接
+    if (spec.signal?.aborted) throw abortError()
     const authHeaders = spec.stripAuth ? {} : await this.getAuthHeaders()
+    if (spec.signal?.aborted) throw abortError()
     const headers = { ...authHeaders, ...spec.headers }
-    const abortError = () => createAbortError(spec.downloadPath || spec.hashResponse ? '下载已取消' : '上传已取消')
     const stallTimeoutMs = this.options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
     const responseStallTimeoutMs = this.options.responseStallTimeoutMs ?? DEFAULT_RESPONSE_STALL_TIMEOUT_MS
     const finalizeTimeoutMs = computeFinalizeTimeoutMs(
@@ -1468,8 +1617,25 @@ export class CloudWebDavClient {
       spec.fileSize ?? spec.body?.length ?? 0,
       this.options.standardFinalizeTimeoutMs ?? DEFAULT_STANDARD_FINALIZE_TIMEOUT_MS
     )
-
-    const req = await this.createRequest(url, spec, headers)
+    const connectGuard = new ConnectGuard(
+      spec.signal,
+      nonNegativeOption(this.options.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS),
+      abortMessage
+    )
+    let created: http.ClientRequest | null = null
+    try {
+      created = await this.createRequest(url, spec, headers, connectGuard)
+      connectGuard.check()
+    } catch (err) {
+      if (created) {
+        created.on('error', IGNORE_STREAM_ERROR)
+        created.destroy()
+      }
+      throw mapWebDavTransportError(err instanceof Error ? err : new Error('connect failed'), spec.method)
+    } finally {
+      connectGuard.dispose()
+    }
+    const req = created
 
     return new Promise<WebDavResponse>((resolve, reject) => {
       let settled = false
@@ -1811,13 +1977,16 @@ export class CloudWebDavClient {
   private async createRequest(
     url: string,
     spec: RequestSpec,
-    headers: Record<string, string>
+    headers: Record<string, string>,
+    guard: ConnectGuard
   ): Promise<http.ClientRequest> {
+    guard.check()
     const target = new URL(url)
     if (target.protocol !== 'http:' && target.protocol !== 'https:') {
       throw new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', '仅支持 http/https WebDAV')
     }
-    const directive = await this.resolveProxyDirective(url)
+    const directive = await this.resolveProxyDirective(url, guard)
+    guard.check()
     const isHttps = target.protocol === 'https:'
     const targetPort = target.port ? Number(target.port) : (isHttps ? 443 : 80)
 
@@ -1845,8 +2014,7 @@ export class CloudWebDavClient {
           agent: this.transport.httpAgent
         })
       }
-      const tunnel = await this.openConnectTunnel(directive, target, targetPort)
-      return this.requestOverTunnel(tunnel, target, targetPort, spec, headers)
+      return this.createTunnelRequest(directive, target, targetPort, spec, headers, guard)
     }
 
     // HTTPS 代理对 http 目标同样按普通 HTTP 代理转发
@@ -1860,8 +2028,27 @@ export class CloudWebDavClient {
         agent: this.transport.httpAgent
       })
     }
-    const tunnel = await this.openConnectTunnel(directive, target, targetPort)
-    return this.requestOverTunnel(tunnel, target, targetPort, spec, headers)
+    return this.createTunnelRequest(directive, target, targetPort, spec, headers, guard)
+  }
+
+  private async createTunnelRequest(
+    directive: ProxyDirective,
+    target: URL,
+    targetPort: number,
+    spec: RequestSpec,
+    headers: Record<string, string>,
+    guard: ConnectGuard
+  ): Promise<http.ClientRequest> {
+    const tunnel = await this.openConnectTunnel(directive, target, targetPort, guard)
+    try {
+      guard.check()
+      return this.requestOverTunnel(tunnel, target, targetPort, spec, headers)
+    } catch (err) {
+      // TLS 握手完成到交给请求对象之间若恰好取消或构造失败，必须销毁已建好的隧道
+      tunnel.on('error', IGNORE_STREAM_ERROR)
+      tunnel.destroy()
+      throw err
+    }
   }
 
   private requestOverTunnel(
@@ -1888,15 +2075,18 @@ export class CloudWebDavClient {
     })
   }
 
-  private async resolveProxyDirective(targetUrl: string): Promise<ProxyDirective> {
+  private async resolveProxyDirective(targetUrl: string, guard: ConnectGuard): Promise<ProxyDirective> {
     const target = new URL(targetUrl)
     if (isLoopbackHost(target.hostname)) return { type: 'DIRECT' }
     const resolve = this.transport.resolveProxy
     if (!resolve) return { type: 'DIRECT' }
+    guard.check()
     let raw: string
     try {
-      raw = await resolve(targetUrl)
-    } catch {
+      raw = await raceWithConnectGuard(guard, resolve(targetUrl))
+    } catch (err) {
+      // 取消/建连超时必须原样上抛，不能被当成“系统代理解析失败”掩盖真正的取消或超时阶段
+      if (isConnectGuardError(err)) throw err
       throw new CloudWebDavError('CLOUD_PROXY_UNSUPPORTED', '系统代理解析失败，请改用直连或 OpenList')
     }
     const first = String(raw || 'DIRECT').split(';')[0].trim()
@@ -1923,29 +2113,111 @@ export class CloudWebDavClient {
   private openConnectTunnel(
     directive: ProxyDirective,
     target: URL,
-    targetPort: number
+    targetPort: number,
+    guard: ConnectGuard
   ): Promise<tls.TLSSocket> {
-    return new Promise((resolve, reject) => {
-      const req = http.request({
-        hostname: directive.host,
-        port: directive.port,
-        method: 'CONNECT',
-        path: `${target.hostname}:${targetPort}`,
-        headers: { Host: `${target.hostname}:${targetPort}`, 'Content-Length': '0' }
-      })
-      req.on('connect', (res, socket) => {
-        if (res.statusCode !== 200) {
+    guard.check()
+    return new Promise<tls.TLSSocket>((resolve, reject) => {
+      let settled = false
+      let req: http.ClientRequest | null = null
+      let socket: Socket | null = null
+      let tlsSocket: tls.TLSSocket | null = null
+      let unsubscribeGuard: () => void = () => undefined
+
+      const detach = () => {
+        unsubscribeGuard()
+        if (req) {
+          req.removeListener('connect', onConnect)
+          req.removeListener('error', onReqError)
+        }
+        if (tlsSocket) tlsSocket.removeListener('error', onTlsError)
+      }
+
+      const fail = (err: Error) => {
+        if (settled) return
+        settled = true
+        detach()
+        // destroy 会触发 error 事件；业务监听移除后保留空监听，避免未捕获异常
+        if (req) {
+          req.on('error', IGNORE_STREAM_ERROR)
+          req.destroy()
+        }
+        if (tlsSocket) {
+          tlsSocket.on('error', IGNORE_STREAM_ERROR)
+          tlsSocket.destroy()
+        }
+        if (socket) {
+          socket.on('error', IGNORE_STREAM_ERROR)
           socket.destroy()
-          reject(new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `代理 CONNECT 失败（HTTP ${res.statusCode}）`))
+        }
+        reject(err)
+      }
+
+      const succeed = (secureSocket: tls.TLSSocket) => {
+        if (settled) {
+          secureSocket.on('error', IGNORE_STREAM_ERROR)
+          secureSocket.destroy()
           return
         }
-        const tlsSocket = tls.connect(
-          { socket, servername: target.hostname, ...(this.transport.tlsCa !== undefined ? { ca: this.transport.tlsCa } : {}) },
-          () => resolve(tlsSocket)
-        )
-        tlsSocket.on('error', reject)
-      })
-      req.on('error', () => reject(new CloudWebDavError('CLOUD_PROXY_UNSUPPORTED', '代理连接失败')))
+        settled = true
+        detach()
+        // 后续生命周期归 requestOverTunnel 的 ClientRequest 管理，这里只吸收建连阶段可能迟到的 error
+        if (req) req.on('error', IGNORE_STREAM_ERROR)
+        secureSocket.on('error', IGNORE_STREAM_ERROR)
+        resolve(secureSocket)
+      }
+
+      const onReqError = () => {
+        if (settled) return
+        fail(new CloudWebDavError('CLOUD_PROXY_UNSUPPORTED', '代理连接失败'))
+      }
+
+      const onTlsError = (err: Error) => {
+        if (settled) return
+        fail(err)
+      }
+
+      const onConnect = (res: http.IncomingMessage, proxySocket: Socket) => {
+        if (settled) {
+          proxySocket.on('error', IGNORE_STREAM_ERROR)
+          proxySocket.destroy()
+          return
+        }
+        socket = proxySocket
+        proxySocket.on('error', IGNORE_STREAM_ERROR)
+        if (res.statusCode !== 200) {
+          fail(new CloudWebDavError('CLOUD_WEBDAV_HTTP_ERROR', `代理 CONNECT 失败（HTTP ${res.statusCode}）`))
+          return
+        }
+        let secureSocket: tls.TLSSocket
+        try {
+          secureSocket = tls.connect(
+            { socket: proxySocket, servername: target.hostname, ...(this.transport.tlsCa !== undefined ? { ca: this.transport.tlsCa } : {}) },
+            () => succeed(secureSocket)
+          )
+        } catch (err) {
+          fail(err instanceof Error ? err : new Error('TLS connect failed'))
+          return
+        }
+        tlsSocket = secureSocket
+        tlsSocket.on('error', onTlsError)
+      }
+
+      try {
+        req = http.request({
+          hostname: directive.host,
+          port: directive.port,
+          method: 'CONNECT',
+          path: `${target.hostname}:${targetPort}`,
+          headers: { Host: `${target.hostname}:${targetPort}`, 'Content-Length': '0' }
+        })
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error('proxy connect failed'))
+        return
+      }
+      unsubscribeGuard = guard.onCancel((err) => fail(err))
+      req.on('connect', onConnect)
+      req.on('error', onReqError)
       req.end()
     })
   }
