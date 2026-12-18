@@ -1363,6 +1363,7 @@ test('M5G3 G3 完整复跑：启用态普通 Mod 规范停用→阶段文案→�
 
     // 详情页云端面板投影
     log('[G3OK:detail] 打开详情页核对云端面板')
+    await openModDetailFromList(win, okName)
     // 排查阶段曾直接探测 IPC 并常驻 console 监听；会预热共享引擎并收集日志，正式门禁不保留。
     await expect(win.getByText('已归档', { exact: true }).first()).toBeVisible({ timeout: 15_000 })
     const okPanel = normalize(
