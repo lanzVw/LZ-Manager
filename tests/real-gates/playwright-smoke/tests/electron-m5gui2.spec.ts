@@ -1169,6 +1169,28 @@ function writeSyntheticMod(modName: string, opts?: { fakeArchived?: boolean; arc
   return dir
 }
 
+// 与产品 cloud-wal.ts 的 buildSiblingPaths 同规则：stage/backup 必须由同一父目录 + 事务 txId 精确派生。
+function walSiblingPaths(parentDir: string, txId: string): { stageDir: string; backupDir: string } {
+  return {
+    stageDir: path.join(parentDir, `.__lzt_stage_${txId}`),
+    backupDir: path.join(parentDir, `.__lzt_bak_${txId}`)
+  }
+}
+
+// 只匹配本轮自有 txId 的 WAL 及派生文件（含应用隔离损坏 WAL 的 .corrupt / .corrupt.<n>），
+// 不做宽泛子串删除，避免误删他人或真实 WAL。
+function isOwnWalArtifactName(name: string, ownTxIds: ReadonlySet<string>): boolean {
+  for (const id of ownTxIds) {
+    if (!isValidArchiveId(id)) continue
+    const base = `tx-${id}.json`
+    if (name === base || name === `${base}.tmp` || name === `${base}.corrupt`) return true
+    if (name.startsWith(`${base}.corrupt.`) && /^\d+$/.test(name.slice(`${base}.corrupt.`.length))) {
+      return true
+    }
+  }
+  return false
+}
+
 function writeWalFixture(input: {
   txId: string
   type: 'archive' | 'restore'
@@ -1179,6 +1201,15 @@ function writeWalFixture(input: {
   archiveId: string
   lastError: string
 }): string {
+  // 夹具写入前先自检：兄弟目录必须按本事务 txId 精确绑定，不能沿用 Mod 名短 ID。
+  const expectedSibling = walSiblingPaths(path.dirname(path.resolve(input.modDir)), input.txId)
+  const samePath = (a: string, b: string) =>
+    path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+  if (!samePath(input.stageDir, expectedSibling.stageDir) || !samePath(input.backupDir, expectedSibling.backupDir)) {
+    throw new Error(
+      `WAL 夹具 stageDir/backupDir 未按 txId 精确绑定: txId=${input.txId} stageDir=${input.stageDir} backupDir=${input.backupDir}`
+    )
+  }
   const iso = new Date().toISOString()
   const tx = {
     schemaVersion: 1,
@@ -1239,19 +1270,21 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
   fs.writeFileSync(logPath, '', 'utf8')
 
   const ownTaskIds: string[] = []
-  const ownWalTxIds = [`${prefix}G9RETRY_TX`, `${prefix}G9DISMISS_TX`]
-  const ownWalFiles = ownWalTxIds.map((id) => path.join(WAL_DIR, `tx-${id}.json`))
-  const g9ShortIds = [`${prefix}G9RETRY`, `${prefix}G9DISMISS`]
+  // G9 两条 WAL 的 stageDir/backupDir 必须绑定各自实际 txId（产品 assertSiblingPair 精确校验），
+  // 不能再从 Mod 名短 ID 派生路径，否则启动恢复会把夹具 WAL 当作不合规文件隔离成 .corrupt。
+  const g9TxIds = {
+    retry: `${prefix}G9RETRY_TX`,
+    dismiss: `${prefix}G9DISMISS_TX`
+  } as const
+  const ownWalTxIds = [g9TxIds.retry, g9TxIds.dismiss]
   const g9Paths: Record<string, { modDir: string; stageDir: string; backupDir: string }> = {
     retry: {
       modDir: path.join(CHAR_DIR, names.g9retry),
-      stageDir: path.join(CHAR_DIR, `.__lzt_stage_${g9ShortIds[0]}`),
-      backupDir: path.join(CHAR_DIR, `.__lzt_bak_${g9ShortIds[0]}`)
+      ...walSiblingPaths(CHAR_DIR, g9TxIds.retry)
     },
     dismiss: {
       modDir: path.join(CHAR_DIR, names.g9dismiss),
-      stageDir: path.join(CHAR_DIR, `.__lzt_stage_${g9ShortIds[1]}`),
-      backupDir: path.join(CHAR_DIR, `.__lzt_bak_${g9ShortIds[1]}`)
+      ...walSiblingPaths(CHAR_DIR, g9TxIds.dismiss)
     }
   }
   const ownDirs = new Set<string>([
@@ -2899,7 +2932,7 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       }
     }
 
-    // 3) 清理本次合成目录 / 兄弟 stage|bak / WAL（含本轮归档任务中途失败可能留下的自有任务 WAL/兄弟目录）
+    // 3) 清理本次合成目录 / 兄弟 stage|bak / WAL 及自有隔离文件（含本轮归档任务中途失败可能留下的自有现场）
     try {
       for (const id of ownTaskIds) {
         if (isValidArchiveId(id)) ownArchiveTaskIds.add(id)
@@ -2908,10 +2941,13 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       for (const wal of scanOwnArchiveWalTransactions(ownArchiveModKeys)) {
         ownArchiveTaskIds.add(wal.txId)
       }
+      const ownTxIds = new Set<string>([...ownWalTxIds, ...ownArchiveTaskIds].filter(isValidArchiveId))
       const extraOwnDirs = new Set<string>()
       for (const id of ownArchiveTaskIds) {
-        extraOwnDirs.add(path.join(CHAR_DIR, `.__lzt_stage_${id}`))
-        extraOwnDirs.add(path.join(CHAR_DIR, `.__lzt_bak_${id}`))
+        if (!isValidArchiveId(id)) continue
+        const siblings = walSiblingPaths(CHAR_DIR, id)
+        extraOwnDirs.add(siblings.stageDir)
+        extraOwnDirs.add(siblings.backupDir)
       }
       const removedDirs: string[] = []
       for (const dir of new Set([...ownDirs, ...extraOwnDirs])) {
@@ -2923,18 +2959,30 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       log(
         `[finally:dirs] 删除自身合成/备份/阶段目录 ${removedDirs.length} 个: ${JSON.stringify(removedDirs)}`
       )
-      const ownWalPaths = new Set<string>(ownWalFiles)
-      for (const id of ownArchiveTaskIds) {
+      const ownWalPaths = new Set<string>()
+      for (const id of ownTxIds) {
         ownWalPaths.add(path.join(WAL_DIR, `tx-${id}.json`))
+        ownWalPaths.add(path.join(WAL_DIR, `tx-${id}.json.tmp`))
       }
-      const removedWals: string[] = []
-      for (const f of ownWalPaths) {
-        if (fs.existsSync(f)) {
-          fs.rmSync(f, { force: true })
-          removedWals.push(f)
+      if (fs.existsSync(WAL_DIR)) {
+        for (const name of fs.readdirSync(WAL_DIR)) {
+          if (isOwnWalArtifactName(name, ownTxIds)) ownWalPaths.add(path.join(WAL_DIR, name))
         }
       }
-      log(`[finally:wal] 删除自身 WAL 文件: ${JSON.stringify(removedWals)}`)
+      const preExistingWalSet = new Set(preExistingWalFiles)
+      const removedWals: string[] = []
+      for (const f of ownWalPaths) {
+        const base = path.basename(f)
+        if (preExistingWalSet.has(base)) {
+          log(`[finally:wal] 跳过测试前已存在的同名文件（不误删）: ${base}`)
+          continue
+        }
+        if (fs.existsSync(f)) {
+          fs.rmSync(f, { force: true })
+          removedWals.push(base)
+        }
+      }
+      log(`[finally:wal] 删除自身 WAL/隔离文件: ${JSON.stringify(removedWals)}`)
       // 只清理自己的 taskId 对应临时文件（若残留）
       if (fs.existsSync(CLOUD_TMP_DIR)) {
         const tmpRemoved: string[] = []
@@ -3022,7 +3070,10 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
       if (!realEnabledUnchanged) cleanupIssues.push('真实已启用 Mod 集合发生变化')
 
       const ownResidues: string[] = []
-      const ownTaskIdList = [...ownArchiveTaskIds]
+      const ownTxIdsForVerify = new Set<string>(
+        [...ownWalTxIds, ...ownArchiveTaskIds].filter(isValidArchiveId)
+      )
+      const ownTaskIdList = [...ownTxIdsForVerify]
       if (fs.existsSync(CHAR_DIR)) {
         for (const n of fs.readdirSync(CHAR_DIR)) {
           if (n.includes(runTag) || ownTaskIdList.some((id) => id.length > 0 && n.includes(id))) {
@@ -3030,16 +3081,24 @@ test('M5GUI2 G6/G9/G10/G11 云端冷归档剩余 GUI 门禁（真机）', async 
           }
         }
       }
+      const ownWalArtifactsLeft = fs.existsSync(WAL_DIR)
+        ? fs.readdirSync(WAL_DIR).filter((n) => isOwnWalArtifactName(n, ownTxIdsForVerify)).sort()
+        : []
       const walResidues = fs.existsSync(WAL_DIR)
         ? fs.readdirSync(WAL_DIR).filter(
-            (n) => n.includes(runTag) || ownTaskIdList.some((id) => id.length > 0 && n.includes(id))
+            (n) =>
+              n.includes(runTag) ||
+              ownTaskIdList.some((id) => id.length > 0 && n.includes(id)) ||
+              ownWalArtifactsLeft.includes(n)
           )
         : []
       log(
-        `[finally:verify] 本次前缀残留: 功能目录=${JSON.stringify(ownResidues)} cloud-wal=${JSON.stringify(walResidues)}`
+        `[finally:verify] 本次前缀残留: 功能目录=${JSON.stringify(ownResidues)} cloud-wal=${JSON.stringify(walResidues)} 自有WAL/隔离文件残留=${JSON.stringify(ownWalArtifactsLeft)}`
       )
-      if (ownResidues.length > 0 || walResidues.length > 0) {
-        cleanupIssues.push(`仍有本次前缀残留: dirs=${JSON.stringify(ownResidues)} wal=${JSON.stringify(walResidues)}`)
+      if (ownResidues.length > 0 || walResidues.length > 0 || ownWalArtifactsLeft.length > 0) {
+        cleanupIssues.push(
+          `仍有本次前缀残留: dirs=${JSON.stringify(ownResidues)} wal=${JSON.stringify(walResidues)} ownWalArtifacts=${JSON.stringify(ownWalArtifactsLeft)}`
+        )
       }
 
       const diskCfg = readDiskConfigSafe()
